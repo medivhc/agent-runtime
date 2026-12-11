@@ -1,0 +1,484 @@
+# agent-runtime HTTP API（MVP 契约草案）
+
+> 状态：**骨架 / 草案**（2026-12-12，AR-P1）。
+> 依据：[`docs/DESIGN.md`](./DESIGN.md) 第 8 节（HTTP API）、第 4.9 节（`internal/api`）。
+>
+> - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
+> - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)
+>
+> W-02 的 `internal/api` 目前只创建了空的 `http.ServeMux`，尚未注册任何路由；
+> 契约测试会在探测到 `/v1/healthz` 返回 404 时跳过。W-15 完成实现后，本文与契约测试
+> 应一起定稿。文中标注 **「建议」** 的字段/状态码/错误码是 DESIGN 未固定、由本文补充的
+> 契约，W-15 需要在 PR 中确认或修改。
+
+---
+
+## 1. 总览
+
+| 项 | 取值 |
+|---|---|
+| Base URL | `http://127.0.0.1:7419`（默认，仅 loopback） |
+| API 版本 | 路径前缀 `/v1` |
+| 鉴权 | `Authorization: Bearer <api-token>` |
+| 请求类型 | `application/json; charset=utf-8` |
+| 响应类型 | `application/json; charset=utf-8` |
+| 事件流 | `text/event-stream` |
+| 时间格式 | RFC3339Nano，UTC（例：`2026-12-11T15:00:00.123456789Z`） |
+| ID 前缀 | `ses_` / `turn_` / `msg_` / `call_` / `lease_` |
+| 请求体上限 | 1 MiB（`limits.max_request_body_bytes`） |
+
+**默认只监听 loopback。** 非 loopback 监听需要显式 `--allow-remote` 并配置 token；
+MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理。
+
+### 1.1 鉴权
+
+- token 首次启动生成，写入 `<data_dir>/api-token`（`0600`）。
+- 所有 `/v1/*` 端点都要求 Bearer token（契约测试按此假设；见第 9 节待确认项）。
+- 比较使用常量时间比较；缺失/错误 token 返回 `401`，并带统一错误体。
+- token 不写入日志、审计 detail 或错误消息。
+
+### 1.2 时间与 ID
+
+- 所有时间字段为 UTC RFC3339Nano 文本。
+- ID 对调用方不透明；不要把前缀之外的格式当作契约。
+- 分页游标是不透明字符串/整数，按服务端返回原样回传。
+
+### 1.3 请求处理约定
+
+- JSON 使用**严格解码**：未知字段返回 `400`（DESIGN §4.9）。
+- 请求体超过上限返回 `413`。
+- 响应统一使用下面的错误体（成功响应不使用 `error` 字段）。
+
+```json
+{
+  "error": {
+    "code": "session_not_found",
+    "message": "session not found",
+    "retryable": false
+  }
+}
+```
+
+`message` 是已脱敏、可直接展示给用户的文本；`code` 供程序判断；`retryable`
+表示调用方是否可以用相同请求重试（例如 5xx/限流）。
+
+---
+
+## 2. 快速开始
+
+```bash
+TOKEN=$(cat "$HOME/.agent-runtime/api-token")
+BASE=http://127.0.0.1:7419
+
+# 存活检查
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/healthz"
+
+# 版本
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/version"
+
+# 创建会话
+curl -sS -X POST "$BASE/v1/sessions" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "title": "修一个 bug",
+    "provider": "openai",
+    "model": "gpt-5.6-terra",
+    "system_prompt": "你是……",
+    "workspace": "/home/me/ws/project",
+    "metadata": {"source": "nexus", "task_id": "t-123"}
+  }'
+
+# 提交 turn（建议带幂等键）
+curl -sS -X POST "$BASE/v1/sessions/ses_.../turns" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: nexus-task-t-123-attempt-1' \
+  -d '{"input":"请修复 ..."}'
+
+# 实时事件
+curl -sS -N -H "Authorization: Bearer $TOKEN" \
+  -H 'Accept: text/event-stream' \
+  "$BASE/v1/sessions/ses_.../events"
+
+# 断线后补齐消息
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/sessions/ses_.../messages?after_seq=0"
+```
+
+---
+
+## 3. 通用语义
+
+### 3.1 幂等
+
+`Idempotency-Key` 用于 `POST` 创建/提交类请求：
+
+| 情况 | 行为 |
+|---|---|
+| 同 key + 同 method/path + 同 body | 返回首次响应（状态码与 body 相同） |
+| 同 key + 不同 body | `409`（建议 `idempotency_conflict`） |
+| 未带 key | 不保证幂等，正常处理 |
+
+- key 的作用域是 method + path；同一 key 不能跨端点复用。
+- 保留时间 **建议** 24 小时（schema `idempotency_keys.expires_at` 已预留）。
+- 幂等命中不应重复入队 turn，也不应重复产生副作用。
+
+### 3.2 分页
+
+| 端点 | 参数 | 说明 |
+|---|---|---|
+| `GET /v1/sessions` | `status`、`limit`、`after` | `after` 为上一页最后一个 session id |
+| `GET /v1/sessions/{id}/turns` | `limit`、`after_seq` | 按 `seq` 升序 |
+| `GET /v1/sessions/{id}/messages` | `limit`、`after_seq` | 按 `seq` 升序，用于断线补齐 |
+| `GET /v1/sessions/{id}/audit` | `limit`、`after_seq` | 按审计链 `seq` 升序 |
+
+- `limit` 默认 50，最大 200（sessions 已由 `session.Manager` 限制；其余端点 **建议**一致）。
+- 列表响应包封 **建议** 为 `{"<plural>": [...], "next_after": ...}`；DESIGN 未固定，
+  W-15 需要在实现前确认（见差距清单 GAP-16）。
+
+### 3.3 状态码约定
+
+| 场景 | 状态码 |
+|---|---|
+| 读取成功 | `200` |
+| 创建成功 | `201` |
+| 已接受、异步处理 | `202` |
+| 无响应体成功 | `204`（仅用于明确约定的端点） |
+| 参数/JSON/未知字段错误 | `400` |
+| 缺少/错误 token | `401` |
+| 资源不存在 | `404` |
+| 方法不支持 | `405` |
+| 幂等冲突 / 会话终态 | `409` |
+| 请求体过大 | `413` |
+| 内部错误 | `500` |
+| Provider/依赖暂时不可用 | `503`（`retryable=true`） |
+
+### 3.4 错误码（建议）
+
+DESIGN 只固定了 `session_not_found` 这一例；下表其余为本文建议，W-15 定稿。
+
+| `code` | HTTP | 说明 |
+|---|---|---|
+| `unauthorized` | 401 | token 缺失/错误 |
+| `invalid_request` | 400 | JSON、字段、分页参数错误 |
+| `payload_too_large` | 413 | 超过请求体上限 |
+| `session_not_found` | 404 | DESIGN §4.9 示例 |
+| `turn_not_found` | 404 | turn 不存在 |
+| `not_found` | 404 | 未知路由 |
+| `method_not_allowed` | 405 | 路由存在但不支持该方法 |
+| `idempotency_conflict` | 409 | 同 key 不同 body |
+| `session_terminal` | 409 | 会话已 `completed`/`cancelled` |
+| `queue_full` | 409 | 会话排队 turn 已达上限（默认 8） |
+| `internal_error` | 500 | 未分类内部错误 |
+| `unavailable` | 503 | Provider/vault 等暂时不可用 |
+
+---
+
+## 4. 端点
+
+### 4.1 `GET /v1/healthz`
+
+存活检查，不查询 DB。
+
+- **200**，建议 body：`{"status":"ok"}`
+- 不做依赖检查；依赖诊断用 `agent-runtime doctor`。
+
+### 4.2 `GET /v1/version`
+
+- **200**
+
+```json
+{
+  "version": "0.1.0",
+  "commit": "f352f8f",
+  "schema_version": 1
+}
+```
+
+字段名 **建议** 固定为上述三项；`schema_version` 为整数迁移版本。
+
+### 4.3 `POST /v1/sessions`
+
+创建会话。
+
+请求（DESIGN §8.2）：
+
+```json
+{
+  "title": "修一个 bug",
+  "provider": "openai",
+  "model": "gpt-5.6-terra",
+  "system_prompt": "你是……",
+  "workspace": "/home/me/ws/project",
+  "metadata": {"source": "nexus", "task_id": "t-123"}
+}
+```
+
+- `provider`、`model`、`workspace`：**建议必填**（当前 `session.Manager.Create` 会校验非空）。
+  若 W-15 决定从配置补默认值，需要同步更新契约测试与本文。
+- `title`、`system_prompt`、`metadata`：可选。
+
+响应 **201 Created**（DESIGN 示例）：
+
+```json
+{
+  "id": "ses_...",
+  "status": "idle",
+  "provider": "openai",
+  "model": "gpt-5.6-terra",
+  "workspace": "/home/me/ws/project",
+  "created_at": "2026-12-11T15:00:00.123456789Z"
+}
+```
+
+错误：`400`（非法/未知字段）、`413`、`409`（可选幂等冲突）。
+
+### 4.4 `GET /v1/sessions`
+
+列表。
+
+查询参数：`status`、`limit`、`after`。
+
+- **200**，响应包封建议：
+
+```json
+{
+  "sessions": [ { "id": "ses_...", "status": "idle", "...": "..." } ],
+  "next_after": "ses_..."
+}
+```
+
+- `next_after` 为空或省略表示没有下一页。
+- 排序 **建议** 按 `updated_at` 倒序、`id` 倒序打破平局（与 `session.Manager.List` 一致）。
+
+### 4.5 `GET /v1/sessions/{id}`
+
+会话详情 + usage 汇总。
+
+- **200**：创建响应的字段，外加 **建议**：
+
+```json
+{
+  "usage": {
+    "prompt_tokens": 1234,
+    "completion_tokens": 567,
+    "cached_tokens": 0,
+    "reasoning_tokens": 0,
+    "total_tokens": 1801,
+    "cost_usd": 0.0123
+  }
+}
+```
+
+- usage 由 `provider_calls` 聚合；无调用时返回全 0。
+- **404** `session_not_found`。
+
+### 4.6 `POST /v1/sessions/{id}/turns`
+
+提交用户输入，入队（不等待模型完成）。
+
+请求：
+
+```json
+{"input":"请修复 ..."}
+```
+
+- `Idempotency-Key`：建议必带；语义见 §3.1。
+
+响应 **202 Accepted**（DESIGN 示例）：
+
+```json
+{"turn_id":"turn_...","status":"queued","queue_position":0}
+```
+
+- `queue_position` 从 0 开始，表示该 turn 在当前队列中的位置。
+- **404** `session_not_found`；**409** `session_terminal` / `queue_full`。
+
+### 4.7 `GET /v1/sessions/{id}/turns`
+
+轮次列表。
+
+- **200**，响应包封建议：`{"turns":[...],"next_after_seq":N}`。
+- turn 字段（建议）：`id`、`seq`、`status`、`input`、`finish_reason`、`error_code`、
+  `error_message`、`queued_at`、`started_at`、`finished_at`。
+- **404** `session_not_found`。
+
+### 4.8 `GET /v1/sessions/{id}/messages`
+
+消息列表，按 `seq` 升序；`after_seq` 用于断线重连补齐。
+
+- **200**，响应包封建议：`{"messages":[...],"next_after_seq":N}`。
+- message 字段（建议）：`id`、`turn_id`、`seq`、`role`、`content`、`name`、
+  `tool_call_id`、`tool_calls[]`、`created_at`。
+- 工具消息组完整性由服务端保证（DESIGN §9.5）；孤立 tool call 会在上下文中补合成结果，
+  但历史查询仍返回已持久化内容。
+
+### 4.9 `GET /v1/sessions/{id}/events`（SSE）
+
+实时事件流；**只做实时推送，不做历史回放**。断线后使用
+`GET /messages?after_seq=` 补齐。
+
+响应头：
+
+```text
+Content-Type: text/event-stream
+Cache-Control: no-cache
+Connection: keep-alive
+```
+
+事件（DESIGN §8.2）：
+
+```text
+event: turn.started
+data: {"turn_id":"turn_...","at":"..."}
+
+event: message.delta
+data: {"turn_id":"turn_...","text":"正在检查"}
+
+event: tool.started
+data: {"tool_call_id":"call_...","name":"read_file"}
+
+event: tool.finished
+data: {"tool_call_id":"call_...","status":"succeeded","duration_ms":12}
+
+event: turn.finished
+data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
+```
+
+| 事件 | data 关键字段 |
+|---|---|
+| `turn.started` | `turn_id`、`at` |
+| `message.delta` | `turn_id`、`text` |
+| `tool.started` | `tool_call_id`、`name` |
+| `tool.finished` | `tool_call_id`、`status`、`duration_ms` |
+| `turn.finished` | `turn_id`、`status`、`finish_reason` |
+
+- 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
+- **建议** 当前不实现 `Last-Event-ID` 断点续传；以 `messages` 补齐为准。
+- **404** `session_not_found`（订阅前校验会话）。
+
+### 4.10 `POST /v1/sessions/{id}/cancel`
+
+取消当前 running turn 与所有 queued turn。
+
+- running turn：取消 provider 请求上下文、杀掉沙箱进程组。
+- 已完成的消息/工具结果保留；仅为已声明的 tool call 补合成结果（DESIGN §9.5）。
+- 会话回到 `idle`（MVP 的 cancel **不会**把会话置为 `cancelled`）。
+- 响应 **建议** `200`：`{"cancelled_turns":1}`。
+- **404** `session_not_found`。
+
+### 4.11 `POST /v1/sessions/{id}/complete`
+
+标记会话完成。
+
+- 进入 `completed` 终态，不可再提交 turn。
+- 响应 **建议** `200`（返回更新后的 session）或 `204`；契约测试接受 2xx。
+- 重复 complete **建议** 幂等返回成功。
+- **404** `session_not_found`。
+
+### 4.12 `GET /v1/sessions/{id}/audit`
+
+会话审计分页。
+
+- **200**，响应包封建议：`{"events":[...],"next_after_seq":N}`。
+- event 字段（建议）：`seq`、`ts`、`actor`、`action`、`outcome`、`target`、`detail`。
+- `detail` 已脱敏；**任何情况下不得包含凭据值**。
+
+### 4.13 `GET /v1/audit/verify`
+
+校验审计哈希链。
+
+- **200**：
+
+```json
+{"ok": true, "checked": 42, "broken_seq": 0, "reason": ""}
+```
+
+- 字段名 **建议** 与 `audit.VerifyResult` 对应；`broken_seq`/`reason` 仅在 `ok=false` 时有意义。
+- 哈希链只能证明“未被原地篡改”，不能发现尾部截断（DESIGN §4.7、开放问题 6）。
+
+---
+
+## 5. 会话/轮次状态机
+
+```text
+idle ──submit──▶ running ──finish────────▶ idle
+  │                 ├─turn fail（可恢复）──▶ idle
+  │                 ├─fatal（配置/鉴权）───▶ failed
+  │                 └─cancel───────────────▶ idle（turn=cancelled）
+  ├─complete──────────────────────────────▶ completed（不可再提交）
+  └─pause（预留）─────────────────────────▶ paused
+```
+
+turn 状态：
+
+```text
+queued ──claim──▶ running ──▶ completed | failed | cancelled | interrupted
+```
+
+- 普通 turn 失败（模型 500、工具失败）只影响 turn，不把会话置为 `failed`。
+- 进程崩溃后启动时：`running` turn → `interrupted`，session → `idle`，不自动重放工具。
+
+---
+
+## 6. 限制与安全
+
+| 项 | 默认 |
+|---|---|
+| 请求体 | 1 MiB |
+| 每会话排队 turn | 8 |
+| 每会话 turn 数 | 20 |
+| 上下文 | 1 MiB |
+| 单个工具结果 | 64 KiB（超出写 artifact） |
+| Provider 超时 | 120s |
+| Provider 重试 | 4 次（仅 429/5xx/连接错误/超时） |
+
+- 只监听 loopback；token 文件 `0600`。
+- API 日志/审计只记录 method/path/status，不记录 body。
+- 任何响应、错误、审计中都不得出现明文凭据。
+
+---
+
+## 7. 契约测试
+
+```bash
+# 默认：API 未接线时自动 skip（当前骨架状态）
+go test ./internal/api -run Contract -v
+
+# W-15 门禁：未接线直接失败
+AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v
+
+# 对已运行实例做黑盒契约测试
+AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
+AGENT_RUNTIME_TOKEN=$(cat ~/.agent-runtime/api-token) \
+go test ./internal/api -run Contract -v
+```
+
+覆盖范围：
+
+| 测试 | DESIGN 依据 | 断言 |
+|---|---|---|
+| `TestContractAuthRequired` | §8.1 | 所有端点缺 token/错 token → 401 + 错误体 |
+| `TestContractRoutes` | §8.2 | 只读端点路由矩阵、404/405 行为、`session_not_found` |
+| `TestContractHealthAndVersion` | §8.2 | 200、JSON、version/commit/schema_version |
+| `TestContractSessionCreateGetList` | §8.2 | 201、ID 前缀、时间格式、严格解码 |
+| `TestContractTurnSubmitAndIdempotency` | §8.1/§8.2/§10.3 | 202、queue_position、同 key 幂等、不同 body 409 |
+| `TestContractCancelAndComplete` | §8.3 | cancel→idle、complete 终态 |
+| `TestContractAudit` | §4.7/§8.2 | 审计列表、`/audit/verify` 的 `ok` |
+| `TestContractSSE` | §8.2 | `text/event-stream`、首事件名合法 |
+| `TestContractErrorEnvelopeAndLimits` | §4.9/§10.3 | 400/413、统一错误体 |
+
+---
+
+## 8. 待定项（W-15 定稿）
+
+1. `healthz`/`version` 是否也要求 Bearer token（当前契约测试假设必须）。
+2. `POST /sessions` 的 `provider`/`model`/`workspace` 是否允许配置默认值。
+3. 列表/详情/审计/verify 的响应包封与字段名（本文为建议）。
+4. `POST /cancel`、`POST /complete` 的成功状态码与响应体。
+5. 幂等 key 的保留时间与清理策略。
+6. `405`/未知路由是否也使用统一错误体。
+7. SSE 心跳间隔、事件顺序保证与是否支持 `Last-Event-ID`。
+8. `queue_full` 使用 409 还是 429。
+9. `GET /sessions/{id}` 的 usage 汇总字段。

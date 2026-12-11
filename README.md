@@ -23,3 +23,10 @@
 ## 工作包
 
 见 docs/coordinator/00-overview.md 与 issues。
+
+## 文档与契约
+
+- 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
+- HTTP API（骨架）：[`docs/API.md`](docs/API.md)
+- API 契约测试：[`internal/api/contract_test.go`](internal/api/contract_test.go)
+- 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)
