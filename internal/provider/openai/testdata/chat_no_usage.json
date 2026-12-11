@@ -1,0 +1,16 @@
+{
+  "id": "chatcmpl-no-usage",
+  "object": "chat.completion",
+  "model": "gpt-test",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "This response has no usage block."
+      },
+      "finish_reason": "length"
+    }
+  ],
+  "unknown_top": "ignore"
+}

@@ -1,0 +1,26 @@
+{
+  "id": "chatcmpl-parts",
+  "object": "chat.completion",
+  "model": "gpt-test",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": [
+          {"type": "text", "text": "Hello "},
+          {"type": "text", "text": "parts"},
+          {"type": "unknown_part", "data": {"ignored": true}}
+        ]
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 5,
+    "completion_tokens": 2,
+    "total_tokens": 7,
+    "prompt_cache_hit_tokens": 4,
+    "unknown_usage": "ignored"
+  }
+}

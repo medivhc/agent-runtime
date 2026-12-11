@@ -1,0 +1,40 @@
+{
+  "id": "chatcmpl-basic",
+  "object": "chat.completion",
+  "created": 1765500000,
+  "model": "gpt-test",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "Hello from fixture!",
+        "refusal": null,
+        "annotations": []
+      },
+      "finish_reason": "stop",
+      "logprobs": null,
+      "unknown_choice_field": true
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 7,
+    "total_tokens": 19,
+    "prompt_tokens_details": {
+      "cached_tokens": 3,
+      "audio_tokens": 0,
+      "unknown_detail": 1
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 2,
+      "accepted_prediction_tokens": 0,
+      "rejected_prediction_tokens": 0
+    },
+    "unknown_usage_field": "ignore-me"
+  },
+  "system_fingerprint": "fp_test",
+  "unknown_top_level": {
+    "nested": [1, 2, 3]
+  }
+}
