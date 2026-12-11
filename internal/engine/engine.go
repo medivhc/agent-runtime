@@ -6,15 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/cred"
+	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/provider"
 	"github.com/medivhc/agent-runtime/internal/sandbox"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/tools"
+)
+
+const (
+	defaultMaxStepsPerTurn    = 16
+	defaultMaxContextBytes    = 1 << 20
+	defaultMaxToolResultBytes = 64 << 10
+	defaultToolTimeout        = 60 * time.Second
+	defaultDispatchInterval   = 100 * time.Millisecond
+	finishTimeout             = 5 * time.Second
 )
 
 // Deps are the engine's collaborators.
@@ -38,22 +49,51 @@ type Config struct {
 	DefaultToolTimeout time.Duration
 }
 
+// EventSink receives live turn events for the HTTP SSE hub. Implementations
+// must be safe for concurrent use and must never block a turn.
+type EventSink interface {
+	Publish(sessionID, event string, data map[string]any)
+}
+
+type runningTurn struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // Engine is the per-session turn orchestrator.
 type Engine struct {
 	deps Deps
+
+	mu      sync.Mutex
+	sink    EventSink
+	workers map[string]struct{}
+	active  map[string]map[string]*runningTurn
+	wake    chan struct{}
 }
 
 // New builds an engine.
 func New(d Deps) (*Engine, error) {
-	return &Engine{deps: d}, nil
+	return &Engine{
+		deps:    d,
+		workers: make(map[string]struct{}),
+		active:  make(map[string]map[string]*runningTurn),
+		wake:    make(chan struct{}, 1),
+	}, nil
 }
 
-// Start performs crash recovery and blocks until ctx is cancelled.
+// SetEventSink installs the live event sink. It is safe to call before or
+// after Start.
+func (e *Engine) SetEventSink(sink EventSink) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.sink = sink
+}
+
+// Start performs crash recovery and runs queued turns until ctx is cancelled.
 //
-// The full model/tool turn loop is intentionally left to the next work item;
-// the HTTP API already enqueues turns and can surface queued status. Keeping
-// Start side-effect free (recovery only) means "serve" is safe to run while
-// the loop lands.
+// Without a provider the engine stays in read-only mode: recovery runs, but no
+// turn worker is started. This keeps "serve" usable while the model adapter is
+// not configured and preserves the earlier skeleton behaviour.
 func (e *Engine) Start(ctx context.Context) error {
 	if e.deps.Sessions == nil {
 		return errors.New("engine: nil session manager")
@@ -61,7 +101,13 @@ func (e *Engine) Start(ctx context.Context) error {
 	if _, err := e.deps.Sessions.RecoverInterrupted(ctx); err != nil {
 		return err
 	}
+	if e.deps.Provider == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	go e.dispatch(ctx)
 	<-ctx.Done()
+	e.stopAll()
 	return ctx.Err()
 }
 
@@ -77,7 +123,7 @@ type SubmitResult struct {
 	QueuePosition int
 }
 
-// Submit enqueues a user turn.
+// Submit enqueues a user turn and wakes the session worker.
 func (e *Engine) Submit(ctx context.Context, sessionID, input string, opts SubmitOptions) (SubmitResult, error) {
 	if e.deps.Sessions == nil {
 		return SubmitResult{}, errors.New("engine: nil session manager")
@@ -90,47 +136,501 @@ func (e *Engine) Submit(ctx context.Context, sessionID, input string, opts Submi
 	if err != nil {
 		pos = 0
 	}
-	if e.deps.Audit != nil {
-		_ = e.deps.Audit.Emit(ctx, audit.Event{
-			Time:      e.now(),
-			SessionID: sessionID,
-			TurnID:    turn.ID,
-			Actor:     "engine",
-			Action:    "turn.queued",
-			Outcome:   "ok",
-			Target:    turn.ID,
-		})
-	}
+	e.audit(ctx, audit.Event{
+		SessionID: sessionID,
+		TurnID:    turn.ID,
+		Actor:     "engine",
+		Action:    "turn.queued",
+		Outcome:   "ok",
+		Target:    turn.ID,
+	})
+	e.notify()
 	return SubmitResult{TurnID: turn.ID, Queued: true, QueuePosition: pos}, nil
 }
 
-// Cancel cancels the queued turns of a session. Running-turn cancellation is
-// wired when the turn loop lands; the API can still return a stable result.
-func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) error {
+// Cancel cancels the running turn (if any) and all queued turns of a session.
+// It waits briefly for the running worker to persist its terminal state, then
+// returns the number of turns that were cancelled.
+func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, error) {
 	if e.deps.Sessions == nil {
-		return errors.New("engine: nil session manager")
+		return 0, errors.New("engine: nil session manager")
 	}
+	running := e.cancelRunning(sessionID)
+	waitTimeout(ctx, running, finishTimeout)
+
 	n, err := e.deps.Sessions.CancelQueued(ctx, sessionID, reason)
 	if err != nil {
-		return err
+		return len(running), err
 	}
-	if e.deps.Audit != nil {
-		_ = e.deps.Audit.Emit(ctx, audit.Event{
-			Time:      e.now(),
-			SessionID: sessionID,
-			Actor:     "engine",
-			Action:    "turn.finish",
-			Outcome:   "cancelled",
-			Target:    sessionID,
-			Detail:    json.RawMessage(fmt.Sprintf(`{"cancelled_turns":%d}`, n)),
-		})
-	}
-	return nil
+	total := n + len(running)
+	e.audit(ctx, audit.Event{
+		SessionID: sessionID,
+		Actor:     "engine",
+		Action:    "turn.finish",
+		Outcome:   "cancelled",
+		Target:    sessionID,
+		Detail:    mustDetail(map[string]any{"cancelled_turns": total, "running": len(running)}),
+	})
+	return total, nil
 }
 
 // Close stops workers and releases resources.
 func (e *Engine) Close(ctx context.Context) error {
+	e.stopAll()
 	return nil
+}
+
+func (e *Engine) dispatch(ctx context.Context) {
+	ticker := time.NewTicker(defaultDispatchInterval)
+	defer ticker.Stop()
+	for {
+		e.scan(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-e.wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Engine) scan(ctx context.Context) {
+	ids, err := e.deps.Sessions.QueuedSessions(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		e.startWorker(ctx, id)
+	}
+}
+
+func (e *Engine) startWorker(ctx context.Context, sessionID string) {
+	e.mu.Lock()
+	if _, busy := e.workers[sessionID]; busy {
+		e.mu.Unlock()
+		return
+	}
+	e.workers[sessionID] = struct{}{}
+	e.mu.Unlock()
+
+	go func() {
+		defer func() {
+			e.mu.Lock()
+			delete(e.workers, sessionID)
+			e.mu.Unlock()
+		}()
+		e.runSession(ctx, sessionID)
+	}()
+}
+
+func (e *Engine) runSession(ctx context.Context, sessionID string) {
+	for ctx.Err() == nil {
+		turn, err := e.deps.Sessions.ClaimNextTurn(ctx, sessionID)
+		if err != nil || turn == nil {
+			return
+		}
+		e.runTurn(ctx, turn)
+	}
+}
+
+func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
+	ctx, cancel := context.WithCancel(parent)
+	rt := &runningTurn{cancel: cancel, done: make(chan struct{})}
+	e.register(t.SessionID, t.ID, rt)
+	defer func() {
+		cancel()
+		e.unregister(t.SessionID, t.ID)
+		close(rt.done)
+	}()
+
+	finalized := false
+	finalize := func(st session.TurnStatus, fr domain.FinishReason, code, msg string) {
+		finalized = true
+		e.finish(parent, t, st, fr, code, msg)
+	}
+	defer func() {
+		if r := recover(); r != nil && !finalized {
+			finalize(session.TurnFailed, domain.FinishError, "panic", fmt.Sprint(r))
+		}
+	}()
+
+	s, err := e.deps.Sessions.Get(ctx, t.SessionID)
+	if err != nil {
+		finalize(session.TurnFailed, domain.FinishError, "internal_error", err.Error())
+		return
+	}
+
+	e.emit(s.ID, "turn.started", map[string]any{
+		"turn_id": t.ID,
+		"status":  string(session.TurnRunning),
+		"at":      e.now().Format(time.RFC3339Nano),
+	})
+	e.audit(ctx, audit.Event{
+		SessionID: s.ID,
+		TurnID:    t.ID,
+		Actor:     "engine",
+		Action:    "turn.start",
+		Outcome:   "ok",
+		Target:    t.ID,
+	})
+
+	finish, code, msg := e.runLoop(ctx, s, t)
+
+	status := session.TurnCompleted
+	switch {
+	case parent.Err() != nil || errors.Is(ctx.Err(), context.Canceled):
+		status, finish, code, msg = session.TurnCancelled, domain.FinishError, "cancelled", "cancelled"
+	case code != "":
+		status = session.TurnFailed
+	}
+	finalize(status, finish, code, msg)
+}
+
+func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Turn) (domain.FinishReason, string, string) {
+	msgs, err := e.deps.Sessions.Context(ctx, s.ID, e.maxContextBytes())
+	if err != nil {
+		if ctx.Err() != nil {
+			return domain.FinishError, "cancelled", "cancelled"
+		}
+		return domain.FinishError, "internal_error", err.Error()
+	}
+
+	steps := e.maxSteps()
+	for step := 0; step < steps; step++ {
+		if ctx.Err() != nil {
+			return domain.FinishError, "cancelled", "cancelled"
+		}
+
+		req := provider.ChatRequest{Model: s.Model, Messages: msgs}
+		if e.deps.Tools != nil {
+			if specs := e.deps.Tools.Specs(nil); len(specs) > 0 {
+				req.Tools = specs
+				req.ToolChoice = "auto"
+			}
+		}
+
+		resp, err := e.deps.Provider.ChatStream(ctx, req, func(ev provider.StreamEvent) error {
+			if ev.Type == provider.StreamTextDelta && ev.TextDelta != "" {
+				e.emit(s.ID, "message.delta", map[string]any{
+					"turn_id": t.ID,
+					"text":    ev.TextDelta,
+					"at":      e.now().Format(time.RFC3339Nano),
+				})
+			}
+			return nil
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return domain.FinishError, "cancelled", "cancelled"
+			}
+			return domain.FinishError, providerErrorCode(err), err.Error()
+		}
+
+		calls := resp.ToolCalls
+		if len(calls) == 0 {
+			calls = resp.Message.ToolCalls
+		}
+		assistant := resp.Message
+		assistant.SessionID = s.ID
+		assistant.TurnID = t.ID
+		assistant.Role = domain.RoleAssistant
+		if len(calls) > 0 {
+			assistant.ToolCalls = calls
+		}
+		if _, err := e.deps.Sessions.AppendMessage(ctx, assistant); err != nil {
+			if ctx.Err() != nil {
+				return domain.FinishError, "cancelled", "cancelled"
+			}
+			return domain.FinishError, "internal_error", err.Error()
+		}
+
+		if len(calls) == 0 {
+			fr := resp.FinishReason
+			if fr == "" {
+				fr = domain.FinishStop
+			}
+			return fr, "", ""
+		}
+
+		msgs = append(msgs, assistant)
+		for i, call := range calls {
+			if ctx.Err() != nil {
+				e.synthesizeCancelled(ctx, s, t, calls[i:])
+				return domain.FinishError, "cancelled", "cancelled"
+			}
+			msg, outcome := e.runTool(ctx, s, t, call)
+			if outcome == tools.OutcomeCancelled {
+				_ = e.appendToolMessage(context.WithoutCancel(ctx), s, t, msg)
+				e.synthesizeCancelled(ctx, s, t, calls[i+1:])
+				return domain.FinishError, "cancelled", "cancelled"
+			}
+			if err := e.appendToolMessage(ctx, s, t, msg); err != nil {
+				if ctx.Err() != nil {
+					return domain.FinishError, "cancelled", "cancelled"
+				}
+				return domain.FinishError, "internal_error", err.Error()
+			}
+			msgs = append(msgs, msg)
+		}
+	}
+
+	return domain.FinishLength, "max_steps", fmt.Sprintf("maximum steps (%d) exceeded", steps)
+}
+
+func (e *Engine) runTool(ctx context.Context, s *session.Session, t *session.Turn, call domain.ToolCall) (domain.Message, string) {
+	e.emit(s.ID, "tool.started", map[string]any{
+		"turn_id":      t.ID,
+		"tool_call_id": call.ID,
+		"name":         call.Name,
+		"at":           e.now().Format(time.RFC3339Nano),
+	})
+
+	start := time.Now()
+	res := tools.Result{
+		Content: `{"error":"tool registry unavailable"}`,
+		IsError: true,
+		Meta:    map[string]string{tools.MetaOutcome: tools.OutcomeError},
+	}
+	if e.deps.Tools != nil {
+		res = e.deps.Tools.Invoke(ctx, tools.Call{
+			ID:        call.ID,
+			SessionID: s.ID,
+			TurnID:    t.ID,
+			Name:      call.Name,
+			Arguments: call.Arguments,
+			Workspace: s.Workspace,
+		}, tools.InvokeOptions{
+			MaxResultBytes: e.maxToolResultBytes(),
+			Timeout:        e.toolTimeout(),
+			Redactor:       tools.BasicRedactor{},
+		})
+	}
+
+	outcome := tools.ResultOutcome(res)
+	status := "succeeded"
+	switch outcome {
+	case tools.OutcomeDenied:
+		status = "denied"
+	case tools.OutcomeCancelled:
+		status = "cancelled"
+	case tools.OutcomeError:
+		status = "failed"
+	}
+
+	data := map[string]any{
+		"turn_id":      t.ID,
+		"tool_call_id": call.ID,
+		"name":         call.Name,
+		"status":       status,
+		"duration_ms":  time.Since(start).Milliseconds(),
+		"at":           e.now().Format(time.RFC3339Nano),
+	}
+	if code := res.Meta[tools.MetaErrorCode]; code != "" {
+		data["error_code"] = code
+	}
+	e.emit(s.ID, "tool.finished", data)
+	e.audit(ctx, audit.Event{
+		SessionID:  s.ID,
+		TurnID:     t.ID,
+		ToolCallID: call.ID,
+		Actor:      "engine",
+		Action:     "tool.finish",
+		Outcome:    outcome,
+		Target:     call.Name,
+	})
+
+	content := res.Content
+	if content == "" {
+		if res.IsError {
+			content = `{"error":"tool failed"}`
+		} else {
+			content = `{}`
+		}
+	}
+	return domain.Message{
+		SessionID:  s.ID,
+		TurnID:     t.ID,
+		Role:       domain.RoleTool,
+		Content:    content,
+		Name:       call.Name,
+		ToolCallID: call.ID,
+	}, outcome
+}
+
+func (e *Engine) appendToolMessage(ctx context.Context, s *session.Session, t *session.Turn, msg domain.Message) error {
+	msg.SessionID = s.ID
+	msg.TurnID = t.ID
+	msg.Role = domain.RoleTool
+	if _, err := e.deps.Sessions.AppendMessage(ctx, msg); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) synthesizeCancelled(ctx context.Context, s *session.Session, t *session.Turn, calls []domain.ToolCall) {
+	if len(calls) == 0 {
+		return
+	}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+	for _, call := range calls {
+		msg := domain.Message{
+			Content:    `{"error":"cancelled"}`,
+			Name:       call.Name,
+			ToolCallID: call.ID,
+		}
+		_ = e.appendToolMessage(pctx, s, t, msg)
+		e.emit(s.ID, "tool.finished", map[string]any{
+			"turn_id":      t.ID,
+			"tool_call_id": call.ID,
+			"name":         call.Name,
+			"status":       tools.OutcomeCancelled,
+			"at":           e.now().Format(time.RFC3339Nano),
+		})
+	}
+}
+
+func (e *Engine) finish(parent context.Context, t *session.Turn, st session.TurnStatus, fr domain.FinishReason, code, msg string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), finishTimeout)
+	defer cancel()
+	_ = e.deps.Sessions.FinishTurn(ctx, t.ID, st, fr, code, msg)
+	e.emit(t.SessionID, "turn.finished", map[string]any{
+		"turn_id":       t.ID,
+		"status":        string(st),
+		"finish_reason": string(fr),
+		"error_code":    code,
+		"at":            e.now().Format(time.RFC3339Nano),
+	})
+	e.audit(ctx, audit.Event{
+		SessionID: t.SessionID,
+		TurnID:    t.ID,
+		Actor:     "engine",
+		Action:    "turn.finish",
+		Outcome:   string(st),
+		Target:    t.ID,
+	})
+}
+
+func (e *Engine) register(sessionID, turnID string, rt *runningTurn) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m := e.active[sessionID]
+	if m == nil {
+		m = make(map[string]*runningTurn)
+		e.active[sessionID] = m
+	}
+	m[turnID] = rt
+}
+
+func (e *Engine) unregister(sessionID, turnID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if m := e.active[sessionID]; m != nil {
+		delete(m, turnID)
+		if len(m) == 0 {
+			delete(e.active, sessionID)
+		}
+	}
+}
+
+func (e *Engine) cancelRunning(sessionID string) []*runningTurn {
+	e.mu.Lock()
+	m := e.active[sessionID]
+	list := make([]*runningTurn, 0, len(m))
+	for _, rt := range m {
+		list = append(list, rt)
+	}
+	e.mu.Unlock()
+	for _, rt := range list {
+		rt.cancel()
+	}
+	return list
+}
+
+func (e *Engine) stopAll() {
+	e.mu.Lock()
+	var list []*runningTurn
+	for _, m := range e.active {
+		for _, rt := range m {
+			list = append(list, rt)
+		}
+	}
+	e.mu.Unlock()
+	for _, rt := range list {
+		rt.cancel()
+	}
+	waitTimeout(context.Background(), list, finishTimeout)
+}
+
+func waitTimeout(ctx context.Context, turns []*runningTurn, limit time.Duration) {
+	if len(turns) == 0 {
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, rt := range turns {
+		select {
+		case <-rt.done:
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			return
+		}
+	}
+}
+
+func (e *Engine) notify() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) emit(sessionID, event string, data map[string]any) {
+	e.mu.Lock()
+	sink := e.sink
+	e.mu.Unlock()
+	if sink != nil {
+		sink.Publish(sessionID, event, data)
+	}
+}
+
+func (e *Engine) audit(ctx context.Context, ev audit.Event) {
+	if e.deps.Audit == nil {
+		return
+	}
+	if ev.Time.IsZero() {
+		ev.Time = e.now()
+	}
+	_ = e.deps.Audit.Emit(ctx, ev)
+}
+
+func (e *Engine) maxSteps() int {
+	if e.deps.Config.MaxStepsPerTurn > 0 {
+		return e.deps.Config.MaxStepsPerTurn
+	}
+	return defaultMaxStepsPerTurn
+}
+
+func (e *Engine) maxContextBytes() int {
+	if e.deps.Config.MaxContextBytes > 0 {
+		return e.deps.Config.MaxContextBytes
+	}
+	return defaultMaxContextBytes
+}
+
+func (e *Engine) maxToolResultBytes() int {
+	if e.deps.Config.MaxToolResultBytes > 0 {
+		return e.deps.Config.MaxToolResultBytes
+	}
+	return defaultMaxToolResultBytes
+}
+
+func (e *Engine) toolTimeout() time.Duration {
+	if e.deps.Config.DefaultToolTimeout > 0 {
+		return e.deps.Config.DefaultToolTimeout
+	}
+	return defaultToolTimeout
 }
 
 func (e *Engine) now() time.Time {
@@ -138,4 +638,27 @@ func (e *Engine) now() time.Time {
 		return e.deps.Clock.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func providerErrorCode(err error) string {
+	var pe *provider.Error
+	if errors.As(err, &pe) && pe.Kind != "" {
+		return string(pe.Kind)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return string(provider.ErrTimeout)
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return "provider_error"
+	}
+}
+
+func mustDetail(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
 }

@@ -6,11 +6,13 @@
 > - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
 > - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)
 >
-> DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体、幂等、审计与基础 SSE 已实现，
+> DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体、幂等、审计与 SSE 已实现，
 > `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
-> **尚未落地**：真正的模型/工具 turn 执行循环（当前提交 turn 后只入队并返回 202，
-> `turn.started` 在入队时推送）；等 turn loop 合入后再补 `message.delta` / `tool.*` /
-> `turn.finished` 事件。文中仍标 **「建议」** 的地方是 DESIGN 未固定、由本文补充的契约。
+> W-13 补齐了模型/工具 turn 执行循环：流式文本经 SSE `message.delta` 实时推送，工具调用
+> 推送 `tool.started` / `tool.finished`，正常结束推送 `turn.finished`；`POST /cancel`
+> 会把取消传播到 running turn 的 provider context，并取消所有 queued turn。
+> 事件与取消的端到端说明见 [`docs/streaming.md`](./streaming.md)。文中仍标 **「建议」**
+> 的地方是 DESIGN 未固定、由本文补充的契约。
 
 ### 1.0 实现状态（P3）
 
@@ -23,11 +25,11 @@
 | sessions 创建/详情/列表 + usage | ✅ |
 | turn 提交 + SQLite 幂等 + `queue_position` | ✅ |
 | turns / messages 分页 | ✅ |
-| cancel / complete 状态机 | ✅（running turn 取消等 turn loop） |
-| SSE | ✅ 基础事件（`turn.started` / cancel 时 `turn.finished`）；delta/tool 事件待 turn loop |
+| cancel / complete 状态机 | ✅（running + queued 取消传播） |
+| SSE | ✅ `turn.started` / `message.delta` / `tool.started` / `tool.finished` / `turn.finished` |
 | 审计列表 + 哈希链校验 + `api.request` | ✅ |
 | `serve` + loopback 限制 + token 0600 | ✅ |
-| 模型/工具 turn 执行循环 | ⏳ 下一工作项 |
+| 模型/工具 turn 执行循环（流式） | ✅ `engine.Start` 按会话拉起 worker |
 
 ---
 
@@ -372,9 +374,12 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 | `tool.finished` | `tool_call_id`、`status`、`duration_ms` |
 | `turn.finished` | `turn_id`、`status`、`finish_reason` |
 
-> **P3 实现状态**：当前实际推送 `turn.started`（入队时，`status=queued`）与 cancel 时的
-> `turn.finished`。`message.delta` / `tool.*` / 正常完成时的 `turn.finished` 在 turn loop
-> 合入后启用；事件名与字段已固定，见上表。
+> **实现状态（W-13）**：提交 turn 时推送 `turn.started`（`status=queued`）；worker 领取后
+> 再推送一次 `turn.started`（`status=running`）。流式文本按 provider delta 逐条推送
+> `message.delta`，工具调用推送 `tool.started` / `tool.finished`，turn 终止时推送
+> `turn.finished`（含 `finish_reason`，失败时含 `error_code`）。取消时 running turn 也会
+> 收到 `turn.finished`（`status=cancelled`）；API 另会广播一条带 `cancelled_turns` 的
+> `turn.finished` 汇总事件。
 
 - 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
 - **建议** 当前不实现 `Last-Event-ID` 断点续传；以 `messages` 补齐为准。
@@ -385,9 +390,11 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 取消当前 running turn 与所有 queued turn。
 
 - running turn：取消 provider 请求上下文、杀掉沙箱进程组。
-- 已完成的消息/工具结果保留；仅为已声明的 tool call 补合成结果（DESIGN §9.5）。
+- 已完成的消息/工具结果保留；仅为已声明的 tool call 补合成结果（DESIGN §9.5），
+  合成结果内容为 `{"error":"cancelled"}`。
 - 会话回到 `idle`（MVP 的 cancel **不会**把会话置为 `cancelled`）。
-- 响应 `200`：`{"cancelled_turns":1}`。
+- 响应 `200`：`{"cancelled_turns":N}`；`N` 同时包含 running turn（0 或 1）与 queued turn。
+- 服务端会短暂等待 running worker 落盘终态（上限 5s）再返回，便于客户端立即读取 turns。
 - **404** `session_not_found`。
 
 ### 4.11 `POST /v1/sessions/{id}/complete`
@@ -505,9 +512,12 @@ go test ./internal/api -run Contract -v
 6. `queue_full` 使用 409。
 7. usage 字段：`prompt/completion/cached/reasoning/total_tokens` + `cost_usd`。
 
-**待 turn loop 补齐：**
+**W-13 已补齐：**
 
 8. `message.delta` / `tool.started` / `tool.finished` / 正常完成时的 `turn.finished`。
-9. running turn 的取消传播（context cancel + 杀进程组）。
+9. running turn 的取消传播（provider HTTP context；沙箱进程组在命令工具落地后接入）。
+
+**仍待补齐：**
+
 10. `Last-Event-ID` 是否支持（当前不实现，断线用 `messages?after_seq=` 补齐）。
 11. 405/未知路由目前由 Go `ServeMux` 返回文本响应，状态码正确但非统一 JSON 错误体。

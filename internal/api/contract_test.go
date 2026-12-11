@@ -39,8 +39,10 @@ import (
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/id"
+	"github.com/medivhc/agent-runtime/internal/provider"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
+	"github.com/medivhc/agent-runtime/internal/tools"
 )
 
 const (
@@ -554,6 +556,14 @@ func newContractEnv(t *testing.T) *contractEnv {
 
 func startInProcess(t *testing.T) (baseURL, token string) {
 	t.Helper()
+	return startInProcessWith(t, nil, nil)
+}
+
+// startInProcessWith boots the real manager/store behind the HTTP API. A nil
+// provider keeps the engine in recovery-only mode; supplying one starts the
+// turn loop so streaming and cancellation can be exercised end to end.
+func startInProcessWith(t *testing.T, prov provider.Provider, registry *tools.Registry) (baseURL, token string) {
+	t.Helper()
 	ctx := context.Background()
 
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "agent.db"))
@@ -571,11 +581,10 @@ func startInProcess(t *testing.T) (baseURL, token string) {
 	sessions := session.NewManager(repo, ids, clk)
 	logger := audit.NewLogger(st, noopRedactor{})
 
-	// Engine.New does not require a provider for read-only endpoints. W-15's
-	// implementation must extend this harness once the turn loop is wired; see
-	// GAP-13 in docs/api-contract-gaps.md.
 	eng, err := engine.New(engine.Deps{
 		Sessions: sessions,
+		Provider: prov,
+		Tools:    registry,
 		Audit:    logger,
 		Clock:    clk,
 	})
@@ -594,6 +603,10 @@ func startInProcess(t *testing.T) (baseURL, token string) {
 		Commit:        "contract-test",
 		SchemaVersion: 1,
 	})
+
+	engCtx, stopEngine := context.WithCancel(context.Background())
+	t.Cleanup(stopEngine)
+	go func() { _ = eng.Start(engCtx) }()
 
 	ts := httptest.NewServer(server.Handler())
 	t.Cleanup(ts.Close)

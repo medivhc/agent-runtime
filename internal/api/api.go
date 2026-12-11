@@ -57,6 +57,9 @@ func New(d Deps) *Server {
 		d.Now = time.Now
 	}
 	s := &Server{deps: d, mux: http.NewServeMux(), events: newEventHub()}
+	if d.Engine != nil {
+		d.Engine.SetEventSink(s.events)
+	}
 	s.routes()
 	return s
 }

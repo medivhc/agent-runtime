@@ -23,6 +23,7 @@ const (
 // Result outcome values mirror the audit outcome enum (DESIGN §4.7).
 const (
 	MetaOutcome      = "outcome"
+	MetaErrorCode    = "error_code"
 	OutcomeOK        = "ok"
 	OutcomeDenied    = "denied"
 	OutcomeError     = "error"

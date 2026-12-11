@@ -329,6 +329,32 @@ func (s *Store) FinishTurn(ctx context.Context, turnID, status, finishReason, co
 	})
 }
 
+// ListQueuedSessionIDs returns the ids of sessions with at least one queued
+// turn, in deterministic order. The engine uses it to wake idle session
+// workers without scanning every turn.
+func (s *Store) ListQueuedSessionIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT DISTINCT session_id FROM turns
+		WHERE status = 'queued'
+		ORDER BY session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list queued sessions: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: scan queued session: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list queued sessions: %w", err)
+	}
+	return ids, nil
+}
+
 // CancelQueued cancels all queued turns of a session and returns the count.
 func (s *Store) CancelQueued(ctx context.Context, sessionID, reason, at string) (int, error) {
 	res, err := s.db.ExecContext(ctx, `

@@ -146,6 +146,21 @@ func (r *memRepo) EnqueueTurn(_ context.Context, t *Turn) error {
 	return nil
 }
 
+func (r *memRepo) ListQueuedSessions(_ context.Context) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	seen := make(map[string]bool)
+	var ids []string
+	for _, t := range r.turns {
+		if t.Status == TurnQueued && !seen[t.SessionID] {
+			seen[t.SessionID] = true
+			ids = append(ids, t.SessionID)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
 func (r *memRepo) ClaimNextTurn(_ context.Context, sessionID string, now time.Time) (*Turn, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

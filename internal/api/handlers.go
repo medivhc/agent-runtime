@@ -287,13 +287,18 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	n, err := s.deps.Sessions.CancelQueued(r.Context(), sessionID, "cancelled by API")
+	n := 0
+	if s.deps.Engine != nil {
+		n, err = s.deps.Engine.Cancel(r.Context(), sessionID, "cancelled by API")
+	} else {
+		n, err = s.deps.Sessions.CancelQueued(r.Context(), sessionID, "cancelled by API")
+		if err == nil && sess.Status == session.StatusRunning {
+			_ = s.deps.Sessions.SetStatus(r.Context(), sessionID, session.StatusIdle)
+		}
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
-	}
-	if sess.Status == session.StatusRunning {
-		_ = s.deps.Sessions.SetStatus(r.Context(), sessionID, session.StatusIdle)
 	}
 	if n > 0 {
 		s.events.publish(sessionID, sseEvent{

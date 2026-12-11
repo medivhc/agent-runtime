@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/medivhc/agent-runtime/internal/api"
@@ -19,6 +20,8 @@ import (
 	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/errs"
 	"github.com/medivhc/agent-runtime/internal/id"
+	"github.com/medivhc/agent-runtime/internal/provider"
+	"github.com/medivhc/agent-runtime/internal/provider/openai"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
 	"github.com/medivhc/agent-runtime/internal/tools"
@@ -123,7 +126,31 @@ func runServe(args []string) error {
 	repo := session.NewSQLRepository(st, ids, clk)
 	sessions := session.NewManager(repo, ids, clk)
 	logger := audit.NewLogger(st, tools.BasicRedactor{})
-	eng, err := engine.New(engine.Deps{Sessions: sessions, Audit: logger, Clock: clk})
+
+	prov, err := buildProvider(cfg)
+	if err != nil {
+		return err
+	}
+	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
+	if err := tools.RegisterFileTools(registry, tools.FileToolOptions{
+		MaxFileBytes: cfg.Sandbox.MaxFileBytes,
+	}); err != nil {
+		return fmt.Errorf("serve: register tools: %w", err)
+	}
+
+	eng, err := engine.New(engine.Deps{
+		Sessions: sessions,
+		Provider: prov,
+		Tools:    registry,
+		Audit:    logger,
+		Clock:    clk,
+		Config: engine.Config{
+			MaxTurnsPerSession: cfg.Limits.MaxTurnsPerSession,
+			MaxContextBytes:    cfg.Limits.MaxContextBytes,
+			MaxToolResultBytes: int(cfg.Limits.MaxToolResultBytes),
+			DefaultToolTimeout: cfg.Sandbox.MaxTimeout,
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -154,6 +181,38 @@ func runServe(args []string) error {
 	fmt.Fprintf(os.Stderr, "agent-runtime: listening on %s; token file %s\n",
 		ln.Addr(), config.TokenPath(dataDir))
 	return server.Serve(ctx, ln)
+}
+
+func buildProvider(cfg *config.Config) (provider.Provider, error) {
+	if strings.TrimSpace(cfg.Provider.BaseURL) == "" {
+		return nil, nil
+	}
+	switch cfg.Provider.Type {
+	case "", "openai":
+	default:
+		return nil, fmt.Errorf("provider: unsupported type %q", cfg.Provider.Type)
+	}
+	key := ""
+	switch cfg.Provider.APIKey.Source {
+	case "", "env":
+		if cfg.Provider.APIKey.Env != "" {
+			key = os.Getenv(cfg.Provider.APIKey.Env)
+			if key == "" {
+				return nil, fmt.Errorf("provider: environment variable %s is empty", cfg.Provider.APIKey.Env)
+			}
+		}
+	case "vault":
+		return nil, fmt.Errorf("provider: vault api keys are not wired yet")
+	}
+	client, err := openai.New(openai.Config{
+		BaseURL:    cfg.Provider.BaseURL,
+		APIKey:     key,
+		MaxRetries: cfg.Provider.MaxRetries,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("provider: %w", err)
+	}
+	return client, nil
 }
 
 func isLoopbackListen(addr string) bool {

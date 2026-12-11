@@ -144,6 +144,11 @@ func (r *SQLRepository) ClaimNextTurn(ctx context.Context, sessionID string, now
 	return turnFromRow(*row)
 }
 
+// ListQueuedSessions returns sessions that still have queued turns.
+func (r *SQLRepository) ListQueuedSessions(ctx context.Context) ([]string, error) {
+	return r.st.ListQueuedSessionIDs(ctx)
+}
+
 // FinishTurn records a terminal turn state.
 func (r *SQLRepository) FinishTurn(ctx context.Context, turnID string, st TurnStatus, fr domain.FinishReason, code, msg string, at time.Time) error {
 	err := r.st.FinishTurn(ctx, turnID, string(st), string(fr), code, msg, store.FormatTime(at))

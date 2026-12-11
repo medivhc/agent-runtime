@@ -23,6 +23,7 @@ type Repository interface {
 
 	EnqueueTurn(ctx context.Context, t *Turn) error
 	ClaimNextTurn(ctx context.Context, sessionID string, now time.Time) (*Turn, error)
+	ListQueuedSessions(ctx context.Context) ([]string, error)
 	FinishTurn(ctx context.Context, turnID string, st TurnStatus, fr domain.FinishReason, code, msg string, at time.Time) error
 	CancelQueued(ctx context.Context, sessionID, reason string, at time.Time) (int, error)
 
@@ -279,6 +280,12 @@ func (m *Manager) ClaimNextTurn(ctx context.Context, sessionID string) (t *Turn,
 		return nil, err
 	}
 	return t, nil
+}
+
+// QueuedSessions lists sessions that have at least one queued turn. The
+// engine uses it to wake up one worker per session.
+func (m *Manager) QueuedSessions(ctx context.Context) ([]string, error) {
+	return m.repo.ListQueuedSessions(ctx)
 }
 
 // FinishTurn records the terminal state of a turn. The repository also moves

@@ -115,11 +115,21 @@ func Init(cfg Config) error {
 // Enabled reports whether a process tracer is installed.
 func Enabled() bool { return active.Load() }
 
-// Flush drains the ring and flushes the current NDJSON segment.
-func Flush() error { return tracekit.Flush() }
+// Flush drains the ring and flushes the current NDJSON segment. It is a no-op
+// when no tracer is installed (including after Close), so callers may always
+// defer it.
+func Flush() error {
+	if !active.Load() {
+		return nil
+	}
+	return tracekit.Flush()
+}
 
-// Close stops the writer and flushes pending events.
+// Close stops the writer and flushes pending events. It is idempotent.
 func Close() error {
+	if !active.Load() {
+		return nil
+	}
 	active.Store(false)
 	return tracekit.Close()
 }

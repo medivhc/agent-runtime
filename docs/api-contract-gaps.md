@@ -28,9 +28,9 @@
 | GAP-09 | ✅ | `provider_calls` usage 聚合 |
 | GAP-10 | ✅ | turn 提交 202 + 幂等 |
 | GAP-11 | ✅ | turns / messages 分页 |
-| GAP-12 | ✅ | SSE hub；基础 `turn.started` / cancel `turn.finished`；delta/tool 待 turn loop |
-| GAP-13 | ✅ | 契约套件 strict 全绿；SSE 由 API 入队事件驱动 |
-| GAP-14 | ✅ | cancel / complete；running 取消传播待 turn loop |
+| GAP-12 | ✅ | SSE hub；`turn.started` / `message.delta` / `tool.*` / `turn.finished` 全量事件（W-13） |
+| GAP-13 | ✅ | 契约套件 strict 全绿；进程内 harness 可注入 provider 启 turn loop |
+| GAP-14 | ✅ | cancel / complete；running turn 取消经 provider context 传播（W-13） |
 | GAP-15 | ✅ | Emit/List/Verify、redaction、哈希链 |
 | GAP-16 | ✅ | 状态机经 `session.Manager` 接线 |
 | GAP-17 | ✅ | SQLite `idempotency_keys` + 24h TTL |
@@ -41,11 +41,16 @@
 | GAP-22 | ✅ | 列表/审计/verify/cancel/complete 包封已按 API.md 实现 |
 | GAP-23 | ✅ | README / API.md / 契约测试入口 |
 
+**W-13 已补齐（流式响应与取消传播）：**
+
+- 模型/工具 turn 执行循环：`engine.Start` 按会话拉起 worker，流式文本、工具调用与
+  `turn.finished` 实时推送；提交的 turn 不再永久停在 queued。
+- running turn 的取消传播：`POST /cancel` 取消 provider HTTP context，并等待 worker
+  落盘 `cancelled`；未完成的 tool call 补 `{"error":"cancelled"}` 合成结果。
+- 沙箱进程组取消：命令执行工具尚未落地，`Runner` 接入后沿用同一 turn context。
+
 **仍未完成（不阻塞 API 契约）：**
 
-- 模型/工具 turn 执行循环：`engine.Start` 目前只做崩溃恢复并阻塞；提交的 turn 会入队，
-  但不会调用 provider。SSE 的 `message.delta` / `tool.*` / 正常 `turn.finished` 依赖该循环。
-- running turn 的取消传播（provider ctx + 沙箱进程组）。
 - GAP-21 的统一 JSON 404/405。
 - 可选：`Last-Event-ID` 断点续传（当前按 DESIGN 用 messages 补齐）。
 

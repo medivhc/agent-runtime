@@ -60,6 +60,12 @@ func (h *eventHub) publish(sessionID string, ev sseEvent) {
 	}
 }
 
+// Publish implements engine.EventSink for live turn events. It never blocks:
+// slow subscribers lose events instead of stalling the turn loop.
+func (h *eventHub) Publish(sessionID, event string, data map[string]any) {
+	h.publish(sessionID, sseEvent{Event: event, Data: data})
+}
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	sessionID := pathID(r)
 	if _, err := s.deps.Sessions.Get(r.Context(), sessionID); err != nil {
