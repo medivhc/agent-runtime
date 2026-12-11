@@ -621,18 +621,76 @@ func syntheticMessageID(messageID, callID string) string {
 	return "synth_" + messageID + "_" + callID
 }
 
+// RecoveredTurn identifies a turn that was running when the previous process
+// stopped.
+type RecoveredTurn struct {
+	SessionID string
+	TurnID    string
+}
+
+// RecoveredToolCall identifies a synthetic tool result inserted during
+// recovery for a call declared by an interrupted turn.
+type RecoveredToolCall struct {
+	SessionID  string
+	TurnID     string
+	ToolCallID string
+	Name       string
+}
+
+// RecoveryReport is the outcome of one startup recovery pass. Interrupted is
+// populated for repositories that can only return a count.
+type RecoveryReport struct {
+	InterruptedTurns  []RecoveredTurn
+	Interrupted       int
+	RepairedToolCalls int
+	RepairedCalls     []RecoveredToolCall
+	QueuedSessions    []string
+}
+
+type recoveryReporter interface {
+	RecoverInterruptedReport(ctx context.Context, at time.Time) (RecoveryReport, error)
+}
+
 // RecoverInterrupted marks turns left running by a previous process as
 // interrupted, closes stale sessions/leases/runs and repairs orphaned tool
 // calls. It never replays tool calls.
-func (m *Manager) RecoverInterrupted(ctx context.Context) (n int, err error) {
+func (m *Manager) RecoverInterrupted(ctx context.Context) (int, error) {
+	report, err := m.RecoverInterruptedReport(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if report.Interrupted > 0 {
+		return report.Interrupted, nil
+	}
+	return len(report.InterruptedTurns), nil
+}
+
+// RecoverInterruptedReport performs recovery and returns the details needed for
+// audit and trace events. Queued turns are left queued so the engine dispatcher
+// resumes them after restart.
+func (m *Manager) RecoverInterruptedReport(ctx context.Context) (report RecoveryReport, err error) {
 	ctx, span := tracing.Start(ctx, "session.recover")
 	defer func() {
 		if err != nil {
 			tracing.Event(ctx, tracing.LevelError, "session.recover.failed", tracing.Err(err))
 		} else {
-			tracing.Event(ctx, tracing.LevelWarn, "session.recover", tracing.Int("turns", int64(n)))
+			tracing.Event(ctx, tracing.LevelWarn, "session.recover",
+				tracing.Int("turns", int64(len(report.InterruptedTurns))),
+				tracing.Int("repaired_tools", int64(report.RepairedToolCalls)),
+				tracing.Int("queued_sessions", int64(len(report.QueuedSessions))),
+			)
 		}
 		tracing.End(ctx, span)
 	}()
-	return m.repo.RecoverInterrupted(ctx, m.now())
+	if m.repo == nil {
+		return RecoveryReport{}, errors.New("session: nil repository")
+	}
+	if reporter, ok := m.repo.(recoveryReporter); ok {
+		return reporter.RecoverInterruptedReport(ctx, m.now())
+	}
+	n, err := m.repo.RecoverInterrupted(ctx, m.now())
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	return RecoveryReport{Interrupted: n}, nil
 }

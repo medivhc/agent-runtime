@@ -145,10 +145,11 @@ func runServe(args []string) error {
 		Audit:    logger,
 		Clock:    clk,
 		Config: engine.Config{
-			MaxTurnsPerSession: cfg.Limits.MaxTurnsPerSession,
-			MaxContextBytes:    cfg.Limits.MaxContextBytes,
-			MaxToolResultBytes: int(cfg.Limits.MaxToolResultBytes),
-			DefaultToolTimeout: cfg.Sandbox.MaxTimeout,
+			MaxTurnsPerSession:    cfg.Limits.MaxTurnsPerSession,
+			MaxConcurrentSessions: cfg.Limits.MaxConcurrentSessions,
+			MaxContextBytes:       cfg.Limits.MaxContextBytes,
+			MaxToolResultBytes:    int(cfg.Limits.MaxToolResultBytes),
+			DefaultToolTimeout:    cfg.Sandbox.MaxTimeout,
 		},
 	})
 	if err != nil {

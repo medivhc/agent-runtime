@@ -165,6 +165,20 @@ func TestRecoverInterruptedRepairsOrphanToolCall(t *testing.T) {
 	if err := st.InsertSession(ctx, testSessionRow("ses_rec", now)); err != nil {
 		t.Fatalf("InsertSession: %v", err)
 	}
+	queuedSession := testSessionRow("ses_queued", now)
+	if err := st.InsertSession(ctx, queuedSession); err != nil {
+		t.Fatalf("InsertSession queued: %v", err)
+	}
+	queuedTurn := TurnRow{
+		ID:        "turn_queued",
+		SessionID: "ses_queued",
+		Status:    "queued",
+		Input:     "resume after restart",
+		QueuedAt:  nowStr,
+	}
+	if err := st.InsertTurn(ctx, &queuedTurn); err != nil {
+		t.Fatalf("InsertTurn queued: %v", err)
+	}
 	turn := TurnRow{
 		ID:        "turn_rec",
 		SessionID: "ses_rec",
@@ -199,15 +213,30 @@ func TestRecoverInterruptedRepairsOrphanToolCall(t *testing.T) {
 	}
 
 	nextID := 0
-	n, err := st.RecoverInterruptedRepair(ctx, nowStr, func() (string, error) {
+	report, err := st.RecoverInterruptedReport(ctx, nowStr, func() (string, error) {
 		nextID++
 		return "msg_synth_" + string(rune('0'+nextID)), nil
 	})
 	if err != nil {
-		t.Fatalf("RecoverInterruptedRepair: %v", err)
+		t.Fatalf("RecoverInterruptedReport: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("interrupted turns = %d, want 1", n)
+	if len(report.InterruptedTurns) != 1 {
+		t.Fatalf("interrupted turns = %d, want 1", len(report.InterruptedTurns))
+	}
+	if got := report.InterruptedTurns[0]; got.SessionID != "ses_rec" || got.TurnID != "turn_rec" {
+		t.Fatalf("interrupted turn = %+v", got)
+	}
+	if report.RepairedToolCalls != 1 {
+		t.Fatalf("repaired tool calls = %d, want 1", report.RepairedToolCalls)
+	}
+	if len(report.RepairedCalls) != 1 {
+		t.Fatalf("repaired calls = %+v, want one", report.RepairedCalls)
+	}
+	if got := report.RepairedCalls[0]; got.ToolCallID != "call_1" || got.Name != "read_file" || got.SessionID != "ses_rec" {
+		t.Fatalf("repaired call = %+v", got)
+	}
+	if len(report.QueuedSessions) != 1 || report.QueuedSessions[0] != "ses_queued" {
+		t.Fatalf("queued sessions = %+v, want [ses_queued]", report.QueuedSessions)
 	}
 
 	var status string

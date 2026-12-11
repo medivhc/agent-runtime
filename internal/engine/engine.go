@@ -17,6 +17,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/sandbox"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/tools"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 const (
@@ -25,6 +26,7 @@ const (
 	defaultMaxToolResultBytes = 64 << 10
 	defaultToolTimeout        = 60 * time.Second
 	defaultDispatchInterval   = 100 * time.Millisecond
+	defaultMaxConcurrent      = 8
 	finishTimeout             = 5 * time.Second
 )
 
@@ -47,6 +49,9 @@ type Config struct {
 	MaxContextBytes    int
 	MaxToolResultBytes int
 	DefaultToolTimeout time.Duration
+	// MaxConcurrentSessions caps how many session workers may run at once.
+	// Excess sessions stay queued in SQLite and are retried by the dispatcher.
+	MaxConcurrentSessions int
 }
 
 // EventSink receives live turn events for the HTTP SSE hub. Implementations
@@ -69,15 +74,21 @@ type Engine struct {
 	workers map[string]struct{}
 	active  map[string]map[string]*runningTurn
 	wake    chan struct{}
+	slots   chan struct{}
 }
 
 // New builds an engine.
 func New(d Deps) (*Engine, error) {
+	limit := d.Config.MaxConcurrentSessions
+	if limit <= 0 {
+		limit = defaultMaxConcurrent
+	}
 	return &Engine{
 		deps:    d,
 		workers: make(map[string]struct{}),
 		active:  make(map[string]map[string]*runningTurn),
 		wake:    make(chan struct{}, 1),
+		slots:   make(chan struct{}, limit),
 	}, nil
 }
 
@@ -98,14 +109,69 @@ func (e *Engine) Start(ctx context.Context) error {
 	if e.deps.Sessions == nil {
 		return errors.New("engine: nil session manager")
 	}
-	if _, err := e.deps.Sessions.RecoverInterrupted(ctx); err != nil {
+	ctx, span := tracing.Start(ctx, "engine.start")
+	defer tracing.End(ctx, span)
+
+	report, err := e.deps.Sessions.RecoverInterruptedReport(ctx)
+	if err != nil {
+		tracing.Event(ctx, tracing.LevelError, "engine.recover.failed", tracing.Err(err))
 		return err
 	}
+	for _, rt := range report.InterruptedTurns {
+		e.audit(ctx, audit.Event{
+			SessionID: rt.SessionID,
+			TurnID:    rt.TurnID,
+			Actor:     "engine",
+			Action:    "turn.interrupted",
+			Outcome:   "error",
+			Target:    rt.TurnID,
+			Detail:    mustDetail(map[string]any{"error_code": "interrupted"}),
+		})
+	}
+	for _, call := range report.RepairedCalls {
+		e.audit(ctx, audit.Event{
+			SessionID:  call.SessionID,
+			TurnID:     call.TurnID,
+			ToolCallID: call.ToolCallID,
+			Actor:      "engine",
+			Action:     "tool.finish",
+			Outcome:    "error",
+			Target:     call.Name,
+			Detail:     mustDetail(map[string]any{"error_code": "interrupted"}),
+		})
+	}
+	interrupted := len(report.InterruptedTurns)
+	if interrupted == 0 {
+		interrupted = report.Interrupted
+	}
+	e.audit(ctx, audit.Event{
+		Actor:   "engine",
+		Action:  "session.recover",
+		Outcome: "ok",
+		Target:  "startup",
+		Detail: mustDetail(map[string]any{
+			"interrupted_turns":   interrupted,
+			"repaired_tool_calls": report.RepairedToolCalls,
+			"queued_sessions":     len(report.QueuedSessions),
+		}),
+	})
+	tracing.Event(ctx, tracing.LevelInfo, "engine.recover",
+		tracing.Int("turns", int64(interrupted)),
+		tracing.Int("repaired_tools", int64(report.RepairedToolCalls)),
+		tracing.Int("queued_sessions", int64(len(report.QueuedSessions))),
+	)
+
 	if e.deps.Provider == nil {
+		tracing.Event(ctx, tracing.LevelInfo, "engine.readonly")
 		<-ctx.Done()
 		return ctx.Err()
 	}
+	tracing.Event(ctx, tracing.LevelInfo, "engine.start",
+		tracing.Int("max_concurrent", int64(cap(e.slots))),
+		tracing.Int("queued_sessions", int64(len(report.QueuedSessions))),
+	)
 	go e.dispatch(ctx)
+	e.notify()
 	<-ctx.Done()
 	e.stopAll()
 	return ctx.Err()
@@ -210,31 +276,56 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 		e.mu.Unlock()
 		return
 	}
+	select {
+	case e.slots <- struct{}{}:
+	default:
+		e.mu.Unlock()
+		tracing.Event(ctx, tracing.LevelDebug, "engine.backpressure",
+			tracing.Str("session", sessionID),
+			tracing.Int("active", int64(len(e.slots))),
+			tracing.Int("max", int64(cap(e.slots))),
+		)
+		return
+	}
 	e.workers[sessionID] = struct{}{}
 	e.mu.Unlock()
 
+	tracing.Event(ctx, tracing.LevelInfo, "engine.worker.start",
+		tracing.Str("session", sessionID),
+		tracing.Int("active", int64(len(e.slots))),
+	)
 	go func() {
-		defer func() {
-			e.mu.Lock()
-			delete(e.workers, sessionID)
-			e.mu.Unlock()
-		}()
-		e.runSession(ctx, sessionID)
+		turns := e.runSession(ctx, sessionID)
+		<-e.slots
+		e.mu.Lock()
+		delete(e.workers, sessionID)
+		e.mu.Unlock()
+		tracing.Event(ctx, tracing.LevelInfo, "engine.worker.stop",
+			tracing.Str("session", sessionID),
+			tracing.Int("turns", int64(turns)),
+		)
+		// A slot just opened up: let the dispatcher pick the next session
+		// without waiting for the ticker.
+		e.notify()
 	}()
 }
 
-func (e *Engine) runSession(ctx context.Context, sessionID string) {
+func (e *Engine) runSession(ctx context.Context, sessionID string) (turns int) {
 	for ctx.Err() == nil {
 		turn, err := e.deps.Sessions.ClaimNextTurn(ctx, sessionID)
 		if err != nil || turn == nil {
-			return
+			return turns
 		}
 		e.runTurn(ctx, turn)
+		turns++
 	}
+	return turns
 }
 
 func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
 	ctx, cancel := context.WithCancel(parent)
+	ctx, span := tracing.Start(ctx, "engine.turn")
+	defer tracing.End(ctx, span)
 	rt := &runningTurn{cancel: cancel, done: make(chan struct{})}
 	e.register(t.SessionID, t.ID, rt)
 	defer func() {
@@ -242,6 +333,10 @@ func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
 		e.unregister(t.SessionID, t.ID)
 		close(rt.done)
 	}()
+	tracing.Event(ctx, tracing.LevelInfo, "engine.turn.start",
+		tracing.Str("session", t.SessionID),
+		tracing.Str("turn", t.ID),
+	)
 
 	finalized := false
 	finalize := func(st session.TurnStatus, fr domain.FinishReason, code, msg string) {
@@ -506,9 +601,21 @@ func (e *Engine) finish(parent context.Context, t *session.Turn, st session.Turn
 		TurnID:    t.ID,
 		Actor:     "engine",
 		Action:    "turn.finish",
-		Outcome:   string(st),
+		Outcome:   auditOutcome(st),
 		Target:    t.ID,
 	})
+}
+
+// auditOutcome maps a terminal turn status to the audit outcome enum.
+func auditOutcome(st session.TurnStatus) string {
+	switch st {
+	case session.TurnCompleted:
+		return "ok"
+	case session.TurnCancelled:
+		return "cancelled"
+	default:
+		return "error"
+	}
 }
 
 func (e *Engine) register(sessionID, turnID string, rt *runningTurn) {

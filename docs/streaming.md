@@ -31,7 +31,7 @@ GET /events (SSE)                           ├─ 每 100ms 扫描 queued sessi
 要点：
 
 - **一个 session 同时最多一个 running turn**；worker 串行 claim，队列顺序由 `turn.seq`
-  保证。多个 session 并行。
+  保证。多个 session 并行，受 `limits.max_concurrent_sessions`（默认 8）全局背压限制。
 - worker 只由 `engine.Start` 启动。未配置 provider 时引擎保持“只恢复、不执行”模式，
   提交的 turn 会留在队列中，避免误调用模型。
 - SSE 只做实时推送，不做历史回放；客户端断线后用 messages 补齐（与 DESIGN 一致）。

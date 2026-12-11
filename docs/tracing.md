@@ -66,6 +66,17 @@ provider) shares one trace id.
 | --- | --- |
 | `process.start` | `command`, `version` |
 
+### Engine scheduling / recovery
+
+| Event | Fields |
+| --- | --- |
+| `engine.start` | `max_concurrent`, `queued_sessions` |
+| `engine.readonly` | （未配置 provider，仅恢复） |
+| `engine.recover` / `engine.recover.failed` | `turns`, `repaired_tools`, `queued_sessions`, `error` |
+| `engine.worker.start` / `engine.worker.stop` | `session`, `active` / `turns` |
+| `engine.backpressure` | `session`, `active`, `max`（debug） |
+| `engine.turn.start` | `session`, `turn` |
+
 ## Tests
 
 Instrumentation is covered by deterministic tests that initialize a tracer in a
@@ -76,3 +87,4 @@ contains the expected events with a non-zero trace id:
 - `internal/session/trace_test.go` — session/turn lifecycle
 - `internal/tools/trace_test.go` — tool success + denial, handler context propagation
 - `internal/provider/openai/trace_test.go` — non-streaming and streaming provider calls
+- `internal/engine/recovery_test.go` — startup recovery + worker scheduling events
