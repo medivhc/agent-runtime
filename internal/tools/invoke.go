@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // Default limits from DESIGN §4.4.
@@ -71,10 +73,50 @@ func ResultOutcome(res Result) string {
 // Invoke validates arguments against the registered schema, executes the tool
 // and normalizes every failure into a model-recoverable Result. It never
 // panics: panics are recovered and returned as error results.
+//
+// Each call is traced as one span with a tool.result/tool.error/tool.denied
+// event carrying the outcome and duration. The span is propagated through the
+// context passed to Tool.Call, so nested tool work inherits the trace id.
 func (r *Registry) Invoke(ctx context.Context, call Call, opts InvokeOptions) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, span := tracing.Start(ctx, "tool.invoke")
+	start := time.Now()
+	tracing.Event(ctx, tracing.LevelInfo, "tool.call",
+		tracing.Str("tool", call.Name),
+		tracing.Str("call", call.ID),
+	)
+
+	res := r.invoke(ctx, call, opts)
+	outcome := ResultOutcome(res)
+	level := tracing.LevelInfo
+	event := "tool.result"
+	switch outcome {
+	case OutcomeDenied:
+		level, event = tracing.LevelWarn, "tool.denied"
+	case OutcomeError:
+		level, event = tracing.LevelError, "tool.error"
+	case OutcomeCancelled:
+		level, event = tracing.LevelWarn, "tool.cancelled"
+	}
+	fields := []tracing.Field{
+		tracing.Str("tool", call.Name),
+		tracing.Str("call", call.ID),
+		tracing.Str("outcome", outcome),
+		tracing.Bool("is_error", res.IsError),
+		tracing.Bool("truncated", res.Truncated),
+		tracing.Dur("dur", time.Since(start)),
+	}
+	if code := res.Meta["error_code"]; code != "" {
+		fields = append(fields, tracing.Str("code", code))
+	}
+	tracing.Event(ctx, level, event, fields...)
+	tracing.End(ctx, span, fields...)
+	return res
+}
+
+func (r *Registry) invoke(ctx context.Context, call Call, opts InvokeOptions) Result {
 	maxArgs := opts.MaxArgBytes
 	if maxArgs <= 0 {
 		maxArgs = DefaultMaxArgBytes

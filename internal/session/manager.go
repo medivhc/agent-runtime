@@ -10,6 +10,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/id"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // Repository is the narrow persistence interface implemented by internal/store.
@@ -54,7 +55,20 @@ func (m *Manager) now() time.Time {
 }
 
 // Create creates a new session.
-func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, error) {
+func (m *Manager) Create(ctx context.Context, opts CreateOptions) (s *Session, err error) {
+	ctx, span := tracing.Start(ctx, "session.create")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "session.create.failed", tracing.Err(err))
+		} else {
+			tracing.Event(ctx, tracing.LevelInfo, "session.create",
+				tracing.Str("session", s.ID),
+				tracing.Str("provider", s.Provider),
+				tracing.Str("model", s.Model),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	if m.repo == nil {
 		return nil, errors.New("session: nil repository")
 	}
@@ -76,7 +90,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*Session, err
 	if metadata == nil {
 		metadata = map[string]any{}
 	}
-	s := &Session{
+	s = &Session{
 		ID:            sessionID,
 		Title:         opts.Title,
 		Status:        StatusIdle,
@@ -115,7 +129,18 @@ func (m *Manager) List(ctx context.Context, after string, limit int) ([]*Session
 }
 
 // SetStatus changes a session status after validating the state machine.
-func (m *Manager) SetStatus(ctx context.Context, sessionID string, st Status) error {
+func (m *Manager) SetStatus(ctx context.Context, sessionID string, st Status) (err error) {
+	ctx, span := tracing.Start(ctx, "session.status")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelWarn, "session.status.rejected",
+				tracing.Str("session", sessionID),
+				tracing.Str("to", string(st)),
+				tracing.Err(err),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	if !validStatus(st) {
 		return fmt.Errorf("%w: %q", ErrInvalidStatus, st)
 	}
@@ -129,7 +154,16 @@ func (m *Manager) SetStatus(ctx context.Context, sessionID string, st Status) er
 	if s.Status == st {
 		return nil
 	}
-	return m.repo.SetSessionStatus(ctx, sessionID, st, m.now())
+	from := s.Status
+	if err := m.repo.SetSessionStatus(ctx, sessionID, st, m.now()); err != nil {
+		return err
+	}
+	tracing.Event(ctx, tracing.LevelInfo, "session.status",
+		tracing.Str("session", sessionID),
+		tracing.Str("from", string(from)),
+		tracing.Str("to", string(st)),
+	)
+	return nil
 }
 
 func validStatus(st Status) bool {
@@ -167,7 +201,22 @@ func checkTransition(from, to Status) error {
 // EnqueueTurn persists a queued user turn. The user message itself is appended
 // atomically when the turn is claimed, so queued input is not visible to an
 // earlier turn's context.
-func (m *Manager) EnqueueTurn(ctx context.Context, sessionID, input string) (*Turn, error) {
+func (m *Manager) EnqueueTurn(ctx context.Context, sessionID, input string) (t *Turn, err error) {
+	ctx, span := tracing.Start(ctx, "turn.enqueue")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelWarn, "turn.enqueue.failed",
+				tracing.Str("session", sessionID),
+				tracing.Err(err),
+			)
+		} else {
+			tracing.Event(ctx, tracing.LevelInfo, "turn.enqueue",
+				tracing.Str("session", sessionID),
+				tracing.Str("turn", t.ID),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	if strings.TrimSpace(input) == "" {
 		return nil, fmt.Errorf("%w: empty turn input", ErrInvalidArgument)
 	}
@@ -184,7 +233,7 @@ func (m *Manager) EnqueueTurn(ctx context.Context, sessionID, input string) (*Tu
 	if err != nil {
 		return nil, err
 	}
-	t := &Turn{
+	t = &Turn{
 		ID:        turnID,
 		SessionID: sessionID,
 		Status:    TurnQueued,
@@ -200,8 +249,26 @@ func (m *Manager) EnqueueTurn(ctx context.Context, sessionID, input string) (*Tu
 // ClaimNextTurn atomically claims the next queued turn for a session and
 // transitions the session to running. It returns (nil, nil) when no turn is
 // queued.
-func (m *Manager) ClaimNextTurn(ctx context.Context, sessionID string) (*Turn, error) {
-	t, err := m.repo.ClaimNextTurn(ctx, sessionID, m.now())
+func (m *Manager) ClaimNextTurn(ctx context.Context, sessionID string) (t *Turn, err error) {
+	ctx, span := tracing.Start(ctx, "turn.claim")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "turn.claim.failed",
+				tracing.Str("session", sessionID),
+				tracing.Err(err),
+			)
+		} else if t == nil {
+			tracing.Event(ctx, tracing.LevelDebug, "turn.claim.empty", tracing.Str("session", sessionID))
+		} else {
+			tracing.Event(ctx, tracing.LevelInfo, "turn.claim",
+				tracing.Str("session", sessionID),
+				tracing.Str("turn", t.ID),
+				tracing.Dur("wait", m.now().Sub(t.QueuedAt)),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
+	t, err = m.repo.ClaimNextTurn(ctx, sessionID, m.now())
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +283,29 @@ func (m *Manager) ClaimNextTurn(ctx context.Context, sessionID string) (*Turn, e
 
 // FinishTurn records the terminal state of a turn. The repository also moves
 // the owning session back to idle when it was running.
-func (m *Manager) FinishTurn(ctx context.Context, turnID string, st TurnStatus, fr domain.FinishReason, code, msg string) error {
+func (m *Manager) FinishTurn(ctx context.Context, turnID string, st TurnStatus, fr domain.FinishReason, code, msg string) (err error) {
+	ctx, span := tracing.Start(ctx, "turn.finish")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "turn.finish.failed",
+				tracing.Str("turn", turnID),
+				tracing.Str("status", string(st)),
+				tracing.Err(err),
+			)
+		} else {
+			level := tracing.LevelInfo
+			if st != TurnCompleted {
+				level = tracing.LevelWarn
+			}
+			tracing.Event(ctx, level, "turn.finish",
+				tracing.Str("turn", turnID),
+				tracing.Str("status", string(st)),
+				tracing.Str("reason", string(fr)),
+				tracing.Str("code", code),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	if !terminalTurnStatus(st) {
 		return fmt.Errorf("%w: %q", ErrInvalidTurnStatus, st)
 	}
@@ -233,7 +322,23 @@ func terminalTurnStatus(st TurnStatus) bool {
 }
 
 // CancelQueued cancels all queued turns for a session and returns the count.
-func (m *Manager) CancelQueued(ctx context.Context, sessionID, reason string) (int, error) {
+func (m *Manager) CancelQueued(ctx context.Context, sessionID, reason string) (n int, err error) {
+	ctx, span := tracing.Start(ctx, "session.cancel")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "session.cancel.failed",
+				tracing.Str("session", sessionID),
+				tracing.Err(err),
+			)
+		} else {
+			tracing.Event(ctx, tracing.LevelWarn, "session.cancel",
+				tracing.Str("session", sessionID),
+				tracing.Str("reason", reason),
+				tracing.Int("turns", int64(n)),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	if reason == "" {
 		reason = "cancelled"
 	}
@@ -512,6 +617,15 @@ func syntheticMessageID(messageID, callID string) string {
 // RecoverInterrupted marks turns left running by a previous process as
 // interrupted, closes stale sessions/leases/runs and repairs orphaned tool
 // calls. It never replays tool calls.
-func (m *Manager) RecoverInterrupted(ctx context.Context) (int, error) {
+func (m *Manager) RecoverInterrupted(ctx context.Context) (n int, err error) {
+	ctx, span := tracing.Start(ctx, "session.recover")
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "session.recover.failed", tracing.Err(err))
+		} else {
+			tracing.Event(ctx, tracing.LevelWarn, "session.recover", tracing.Int("turns", int64(n)))
+		}
+		tracing.End(ctx, span)
+	}()
 	return m.repo.RecoverInterrupted(ctx, m.now())
 }

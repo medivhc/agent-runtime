@@ -1,0 +1,78 @@
+# Tracing (tracekit)
+
+agent-runtime emits structured trace events through
+[`medivhc/tracekit`](https://github.com/medivhc/tracekit). Events go into an
+in-memory ring buffer and a background writer drains them into NDJSON segments;
+the request path never blocks on I/O.
+
+## Configuration
+
+| Env | Default | Meaning |
+| --- | --- | --- |
+| `AGENT_TRACE` | on | `off`, `false`, `0` or `no` disables tracing |
+| `AGENT_TRACE_DIR` | `./out` | NDJSON segment directory |
+| `AGENT_TRACE_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
+| `AGENT_TRACE_CAPACITY` | `65536` | ring capacity (rounded up to a power of two) |
+
+Segments are named `tracekit-<start-ns>-<seq>.ndjson`. Example:
+
+```bash
+AGENT_TRACE_DIR=/var/log/agent-runtime ./agent-runtime serve
+go run medivhc/tracekit/cmd/tracekit query --dir /var/log/agent-runtime --event 'tool.*'
+```
+
+The dependency is currently resolved with `replace medivhc/tracekit => ../tracekit`
+because tracekit has no tagged release yet. Move it to a normal versioned
+requirement once a tag exists.
+
+## Event catalog
+
+All values are emitted with the active span's `trace`/`span` ids; spans are
+propagated through `context.Context`, so nested work (session -> tool ->
+provider) shares one trace id.
+
+### Session / turn lifecycle
+
+| Event | Fields |
+| --- | --- |
+| `session.create` / `session.create.failed` | `session`, `provider`, `model`, `error` |
+| `session.status` / `session.status.rejected` | `session`, `from`, `to`, `error` |
+| `session.cancel` / `session.cancel.failed` | `session`, `reason`, `turns`, `error` |
+| `session.recover` / `session.recover.failed` | `turns`, `error` |
+| `turn.enqueue` / `turn.enqueue.failed` | `session`, `turn`, `error` |
+| `turn.claim` / `turn.claim.empty` / `turn.claim.failed` | `session`, `turn`, `wait`, `error` |
+| `turn.finish` / `turn.finish.failed` | `turn`, `status`, `reason`, `code`, `error` |
+
+### Tool calls (external execution)
+
+| Event | Fields |
+| --- | --- |
+| `tool.call` | `tool`, `call` |
+| `tool.result` | `tool`, `call`, `outcome`, `is_error`, `truncated`, `dur`, `code` |
+| `tool.error` / `tool.denied` / `tool.cancelled` | same as `tool.result` |
+
+### Provider calls (external HTTP)
+
+| Event | Fields |
+| --- | --- |
+| `provider.request` | `provider`, `model`, `stream`, `messages` |
+| `provider.retry` | `kind`, `attempt`, `delay` |
+| `provider.response` | `provider`, `model`, `finish`, `request`, `in_tokens`, `out_tokens`, `chunks`, `ttfb`, `dur` |
+| `provider.error` | `provider`, `model`, `kind`, `error`, `chunks`, `dur` |
+
+### Process
+
+| Event | Fields |
+| --- | --- |
+| `process.start` | `command`, `version` |
+
+## Tests
+
+Instrumentation is covered by deterministic tests that initialize a tracer in a
+temporary directory, run the real code path, flush, and assert the NDJSON
+contains the expected events with a non-zero trace id:
+
+- `internal/tracing/tracing_test.go` — sink, span propagation, env config, no-op mode
+- `internal/session/trace_test.go` — session/turn lifecycle
+- `internal/tools/trace_test.go` — tool success + denial, handler context propagation
+- `internal/provider/openai/trace_test.go` — non-streaming and streaming provider calls

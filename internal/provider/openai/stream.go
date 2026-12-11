@@ -8,21 +8,66 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/provider"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // ChatStream performs a streaming completion. Deltas are yielded as they
 // arrive. If the stream fails before the first text/tool delta the request may
 // be retried; once output has started it is never replayed (DESIGN §9.4).
-func (c *Client) ChatStream(ctx context.Context, req provider.ChatRequest, yield func(provider.StreamEvent) error) (provider.ChatResponse, error) {
+func (c *Client) ChatStream(ctx context.Context, req provider.ChatRequest, yield func(provider.StreamEvent) error) (resp provider.ChatResponse, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if yield == nil {
 		yield = func(provider.StreamEvent) error { return nil }
 	}
+	ctx, span := tracing.Start(ctx, "provider.chat_stream")
+	start := time.Now()
+	var chunks int64
+	var firstByte time.Duration
+	upstream := yield
+	yield = func(ev provider.StreamEvent) error {
+		if firstByte == 0 {
+			firstByte = time.Since(start)
+		}
+		chunks++
+		return upstream(ev)
+	}
+	tracing.Event(ctx, tracing.LevelInfo, "provider.request",
+		tracing.Str("provider", "openai"),
+		tracing.Str("model", req.Model),
+		tracing.Bool("stream", true),
+		tracing.Int("messages", int64(len(req.Messages))),
+	)
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "provider.error",
+				tracing.Str("provider", "openai"),
+				tracing.Str("model", req.Model),
+				tracing.Str("kind", providerKind(err)),
+				tracing.Int("chunks", chunks),
+				tracing.Dur("dur", time.Since(start)),
+				tracing.Err(err),
+			)
+		} else {
+			tracing.Event(ctx, tracing.LevelInfo, "provider.response",
+				tracing.Str("provider", "openai"),
+				tracing.Str("model", req.Model),
+				tracing.Str("finish", string(resp.FinishReason)),
+				tracing.Str("request", resp.ProviderRequestID),
+				tracing.Int("in_tokens", int64(resp.Usage.PromptTokens)),
+				tracing.Int("out_tokens", int64(resp.Usage.CompletionTokens)),
+				tracing.Int("chunks", chunks),
+				tracing.Dur("ttfb", firstByte),
+				tracing.Dur("dur", time.Since(start)),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	wire, err := buildRequest(req, true, c.Capabilities().StrictJSONSchema)
 	if err != nil {
 		return provider.ChatResponse{}, err
@@ -46,7 +91,13 @@ func (c *Client) ChatStream(ctx context.Context, req provider.ChatRequest, yield
 		if !canRetry || attempt >= c.maxRetries {
 			return provider.ChatResponse{}, err
 		}
-		if err := c.sleep(ctx, c.retryDelay(attempt, retryAfter(err))); err != nil {
+		delay := c.retryDelay(attempt, retryAfter(err))
+		tracing.Event(ctx, tracing.LevelWarn, "provider.retry",
+			tracing.Str("kind", providerKind(err)),
+			tracing.Int("attempt", int64(attempt+1)),
+			tracing.Dur("delay", delay),
+		)
+		if err := c.sleep(ctx, delay); err != nil {
 			return provider.ChatResponse{}, err
 		}
 	}
