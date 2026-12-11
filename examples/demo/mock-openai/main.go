@@ -14,6 +14,7 @@ import (
 	"log"
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
 type chatRequest struct {
@@ -77,6 +78,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7420", "listen address")
 	failFirst := flag.Int("fail-first", 0, "return 500 for the first N requests (demonstrates retries)")
 	scenario := flag.String("scenario", "write", "demo scenario: write | sandbox")
+	delay := flag.Duration("delay", 0, "delay each completion so clients can cancel or crash mid-turn")
 	verbose := flag.Bool("verbose", true, "log each model request")
 	flag.Parse()
 
@@ -95,6 +97,15 @@ func main() {
 	})
 	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		n := requests.Add(1)
+		if *delay > 0 {
+			// Honor client cancellation: a cancelled turn closes the request
+			// context and unblocks immediately.
+			select {
+			case <-time.After(*delay):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if n <= int64(*failFirst) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -106,9 +117,15 @@ func main() {
 			http.Error(w, `{"error":{"message":"invalid JSON request"}}`, http.StatusBadRequest)
 			return
 		}
+		// Count tool results produced by the *current* turn only: a multi-turn
+		// session carries earlier tool results in its history, so stop at the
+		// last user message.
 		toolCount := 0
-		for _, m := range req.Messages {
-			if m.Role == "tool" {
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if req.Messages[i].Role == "user" {
+				break
+			}
+			if req.Messages[i].Role == "tool" {
 				toolCount++
 			}
 		}

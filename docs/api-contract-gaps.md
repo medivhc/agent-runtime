@@ -5,8 +5,9 @@
 > 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
 >
 > 结论（基线）：W-02 的 `internal/api` 曾是空路由骨架，DESIGN §8 的 13 个端点全部未接线。
-> **P3 / `p2-api-impl` 已落地全部 P0 契约项**；当前
-> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
+> **P3 / `p2-api-impl` 已落地全部 P0 契约项**；**W-P4 补齐全部端点与错误码的显式
+> 契约测试并移除所有 skip**。当前
+> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract|Fail'` 全绿。
 > 本清单保留基线用于对照，第 0 节给出最新状态。
 >
 > 严重度：**P0** = 阻断 API 可用；**P1** = 契约不完整/行为不正确；**P2** = 文档、错误体、体验完善。
@@ -61,10 +62,22 @@
 - 取消/失败时已推送的流式文本以部分 assistant 消息落库。
 - 新增工具循环 e2e：write_file → read_file → 最终答复，断言文件、消息顺序、usage、审计链。
 
+**W-P4 已补齐（契约测试全覆盖）：**
+
+- 契约套件不再有 skip 分支：`TestContractSSE` 注入确定性 provider，`healthz` 探测
+  失败即 `Fatal`。
+- `contract_errors_test.go` 从 HTTP 层覆盖 `unauthorized` / `invalid_request` /
+  `payload_too_large` / `session_not_found` / `not_found` / `method_not_allowed` /
+  `idempotency_conflict` / `session_terminal` / `queue_full`。
+- `fail_test.go` 在包内覆盖无法稳定从线上触发的 `internal_error` / `unavailable`
+  （含 `retryable=true`）以及 `turn_not_found` sentinel 映射。
+- CLI 三件套 `run` / `replay` / `doctor` 与配置文档落地（见
+  [`docs/config.md`](./config.md)），端到端生命周期见
+  [`examples/lifecycle/run.sh`](../examples/lifecycle/run.sh)。
+
 **仍未完成（不阻塞 API 契约）：**
 
 - 可选：`Last-Event-ID` 断点续传（当前按 DESIGN 用 messages 补齐）。
-- 命令行工具与沙箱进程组取消（工具落地后接入）。
 
 ---
 
@@ -197,15 +210,13 @@
 - 验收：`TestContractSSE` 收到合法首事件；建议另加事件顺序与断线补齐 e2e。
 - 备注：SSE 不建事件表是 DESIGN 的明确选择，不要为回放新增表。
 
-### GAP-13 契约测试运行时（P1）
+### GAP-13 契约测试运行时（P1）— W-P4 已解决
 
-- 现状：`internal/api/contract_test.go` 的 in-process harness 使用真实
-  `session.Manager` + SQLite，但 `engine.New` 只传了 Sessions/Audit/Clock，
-  没有启动 worker；`TestContractSSE` 在 5s 内无事件时 skip。
-- 影响：turn 提交/工具执行/SSE 的端到端契约尚未真正跑起来。
-- 待办：W-15 提供一个 `testutil` 运行时（fake provider + tools + sandbox + cred +
-  已启动 engine），或在 `cmd serve` 接线后用 `AGENT_RUNTIME_BASE_URL` 跑黑盒套件。
-- 验收：去掉 SSE 的 skip 分支，`AGENT_RUNTIME_CONTRACT_STRICT=1` 全绿。
+- 现状：`startInProcessWith` 注入确定性 provider + 工具注册表并启动真实 engine
+  worker；`TestContractSSE` 改用该 harness，不再有 skip 分支。
+- 影响：turn 提交/工具执行/SSE 的端到端契约已真正跑起来。
+- 验收：`AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract|Fail'`
+  全绿，SSE 收到 `message.delta` 与 `turn.finished`。
 
 ### GAP-14 cancel / complete（P0）
 
@@ -274,8 +285,9 @@
   - cancel/complete 响应；
   - `/audit/verify` 的 `ok/checked/broken_seq/reason`；
   - 错误码表。
-- 现状：契约测试对未固定部分只做“状态码 + 合法 JSON + 关键字段存在”的宽松断言，
-  避免把草案误当定稿。
+- 现状：P3 已按 `docs/API.md` 实现包封；W-P4 的 `contract_errors_test.go` 进一步断言
+  每个错误码的 HTTP 状态、`error.code`、`error.message` 与 `error.retryable`，
+  `fail_test.go` 覆盖 `internal_error` / `unavailable` / `turn_not_found`。
 
 ### GAP-23 文档入口（P2）
 
@@ -315,14 +327,14 @@
 ## 5. 复现方式
 
 ```bash
-# 当前骨架：契约套件全部 skip（探测 healthz=404）
-go test ./internal/api -run Contract -v
-
-# 门禁模式：未接线直接失败
-AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v
+# 契约 + 错误码（进程内，真实 SQLite/engine）
+AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract|Fail' -v
 
 # 黑盒模式：对已运行实例
 AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
 AGENT_RUNTIME_TOKEN=$(cat ~/.agent-runtime/api-token) \
 go test ./internal/api -run Contract -v
+
+# 端到端生命周期（session -> tool call -> cancel -> recover）
+bash examples/lifecycle/run.sh
 ```

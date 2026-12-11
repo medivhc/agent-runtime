@@ -3,3 +3,16 @@
 /bin/
 *.test
 *.out
+
+# Single-binary build output
+/agent-runtime
+*.exe
+
+# Local runtime state
+/config.json
+*.db
+*.db-shm
+*.db-wal
+
+# Editor / OS noise
+.DS_Store

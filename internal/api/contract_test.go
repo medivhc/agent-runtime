@@ -2,10 +2,8 @@ package api_test
 
 // HTTP API contract suite, derived from docs/DESIGN.md §4.9 and §8.
 //
-// The W-02 skeleton accepts requests but wires no routes, so this suite probes
-// GET /v1/healthz first and skips while the API is unimplemented. It starts
-// running for real as soon as W-15 registers the handlers. To make skips fatal
-// (the W-15 gate), set AGENT_RUNTIME_CONTRACT_STRICT=1:
+// Every public /v1 endpoint and every documented error code is covered. There
+// are no skip paths: a missing route or handler fails the suite outright.
 //
 //	AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v
 //
@@ -16,15 +14,14 @@ package api_test
 //	go test ./internal/api -run Contract -v
 //
 // In-process mode uses the real session manager over a temporary SQLite file.
-// It intentionally does not start an engine worker yet; see
-// docs/api-contract-gaps.md (GAP-13) for the W-15 follow-up.
+// Tests that need a live turn loop (SSE, cancel, tool calls) inject a
+// deterministic provider via startInProcessWith.
 
 import (
 	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -463,54 +460,14 @@ func TestContractAudit(t *testing.T) {
 }
 
 func TestContractSSE(t *testing.T) {
-	env := newContractEnv(t)
+	// The SSE endpoint needs a live turn loop, so inject a deterministic
+	// provider rather than using the recovery-only default harness.
+	prov := newRecordingProvider("hi", " there")
+	env := newStreamContractEnv(t, prov)
 	s := env.createSession(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, env.baseURL+"/v1/sessions/"+s.ID+"/events", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+env.token)
-	req.Header.Set("Accept", "text/event-stream")
-
-	resp, err := env.client.Do(req)
-	if err != nil {
-		t.Fatalf("open SSE: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		t.Fatalf("SSE status = %d, want 200; body=%s", resp.StatusCode, truncate(b))
-	}
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
-		t.Fatalf("SSE Content-Type = %q, want text/event-stream", ct)
-	}
-
-	// Submit after subscribing so the event cannot be missed.
-	submitErr := make(chan error, 1)
-	go func() {
-		status, _, body := env.requestJSON(http.MethodPost, "/v1/sessions/"+s.ID+"/turns",
-			map[string]any{"input": "say hi"}, nil)
-		if status != http.StatusAccepted {
-			submitErr <- fmt.Errorf("submit status = %d; body=%s", status, truncate(body))
-			return
-		}
-		submitErr <- nil
-	}()
-
-	eventName, ok := readFirstEvent(resp.Body)
-	if err := <-submitErr; err != nil {
-		t.Fatalf("submit during SSE: %v", err)
-	}
-	if !ok {
-		// The in-process harness has no engine worker yet (GAP-13). Keep the
-		// suite green until W-15 supplies a running test runtime.
-		t.Skip("no SSE event received; in-process harness does not run an engine worker yet")
-	}
+	stream := openSSE(t, env, s.ID)
+	turnID := env.submitTurn(t, s.ID, "say hi")
 
 	allowed := map[string]bool{
 		"turn.started":  true,
@@ -519,8 +476,27 @@ func TestContractSSE(t *testing.T) {
 		"tool.finished": true,
 		"turn.finished": true,
 	}
-	if !allowed[eventName] {
-		t.Fatalf("first SSE event = %q, want one of turn.started/message.delta/tool.started/tool.finished/turn.finished", eventName)
+	var sawDelta bool
+	for {
+		msg := stream.next(t)
+		if id, _ := msg.Data["turn_id"].(string); id != turnID {
+			continue
+		}
+		if !allowed[msg.Event] {
+			t.Fatalf("unexpected SSE event %q for turn %s", msg.Event, turnID)
+		}
+		if msg.Event == "message.delta" {
+			sawDelta = true
+		}
+		if msg.Event == "turn.finished" {
+			if got, _ := msg.Data["status"].(string); got != "completed" {
+				t.Fatalf("turn.finished status = %q, want completed", got)
+			}
+			break
+		}
+	}
+	if !sawDelta {
+		t.Fatal("SSE stream did not publish message.delta")
 	}
 }
 
@@ -580,16 +556,9 @@ func newContractEnv(t *testing.T) *contractEnv {
 	}
 
 	status, _, body := env.request(http.MethodGet, "/v1/healthz", nil, nil)
-	if status == http.StatusNotFound || status == http.StatusNotImplemented {
-		msg := fmt.Sprintf("API contract is not wired yet: GET /v1/healthz = %d (%s); see docs/api-contract-gaps.md",
-			status, truncate(body))
-		if truthy(os.Getenv("AGENT_RUNTIME_CONTRACT_STRICT")) {
-			t.Fatal(msg)
-		}
-		t.Skip(msg)
-	}
 	if status != http.StatusOK {
-		t.Fatalf("probe /v1/healthz: status = %d, want 200; body=%s", status, truncate(body))
+		t.Fatalf("GET /v1/healthz = %d (%s); the public API is expected to be fully wired",
+			status, truncate(body))
 	}
 	return env
 }
@@ -799,15 +768,6 @@ func containsInt(values []int, want int) bool {
 }
 
 func is2xx(status int) bool { return status >= 200 && status < 300 }
-
-func truthy(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
-}
 
 func truncate(b []byte) string {
 	const max = 512

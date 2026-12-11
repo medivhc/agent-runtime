@@ -1,0 +1,44 @@
+{
+  "listen": "127.0.0.1:7419",
+  "data_dir": "~/.agent-runtime",
+  "workspace_root": "~/.agent-runtime/workspaces",
+  "provider": {
+    "type": "openai",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "api_key": {
+      "source": "env",
+      "env": "OPENAI_API_KEY"
+    },
+    "timeout": "120s",
+    "max_retries": 4,
+    "retry_backoff": "500ms",
+    "retry_max_backoff": "8s"
+  },
+  "sandbox": {
+    "enabled": true,
+    "max_timeout": "120s",
+    "memory_bytes": 536870912,
+    "cpu_seconds": 60,
+    "max_processes": 64,
+    "max_open_files": 256,
+    "max_output_bytes": 1048576,
+    "max_file_bytes": 16777216,
+    "landlock": "auto",
+    "command_allowlist": [],
+    "env_allowlist": []
+  },
+  "credentials": {},
+  "vault": {
+    "type": "nexus",
+    "nexus_home": "~/.nexus",
+    "timeout": "3s"
+  },
+  "limits": {
+    "max_turns_per_session": 20,
+    "max_concurrent_sessions": 8,
+    "max_context_bytes": 1048576,
+    "max_tool_result_bytes": 65536,
+    "max_request_body_bytes": 1048576
+  }
+}

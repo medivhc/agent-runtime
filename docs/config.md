@@ -1,0 +1,200 @@
+# 配置与 CLI
+
+agent-runtime 是单二进制。所有可调参数都能写进一个 JSON 配置文件，也能用
+`AGENT_RUNTIME_*` 环境变量覆盖（环境变量优先）。完整的可复制样例见
+[`config.example.json`](../config.example.json)。
+
+## 1. 配置来源与优先级
+
+```text
+内置默认值  <  --config 指定的 JSON 文件  <  AGENT_RUNTIME_* 环境变量
+```
+
+- 配置文件严格解析：未知字段会让进程直接报错，避免拼写错误被静默忽略。
+- `agent-runtime doctor` 会加载同一份配置并逐项检查，建议先跑它。
+- 所有路径都支持 `~` 展开。
+
+## 2. 字段说明
+
+### 2.1 顶层
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `listen` | string | `127.0.0.1:7419` | HTTP 监听地址。非回环地址必须加 `--allow-remote` |
+| `data_dir` | string | `~/.agent-runtime` | SQLite（`agent.db`）与 API token 所在目录 |
+| `workspace_root` | string | `~/.agent-runtime/workspaces` | 会话工作区的默认根目录 |
+
+### 2.2 `provider`
+
+模型适配器。`base_url` 为空时 `serve` 进入**仅恢复模式**：不调用模型，只做启动恢复与
+API/审计，适合排查问题；`run` 会拒绝启动。
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `type` | string | `openai` | 目前仅支持 `openai`（OpenAI 兼容协议） |
+| `base_url` | string | 空 | 例如 `https://api.openai.com/v1` 或本地 mock |
+| `model` | string | 空 | 默认模型；创建会话时可被请求体覆盖 |
+| `api_key.source` | string | `env` | `env` 或 `vault`（vault 尚未接通） |
+| `api_key.env` | string | 空 | `source=env` 时读取的变量名，如 `OPENAI_API_KEY` |
+| `api_key.vault_secret` | string | 空 | `source=vault` 时的密钥名 |
+| `timeout` | duration | `120s` | 单次模型请求超时 |
+| `max_retries` | int | `4` | 首次之外的额外重试次数；`0` 关闭重试 |
+| `retry_backoff` | duration | `500ms` | 指数退避基数 |
+| `retry_max_backoff` | duration | `8s` | 退避上限 |
+
+### 2.3 `sandbox`
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | bool | `true` | 是否启用进程隔离 |
+| `max_timeout` | duration | `120s` | 单个工具调用的超时上限 |
+| `memory_bytes` | int64 | `536870912` | 子进程内存上限（512 MiB） |
+| `cpu_seconds` | int64 | `60` | 子进程 CPU 时间上限 |
+| `max_processes` | int | `64` | 子进程/线程数上限 |
+| `max_open_files` | uint64 | `256` | 子进程打开文件数上限 |
+| `max_output_bytes` | int64 | `1048576` | stdout/stderr 保留上限 |
+| `max_file_bytes` | int64 | `16777216` | 读写文件大小上限 |
+| `landlock` | string | `auto` | `off` / `auto` / `require`（Linux Landlock） |
+| `command_allowlist` | []string | `[]` | 非空时才注册 `run_command`；列出允许的可执行文件 |
+| `env_allowlist` | []string | `[]` | 允许透传进沙箱子进程的环境变量名 |
+
+### 2.4 `vault` 与 `credentials`
+
+`credentials` 把名字映射到 vault 中的密钥，并限制它只能注入到指定工具的请求里。
+密钥永远不会出现在模型上下文或日志中。
+
+```json
+{
+  "credentials": {
+    "github": {
+      "vault_secret": "nexus/github-token",
+      "header": "Authorization",
+      "prefix": "Bearer ",
+      "ttl": "2m",
+      "allow": [
+        {"tool": "http_request", "hosts": ["api.github.com"], "methods": ["GET", "POST"], "paths": ["/repos/*"]}
+      ],
+      "allow_ambient": false,
+      "allow_private_ip": false
+    }
+  },
+  "vault": {"type": "nexus", "nexus_home": "~/.nexus", "timeout": "3s"}
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `credentials.<name>.vault_secret` | vault 中的密钥路径（必填） |
+| `.header` / `.prefix` | 注入到出站请求的头与前缀 |
+| `.ttl` | lease 有效期，必须在 `(0, 5m]` |
+| `.allow` | 允许的工具 / 主机 / 方法 / 路径范围；为空表示不授权 |
+| `.allow_ambient` | 是否允许 ambient 凭据 |
+| `.allow_private_ip` | 是否允许访问私网地址 |
+
+| `vault.type` | 默认 | 说明 |
+|---|---|---|
+| `vault.nexus_home` | `~/.nexus` | nexus vault 数据目录 |
+| `vault.timeout` | `3s` | 访问 vault 的超时 |
+
+### 2.5 `limits`
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `max_turns_per_session` | int | `20` | 单会话最多执行多少个 turn |
+| `max_concurrent_sessions` | int | `8` | 同时运行的会话 worker 上限，超出排队 |
+| `max_context_bytes` | int | `1048576` | 送进模型的历史上下文上限 |
+| `max_tool_result_bytes` | int | `65536` | 单个工具结果回填上限 |
+| `max_request_body_bytes` | int64 | `1048576` | HTTP 请求体上限（超出返回 413） |
+
+## 3. 环境变量覆盖
+
+| 环境变量 | 覆盖字段 |
+|---|---|
+| `AGENT_RUNTIME_LISTEN` | `listen` |
+| `AGENT_RUNTIME_DATA_DIR` | `data_dir` |
+| `AGENT_RUNTIME_WORKSPACE_ROOT` | `workspace_root` |
+| `AGENT_RUNTIME_PROVIDER_TYPE` | `provider.type` |
+| `AGENT_RUNTIME_PROVIDER_BASE_URL` | `provider.base_url` |
+| `AGENT_RUNTIME_PROVIDER_MODEL` | `provider.model` |
+| `AGENT_RUNTIME_PROVIDER_API_KEY_SOURCE` | `provider.api_key.source` |
+| `AGENT_RUNTIME_PROVIDER_API_KEY_ENV` | `provider.api_key.env` |
+| `AGENT_RUNTIME_PROVIDER_TIMEOUT` | `provider.timeout` |
+| `AGENT_RUNTIME_PROVIDER_RETRY_BACKOFF` | `provider.retry_backoff` |
+| `AGENT_RUNTIME_PROVIDER_RETRY_MAX_BACKOFF` | `provider.retry_max_backoff` |
+| `AGENT_RUNTIME_PROVIDER_MAX_RETRIES` | `provider.max_retries` |
+| `AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS` | `limits.max_concurrent_sessions` |
+| `AGENT_RUNTIME_MAX_REQUEST_BODY` | `limits.max_request_body_bytes` |
+| `AGENT_RUNTIME_SANDBOX_ENABLED` | `sandbox.enabled` |
+| `AGENT_RUNTIME_SANDBOX_MAX_TIMEOUT` | `sandbox.max_timeout` |
+| `AGENT_RUNTIME_SANDBOX_MEMORY_BYTES` | `sandbox.memory_bytes` |
+| `AGENT_RUNTIME_SANDBOX_CPU_SECONDS` | `sandbox.cpu_seconds` |
+| `AGENT_RUNTIME_SANDBOX_MAX_PROCESSES` | `sandbox.max_processes` |
+| `AGENT_RUNTIME_SANDBOX_MAX_OPEN_FILES` | `sandbox.max_open_files` |
+| `AGENT_RUNTIME_SANDBOX_MAX_OUTPUT_BYTES` | `sandbox.max_output_bytes` |
+| `AGENT_RUNTIME_SANDBOX_MAX_FILE_BYTES` | `sandbox.max_file_bytes` |
+| `AGENT_RUNTIME_SANDBOX_LANDLOCK` | `sandbox.landlock` |
+| `AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST` | `sandbox.command_allowlist`（逗号分隔） |
+| `AGENT_RUNTIME_SANDBOX_ENV_ALLOWLIST` | `sandbox.env_allowlist`（逗号分隔） |
+
+## 4. CLI
+
+```text
+agent-runtime <serve|run|replay|doctor|version> [flags]
+```
+
+### `serve`
+
+启动 HTTP API + engine。首次启动会在 `data_dir` 生成 `api-token`（`0600`）。
+
+```bash
+agent-runtime serve --config config.json
+# 或全部用环境变量
+AGENT_RUNTIME_PROVIDER_BASE_URL=... agent-runtime serve
+```
+
+### `run`
+
+一次性任务：创建会话、执行 turn、等待结束、打印最终回复。适合脚本和本地试跑。
+
+```bash
+agent-runtime run --workspace ./scratch "在 hello.txt 里写入一句话"
+```
+
+### `replay`
+
+读取已落盘的会话转录。不给 `--session` 时列出所有会话。
+
+```bash
+agent-runtime replay                       # 列出会话
+agent-runtime replay -session ses_...      # 文本转录
+agent-runtime replay -session ses_... -format json -out transcript.json
+```
+
+### `doctor`
+
+逐项检查配置、数据目录、SQLite schema、API token、工作区、provider 与沙箱设置。
+
+```bash
+agent-runtime doctor --config config.json
+```
+
+## 5. 五分钟上手
+
+```bash
+# 1. 构建
+go build -o agent-runtime ./cmd/agent-runtime
+
+# 2. 检查环境（会自动建库、生成 token）
+agent-runtime doctor
+
+# 3. 不用 API key，跑一遍 session -> 工具调用 -> 取消 -> 崩溃恢复
+bash examples/lifecycle/run.sh
+
+# 4. 接入真实模型
+export OPENAI_API_KEY=sk-...
+cp config.example.json config.json     # 按需修改 base_url / model
+agent-runtime serve --config config.json
+```
+
+`examples/lifecycle/run.sh` 用真实 HTTP API + SQLite + engine 演示了完整的
+会话生命周期，跑完会打印审计轨迹；详见 [`examples/lifecycle/README.md`](../examples/lifecycle/README.md)。

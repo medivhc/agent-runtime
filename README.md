@@ -20,45 +20,51 @@
 - 模型调用层抽象 LLMProvider 接口（OpenAI 兼容协议起步）
 - 本地存储 SQLite（modernc.org/sqlite 纯 Go 驱动，免 cgo）
 
-## 快速开始（无需 API key）
+## 五分钟上手（无需 API key）
 
 ```bash
+# 1. 构建
+go build -o agent-runtime ./cmd/agent-runtime
+
+# 2. 检查环境：配置、SQLite schema、API token、工作区、provider、沙箱
+./agent-runtime doctor
+
+# 3. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
+bash examples/lifecycle/run.sh
+
+# 4. 看一次简单 demo（SSE 流式 + write_file + 审计）
 bash examples/demo/run.sh
 ```
 
-该 demo 在本机启动一个确定性的 OpenAI 兼容 mock provider，走完整的
-`HTTP API → engine → provider 流式 → write_file 工具 → 审计/SSE` 链路，最后在临时
-工作区生成 `hello.txt`。说明与可配置项见 [`examples/demo/README.md`](examples/demo/README.md)。
+`examples/lifecycle/run.sh` 用真实 HTTP API + SQLite + engine 演示取消与崩溃恢复，
+10 秒左右跑完（见 [`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
+`examples/demo/run.sh` 演示流式与工具调用（见
+[`examples/demo/README.md`](examples/demo/README.md)）。两者都在本地启动确定性的
+OpenAI 兼容 mock provider，不需要联网或密钥。
 
-接入真实模型：
+## 接入真实模型
 
 ```bash
 export OPENAI_API_KEY=sk-...
-cat > config.json <<'JSON'
-{
-  "listen": "127.0.0.1:7419",
-  "data_dir": "~/.agent-runtime",
-  "workspace_root": "~/.agent-runtime/workspaces",
-  "provider": {
-    "type": "openai",
-    "base_url": "https://api.openai.com/v1",
-    "model": "gpt-4o-mini",
-    "api_key": { "source": "env", "env": "OPENAI_API_KEY" },
-    "timeout": "120s",
-    "max_retries": 4,
-    "retry_backoff": "500ms",
-    "retry_max_backoff": "8s"
-  }
-}
-JSON
-go run ./cmd/agent-runtime serve --config ./config.json
+cp config.example.json config.json      # 按需修改 base_url / model / sandbox
+./agent-runtime serve --config config.json
+
 TOKEN=$(cat ~/.agent-runtime/api-token)
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 ```
 
-Provider 超时、重试次数和指数退避均可通过配置文件或
-`AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用补全的语义见
-[`docs/streaming.md`](docs/streaming.md)。
+也可以不起 HTTP 服务，直接跑一次性任务：
+
+```bash
+./agent-runtime run --workspace ./scratch "在 hello.txt 里写入一句话"
+./agent-runtime replay                 # 列出已落盘会话
+./agent-runtime replay -session ses_... # 查看转录
+```
+
+配置字段、环境变量覆盖与 CLI 用法见 [`docs/config.md`](docs/config.md)；完整的可复制
+样例是 [`config.example.json`](config.example.json)。Provider 超时、重试次数和指数退避
+均可通过配置文件或 `AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用
+补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
 
 ## 工具沙箱与 `run_command`
 
@@ -107,6 +113,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 ## 文档与契约
 
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
+- 配置与 CLI：[`docs/config.md`](docs/config.md)
+- 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
