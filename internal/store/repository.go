@@ -443,34 +443,81 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string, afterSeq int
 	return out, nil
 }
 
+// RecoveredTurn identifies a turn that was running when the previous process
+// stopped.
+type RecoveredTurn struct {
+	SessionID string
+	TurnID    string
+}
+
+// RecoveredToolCall identifies a synthetic tool result inserted for a tool call
+// declared by an interrupted turn.
+type RecoveredToolCall struct {
+	SessionID  string
+	TurnID     string
+	ToolCallID string
+	Name       string
+}
+
+// RecoveryReport is the observable outcome of one startup recovery pass.
+type RecoveryReport struct {
+	InterruptedTurns  []RecoveredTurn
+	RepairedToolCalls int
+	RepairedCalls     []RecoveredToolCall
+	QueuedSessions    []string
+}
+
 // RecoverInterrupted performs the startup recovery transaction from DESIGN
 // §9.3. It marks running turns interrupted, restores sessions to idle and
 // closes stale leases/runs. It does not replay tool calls.
 func (s *Store) RecoverInterrupted(ctx context.Context, at string) (int, error) {
-	return s.recoverInterrupted(ctx, at, nil)
+	report, err := s.recoverInterrupted(ctx, at, nil)
+	return len(report.InterruptedTurns), err
 }
 
 // RecoverInterruptedRepair is RecoverInterrupted plus synthetic tool-result
 // repair for interrupted turns (§9.5). newID generates synthetic message IDs.
 func (s *Store) RecoverInterruptedRepair(ctx context.Context, at string, newID func() (string, error)) (int, error) {
+	report, err := s.recoverInterrupted(ctx, at, newID)
+	return len(report.InterruptedTurns), err
+}
+
+// RecoverInterruptedReport is RecoverInterruptedRepair plus a report used for
+// audit/trace events and for waking sessions with queued work.
+func (s *Store) RecoverInterruptedReport(ctx context.Context, at string, newID func() (string, error)) (RecoveryReport, error) {
 	return s.recoverInterrupted(ctx, at, newID)
 }
 
-func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() (string, error)) (int, error) {
-	var interrupted int
+func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() (string, error)) (RecoveryReport, error) {
+	var report RecoveryReport
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, session_id FROM turns
+			WHERE status = 'running'
+			ORDER BY session_id, seq`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var rt RecoveredTurn
+			if err := rows.Scan(&rt.TurnID, &rt.SessionID); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			report.InterruptedTurns = append(report.InterruptedTurns, rt)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE turns
 			SET status = 'interrupted', error_code = 'interrupted', error_message = 'interrupted', finished_at = ?
-			WHERE status = 'running'`, at)
-		if err != nil {
+			WHERE status = 'running'`, at); err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		interrupted = int(n)
 
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions SET status = 'idle', updated_at = ?
@@ -495,19 +542,46 @@ func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() 
 		}
 
 		if newID != nil {
-			return repairOrphanToolCallsTx(ctx, tx, at, newID)
+			repaired, err := repairOrphanToolCallsTx(ctx, tx, at, newID)
+			if err != nil {
+				return err
+			}
+			report.RepairedCalls = repaired
+			report.RepairedToolCalls = len(repaired)
 		}
-		return nil
+
+		queuedRows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT session_id FROM turns
+			WHERE status = 'queued'
+			ORDER BY session_id`)
+		if err != nil {
+			return err
+		}
+		for queuedRows.Next() {
+			var sessionID string
+			if err := queuedRows.Scan(&sessionID); err != nil {
+				_ = queuedRows.Close()
+				return err
+			}
+			report.QueuedSessions = append(report.QueuedSessions, sessionID)
+		}
+		if err := queuedRows.Err(); err != nil {
+			_ = queuedRows.Close()
+			return err
+		}
+		return queuedRows.Close()
 	})
 	if err != nil {
-		return 0, fmt.Errorf("store: recover interrupted: %w", err)
+		return RecoveryReport{}, fmt.Errorf("store: recover interrupted: %w", err)
 	}
-	return interrupted, nil
+	return report, nil
 }
 
 // repairOrphanToolCallsTx adds synthetic role=tool messages for tool calls
-// declared by interrupted turns that never got a persisted result.
-func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID func() (string, error)) error {
+// declared by interrupted turns that never got a persisted result. It returns
+// the inserted synthetic results.
+func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID func() (string, error)) ([]RecoveredToolCall, error) {
+	var repaired []RecoveredToolCall
 	type assistantMsg struct {
 		sessionID string
 		turnID    string
@@ -523,24 +597,24 @@ func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID f
 		  AND m.tool_calls_json NOT IN ('', '[]')
 		ORDER BY m.session_id, m.seq`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var assistants []assistantMsg
 	for rows.Next() {
 		var a assistantMsg
 		if err := rows.Scan(&a.sessionID, &a.turnID, &a.callsJSON); err != nil {
 			_ = rows.Close()
-			return err
+			return nil, err
 		}
 		assistants = append(assistants, a)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return err
+		return nil, err
 	}
 	_ = rows.Close()
 	if len(assistants) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	existing := make(map[string]map[string]bool)
@@ -553,19 +627,19 @@ func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID f
 			SELECT tool_call_id FROM messages
 			WHERE session_id = ? AND role = 'tool' AND tool_call_id IS NOT NULL`, a.sessionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for resultRows.Next() {
 			var id string
 			if err := resultRows.Scan(&id); err != nil {
 				_ = resultRows.Close()
-				return err
+				return nil, err
 			}
 			have[id] = true
 		}
 		if err := resultRows.Err(); err != nil {
 			_ = resultRows.Close()
-			return err
+			return nil, err
 		}
 		_ = resultRows.Close()
 		existing[a.sessionID] = have
@@ -587,11 +661,11 @@ func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID f
 			}
 			msgID, err := newID()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			seq, err := nextMessageSeqTx(ctx, tx, a.sessionID)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO messages (
@@ -599,10 +673,16 @@ func repairOrphanToolCallsTx(ctx context.Context, tx *sql.Tx, at string, newID f
 					tool_calls_json, tool_call_id, name, created_at
 				) VALUES (?, ?, ?, ?, 'tool', '{"error":"interrupted"}', '[]', ?, ?, ?)`,
 				msgID, a.sessionID, a.turnID, seq, call.ID, call.Name, at); err != nil {
-				return err
+				return nil, err
 			}
 			existing[a.sessionID][call.ID] = true
+			repaired = append(repaired, RecoveredToolCall{
+				SessionID:  a.sessionID,
+				TurnID:     a.turnID,
+				ToolCallID: call.ID,
+				Name:       call.Name,
+			})
 		}
 	}
-	return nil
+	return repaired, nil
 }

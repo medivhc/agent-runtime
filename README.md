@@ -27,6 +27,9 @@
 ## 文档与契约
 
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
-- HTTP API（骨架）：[`docs/API.md`](docs/API.md)
+- HTTP API：[`docs/API.md`](docs/API.md)
+- 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
+- 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
+- 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
 - API 契约测试：[`internal/api/contract_test.go`](internal/api/contract_test.go)
 - 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)

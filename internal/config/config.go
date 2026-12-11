@@ -70,10 +70,11 @@ type VaultConfig struct {
 
 // LimitsConfig bounds API and engine work.
 type LimitsConfig struct {
-	MaxTurnsPerSession int
-	MaxContextBytes    int
-	MaxToolResultBytes int
-	MaxRequestBody     int64
+	MaxTurnsPerSession    int
+	MaxConcurrentSessions int
+	MaxContextBytes       int
+	MaxToolResultBytes    int
+	MaxRequestBody        int64
 }
 
 // Default returns the built-in defaults.
@@ -104,10 +105,11 @@ func Default() *Config {
 			Timeout:   3 * time.Second,
 		},
 		Limits: LimitsConfig{
-			MaxTurnsPerSession: 20,
-			MaxContextBytes:    1 << 20,
-			MaxToolResultBytes: 64 << 10,
-			MaxRequestBody:     1 << 20,
+			MaxTurnsPerSession:    20,
+			MaxConcurrentSessions: 8,
+			MaxContextBytes:       1 << 20,
+			MaxToolResultBytes:    64 << 10,
+			MaxRequestBody:        1 << 20,
 		},
 	}
 }
@@ -174,10 +176,11 @@ type fileVault struct {
 }
 
 type fileLimits struct {
-	MaxTurnsPerSession *int   `json:"max_turns_per_session"`
-	MaxContextBytes    *int   `json:"max_context_bytes"`
-	MaxToolResultBytes *int   `json:"max_tool_result_bytes"`
-	MaxRequestBody     *int64 `json:"max_request_body_bytes"`
+	MaxTurnsPerSession    *int   `json:"max_turns_per_session"`
+	MaxConcurrentSessions *int   `json:"max_concurrent_sessions"`
+	MaxContextBytes       *int   `json:"max_context_bytes"`
+	MaxToolResultBytes    *int   `json:"max_tool_result_bytes"`
+	MaxRequestBody        *int64 `json:"max_request_body_bytes"`
 }
 
 // Load reads the configuration file (if any), applies defaults and environment
@@ -329,6 +332,9 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 		if fl.MaxTurnsPerSession != nil {
 			cfg.Limits.MaxTurnsPerSession = *fl.MaxTurnsPerSession
 		}
+		if fl.MaxConcurrentSessions != nil {
+			cfg.Limits.MaxConcurrentSessions = *fl.MaxConcurrentSessions
+		}
 		if fl.MaxContextBytes != nil {
 			cfg.Limits.MaxContextBytes = *fl.MaxContextBytes
 		}
@@ -354,6 +360,11 @@ func applyEnv(cfg *Config) {
 	if raw := os.Getenv("AGENT_RUNTIME_MAX_REQUEST_BODY"); raw != "" {
 		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
 			cfg.Limits.MaxRequestBody = v
+		}
+	}
+	if raw := os.Getenv("AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			cfg.Limits.MaxConcurrentSessions = v
 		}
 	}
 }
@@ -430,6 +441,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.MaxTurnsPerSession <= 0 {
 		return errors.New("config: limits.max_turns_per_session must be > 0")
+	}
+	if c.Limits.MaxConcurrentSessions <= 0 {
+		return errors.New("config: limits.max_concurrent_sessions must be > 0")
 	}
 	return nil
 }

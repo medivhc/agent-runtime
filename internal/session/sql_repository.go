@@ -221,6 +221,37 @@ func (r *SQLRepository) RecoverInterrupted(ctx context.Context, at time.Time) (i
 	})
 }
 
+// RecoverInterruptedReport is RecoverInterrupted plus per-turn details for
+// audit and trace events.
+func (r *SQLRepository) RecoverInterruptedReport(ctx context.Context, at time.Time) (RecoveryReport, error) {
+	stored, err := r.st.RecoverInterruptedReport(ctx, store.FormatTime(at), func() (string, error) {
+		return r.ids.New("msg_")
+	})
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	report := RecoveryReport{
+		Interrupted:       len(stored.InterruptedTurns),
+		RepairedToolCalls: stored.RepairedToolCalls,
+		QueuedSessions:    stored.QueuedSessions,
+	}
+	for _, turn := range stored.InterruptedTurns {
+		report.InterruptedTurns = append(report.InterruptedTurns, RecoveredTurn{
+			SessionID: turn.SessionID,
+			TurnID:    turn.TurnID,
+		})
+	}
+	for _, call := range stored.RepairedCalls {
+		report.RepairedCalls = append(report.RepairedCalls, RecoveredToolCall{
+			SessionID:  call.SessionID,
+			TurnID:     call.TurnID,
+			ToolCallID: call.ToolCallID,
+			Name:       call.Name,
+		})
+	}
+	return report, nil
+}
+
 func marshalMetadata(m map[string]any) (string, error) {
 	if len(m) == 0 {
 		return "{}", nil

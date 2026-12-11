@@ -22,7 +22,7 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 			"timeout":     "30s",
 			"max_retries": 2,
 		},
-		"limits": map[string]any{"max_request_body_bytes": 2048},
+		"limits": map[string]any{"max_request_body_bytes": 2048, "max_concurrent_sessions": 3},
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -42,18 +42,25 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.Limits.MaxRequestBody != 2048 {
 		t.Fatalf("max body = %d", cfg.Limits.MaxRequestBody)
 	}
+	if cfg.Limits.MaxConcurrentSessions != 3 {
+		t.Fatalf("max concurrent sessions = %d, want 3", cfg.Limits.MaxConcurrentSessions)
+	}
 	if cfg.Sandbox.MemoryBytes != 512<<20 {
 		t.Fatalf("default sandbox not applied: %+v", cfg.Sandbox)
 	}
 
 	t.Setenv("AGENT_RUNTIME_LISTEN", "127.0.0.1:9999")
 	t.Setenv("AGENT_RUNTIME_PROVIDER_MODEL", "env-model")
+	t.Setenv("AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS", "5")
 	cfg, err = Load(path)
 	if err != nil {
 		t.Fatalf("Load with env: %v", err)
 	}
 	if cfg.Listen != "127.0.0.1:9999" || cfg.Provider.Model != "env-model" {
 		t.Fatalf("env override not applied: %s %s", cfg.Listen, cfg.Provider.Model)
+	}
+	if cfg.Limits.MaxConcurrentSessions != 5 {
+		t.Fatalf("max concurrent sessions = %d, want env override 5", cfg.Limits.MaxConcurrentSessions)
 	}
 }
 
@@ -66,6 +73,7 @@ func TestLoadRejectsUnknownAndBadValues(t *testing.T) {
 		{"unknown field", `{"listen":"127.0.0.1:1","bogus":true}`},
 		{"bad landlock", `{"listen":"127.0.0.1:1","sandbox":{"landlock":"maybe"}}`},
 		{"bad api key source", `{"listen":"127.0.0.1:1","provider":{"api_key":{"source":"file"}}}`},
+		{"bad concurrency", `{"listen":"127.0.0.1:1","limits":{"max_concurrent_sessions":0}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

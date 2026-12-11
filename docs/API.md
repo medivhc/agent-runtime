@@ -458,6 +458,7 @@ queued ──claim──▶ running ──▶ completed | failed | cancelled | i
 | 请求体 | 1 MiB |
 | 每会话排队 turn | 8 |
 | 每会话 turn 数 | 20 |
+| 同时运行的会话 worker | 8（`limits.max_concurrent_sessions`） |
 | 上下文 | 1 MiB |
 | 单个工具结果 | 64 KiB（超出写 artifact） |
 | Provider 超时 | 120s |
