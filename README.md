@@ -31,5 +31,6 @@
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
 - 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
+- 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
 - API 契约测试：[`internal/api/contract_test.go`](internal/api/contract_test.go)
 - 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)

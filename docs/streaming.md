@@ -37,6 +37,8 @@ GET /events (SSE)                           ├─ 每 100ms 扫描 queued sessi
 - SSE 只做实时推送，不做历史回放；客户端断线后用 messages 补齐（与 DESIGN 一致）。
 - 事件通过 `engine.EventSink` 交给 API 的 `eventHub`。hub 对每个订阅者使用有界缓冲，
   慢客户端丢事件而不是阻塞 turn。
+- 每次模型调用在 `provider_calls` 留一条记录（请求/响应快照经 `BasicRedactor` 脱敏），
+  `GET /v1/sessions/{id}` 的 `usage` 由这些记录聚合。
 
 ## 2. SSE 事件
 
@@ -96,7 +98,9 @@ POST /v1/sessions/{id}/cancel
 行为约定：
 
 - running turn 收到 `ctx.Done()` 后不再产生新的 assistant 文本/工具调用；已经推给
-  客户端的 delta 不回滚。
+  客户端的 delta 不回滚，并以部分 `assistant` 消息落库，断线后用 messages 可补齐。
+- provider 在流式过程中失败同样保留已流出文本，turn 落盘 `failed` 并带归一化
+  `error_code`（`auth` / `rate_limit` / `server` / `timeout` / ...）。
 - assistant 消息里已声明但未执行的 tool call 会补一条
   `role=tool`、内容 `{"error":"cancelled"}` 的合成结果，保证历史消息组完整
   （DESIGN §9.5），下一条用户消息不会因孤立 tool call 被 provider 拒绝。
@@ -123,6 +127,8 @@ agent-runtime serve
 - 工具循环注册内置 `read_file` / `write_file` / `list_dir`，工作区取 session.workspace。
 - 引擎上限来自 config/limits：`max_context_bytes`、`max_tool_result_bytes`；
   单 turn 默认最多 16 步（`engine.Config.MaxStepsPerTurn`）。
+- 每次 `ChatStream` 成功/失败都会写 `provider_calls`（含 tokens、cost、latency、
+  error_code）；写审计和写 usage 都使用脱离取消的短超时上下文。
 - 构造 provider 后，HTTP 请求上下文即取消传播边界，详见
   [`internal/provider/openai/stream.go`](../internal/provider/openai/stream.go)。
 
@@ -132,8 +138,10 @@ agent-runtime serve
 
 | 测试 | 断言 |
 |---|---|
-| `TestContractStreamingTurn` | 订阅 SSE → 提交 turn → 拼接 `message.delta` 得到完整文本；`turn.finished=completed/stop`；assistant 消息落库；session 回 `idle` |
-| `TestContractCancelPropagatesToProvider` | provider 在首个 delta 后阻塞；`POST /cancel` 返回 `cancelled_turns>=1`；provider 观察到 ctx 取消；turn 落盘 `cancelled`；session 回 `idle`；SSE 收到该 turn 的 `turn.finished` |
+| `TestContractStreamingTurn` | 订阅 SSE → 提交 turn → 拼接 `message.delta` 得到完整文本；`turn.finished=completed/stop`；assistant 消息落库；session usage 汇总；session 回 `idle` |
+| `TestContractCancelPropagatesToProvider` | provider 在首个 delta 后阻塞；`POST /cancel` 返回 `cancelled_turns>=1`；provider 观察到 ctx 取消；部分 assistant 文本落库；turn 落盘 `cancelled`；session 回 `idle`；SSE 收到该 turn 的 `turn.finished` |
+| `TestContractTurnFailureSurfacesErrorCode` | provider 返回 `rate_limit` → turn `failed`、`error_code=rate_limit`、SSE 一致 |
+| `TestContractToolLoopEndToEnd` | write_file → read_file → 最终答复；文件内容、消息顺序、tool 结果、usage、审计链全部断言 |
 
 测试 harness 通过 `startInProcessWith(t, provider, tools)` 注入脚本化 provider，
 使用真实 SQLite、session manager 与 HTTP 路由，不依赖外部模型。

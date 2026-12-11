@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -65,21 +66,66 @@ func New(d Deps) *Server {
 }
 
 func (s *Server) routes() {
-	s.mux.HandleFunc("GET /v1/healthz", s.route(s.handleHealthz))
-	s.mux.HandleFunc("GET /v1/version", s.route(s.handleVersion))
+	s.routeMethods("/v1/healthz", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleHealthz,
+	})
+	s.routeMethods("/v1/version", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleVersion,
+	})
 
-	s.mux.HandleFunc("POST /v1/sessions", s.route(s.idempotent(s.handleCreateSession)))
-	s.mux.HandleFunc("GET /v1/sessions", s.route(s.handleListSessions))
-	s.mux.HandleFunc("GET /v1/sessions/{id}", s.route(s.handleGetSession))
-	s.mux.HandleFunc("POST /v1/sessions/{id}/turns", s.route(s.idempotent(s.handleSubmitTurn)))
-	s.mux.HandleFunc("GET /v1/sessions/{id}/turns", s.route(s.handleListTurns))
-	s.mux.HandleFunc("GET /v1/sessions/{id}/messages", s.route(s.handleListMessages))
-	s.mux.HandleFunc("GET /v1/sessions/{id}/events", s.route(s.handleEvents))
-	s.mux.HandleFunc("POST /v1/sessions/{id}/cancel", s.route(s.handleCancel))
-	s.mux.HandleFunc("POST /v1/sessions/{id}/complete", s.route(s.handleComplete))
-	s.mux.HandleFunc("GET /v1/sessions/{id}/audit", s.route(s.handleSessionAudit))
-	s.mux.HandleFunc("GET /v1/audit/verify", s.route(s.handleAuditVerify))
+	s.routeMethods("/v1/sessions", map[string]http.HandlerFunc{
+		http.MethodPost: s.idempotent(s.handleCreateSession),
+		http.MethodGet:  s.handleListSessions,
+	})
+	s.routeMethods("/v1/sessions/{id}", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleGetSession,
+	})
+	s.routeMethods("/v1/sessions/{id}/turns", map[string]http.HandlerFunc{
+		http.MethodPost: s.idempotent(s.handleSubmitTurn),
+		http.MethodGet:  s.handleListTurns,
+	})
+	s.routeMethods("/v1/sessions/{id}/messages", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleListMessages,
+	})
+	s.routeMethods("/v1/sessions/{id}/events", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleEvents,
+	})
+	s.routeMethods("/v1/sessions/{id}/cancel", map[string]http.HandlerFunc{
+		http.MethodPost: s.handleCancel,
+	})
+	s.routeMethods("/v1/sessions/{id}/complete", map[string]http.HandlerFunc{
+		http.MethodPost: s.handleComplete,
+	})
+	s.routeMethods("/v1/sessions/{id}/audit", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleSessionAudit,
+	})
+	s.routeMethods("/v1/audit/verify", map[string]http.HandlerFunc{
+		http.MethodGet: s.handleAuditVerify,
+	})
 
+	// Unknown routes still use the unified error envelope and require the same
+	// bearer token as every other /v1 endpoint.
+	s.mux.HandleFunc("/", s.route(s.handleNotFound))
+}
+
+// routeMethods registers one handler per allowed method and a method-less
+// fallback that returns a JSON 405 with an Allow header. This replaces the
+// plain-text responses produced by net/http's ServeMux.
+func (s *Server) routeMethods(path string, handlers map[string]http.HandlerFunc) {
+	allowed := make([]string, 0, len(handlers))
+	for method, h := range handlers {
+		s.mux.HandleFunc(method+" "+path, s.route(h))
+		allowed = append(allowed, method)
+	}
+	sort.Strings(allowed)
+	s.mux.HandleFunc(path, s.route(s.methodNotAllowed(strings.Join(allowed, ", "))))
+}
+
+func (s *Server) methodNotAllowed(allowed string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", allowed)
+		s.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed", false)
+	}
 }
 
 // Handler returns the HTTP handler.
@@ -215,6 +261,26 @@ func (s *Server) now() time.Time {
 		return s.deps.Now().UTC()
 	}
 	return time.Now().UTC()
+}
+
+// audit emits one API-layer event with a detached context so a client
+// disconnect cannot drop the record.
+func (s *Server) audit(r *http.Request, ev audit.Event) {
+	if s.deps.Audit == nil {
+		return
+	}
+	if ev.Time.IsZero() {
+		ev.Time = s.now()
+	}
+	_ = s.deps.Audit.Emit(context.WithoutCancel(r.Context()), ev)
+}
+
+func jsonDetail(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {

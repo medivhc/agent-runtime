@@ -82,6 +82,7 @@ func (p *toolProvider) ChatStream(ctx context.Context, req provider.ChatRequest,
 			Message:      domain.Message{Role: domain.RoleAssistant, Content: "checking ", ToolCalls: []domain.ToolCall{call}},
 			ToolCalls:    []domain.ToolCall{call},
 			FinishReason: domain.FinishToolCalls,
+			Usage:        domain.Usage{PromptTokens: 4, CompletionTokens: 2, TotalTokens: 6},
 		}, nil
 	}
 	if yield != nil {
@@ -92,6 +93,7 @@ func (p *toolProvider) ChatStream(ctx context.Context, req provider.ChatRequest,
 	return provider.ChatResponse{
 		Message:      domain.Message{Role: domain.RoleAssistant, Content: "done"},
 		FinishReason: domain.FinishStop,
+		Usage:        domain.Usage{PromptTokens: 6, CompletionTokens: 1, TotalTokens: 7},
 	}, nil
 }
 
@@ -190,6 +192,14 @@ func TestTurnLoopStreamsToolsAndPersistsMessages(t *testing.T) {
 	}
 	if !toolResult {
 		t.Fatalf("tool result message not persisted: %+v", msgs)
+	}
+
+	usage, err := sessions.Usage(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("usage: %v", err)
+	}
+	if usage.TotalTokens != 13 || usage.PromptTokens != 10 || usage.CompletionTokens != 3 {
+		t.Fatalf("usage = %+v, want prompt=10 completion=3 total=13", usage)
 	}
 
 	// The second provider call must see the tool result, proving the loop
