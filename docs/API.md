@@ -473,8 +473,9 @@ queued ──claim──▶ running ──▶ completed | failed | cancelled | i
 | 同时运行的会话 worker | 8（`limits.max_concurrent_sessions`） |
 | 上下文 | 1 MiB |
 | 单个工具结果 | 64 KiB（超出写 artifact） |
-| Provider 超时 | 120s |
-| Provider 重试 | 4 次（仅 429/5xx/连接错误/超时） |
+| Provider 超时 | 120s（`provider.timeout` / `AGENT_RUNTIME_PROVIDER_TIMEOUT`） |
+| Provider 重试 | 4 次（`provider.max_retries`；仅 429/5xx/连接错误/超时；设 0 禁用） |
+| Provider 退避 | 500ms 起、8s 上限（`retry_backoff` / `retry_max_backoff`） |
 
 - 只监听 loopback；token 文件 `0600`。
 - API 日志/审计只记录 method/path/status，不记录 body。

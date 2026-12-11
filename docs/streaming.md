@@ -110,6 +110,14 @@ POST /v1/sessions/{id}/cancel
   并等待最多 5s 让 worker 落盘。
 - 模型调用可重试错误（429/5xx/超时）由 provider 内部重试；一旦开始流式输出则不再
   重试整个请求，中断按 `failed`/`cancelled` 处理。
+- 取消与 worker 领取并发时不会漏取消：`engine.Cancel` 先递增 session generation 并
+  阻止 dispatcher 启动新 worker，再循环取消 running/queued turn；旧 worker 在
+  `ClaimNextTurn` 返回后会检查 generation，把刚领到的 turn 直接落盘为 `cancelled`。
+  API 返回前会等待旧 worker 退出，因此 `cancelled_turns` 覆盖 running 与 queued。
+- 流式响应异常会归一化为 `provider.Error`：非 2xx、`200 + application/json`、SSE
+  内嵌 `error` 对象、非法 SSE、流在 `finish_reason`/`[DONE]` 前结束分别映射到
+  `auth`/`rate_limit`/`server`/`timeout`/`unavailable`/`bad_request` 等类别；在首个
+  delta 之前失败才会重试。
 
 ## 4. 配置
 
@@ -124,6 +132,14 @@ agent-runtime serve
 
 - `AGENT_RUNTIME_PROVIDER_TYPE` 目前支持 `openai`（OpenAI 兼容 Chat Completions）。
 - `AGENT_RUNTIME_PROVIDER_BASE_URL` 为空时引擎只做崩溃恢复，不执行 turn。
+- 超时与重试策略（配置文件或环境变量，二者等价）：
+  - `provider.timeout` / `AGENT_RUNTIME_PROVIDER_TIMEOUT`，默认 `120s`，覆盖整个请求
+    包括流式 body；
+  - `provider.max_retries` / `AGENT_RUNTIME_PROVIDER_MAX_RETRIES`，默认 `4`，设为
+    `0` 表示禁用重试；
+  - `provider.retry_backoff` / `AGENT_RUNTIME_PROVIDER_RETRY_BACKOFF`，默认 `500ms`；
+  - `provider.retry_max_backoff` / `AGENT_RUNTIME_PROVIDER_RETRY_MAX_BACKOFF`，默认
+    `8s`。
 - 工具循环注册内置 `read_file` / `write_file` / `list_dir`，工作区取 session.workspace。
 - 引擎上限来自 config/limits：`max_context_bytes`、`max_tool_result_bytes`；
   单 turn 默认最多 16 步（`engine.Config.MaxStepsPerTurn`）。
@@ -142,6 +158,8 @@ agent-runtime serve
 | `TestContractCancelPropagatesToProvider` | provider 在首个 delta 后阻塞；`POST /cancel` 返回 `cancelled_turns>=1`；provider 观察到 ctx 取消；部分 assistant 文本落库；turn 落盘 `cancelled`；session 回 `idle`；SSE 收到该 turn 的 `turn.finished` |
 | `TestContractTurnFailureSurfacesErrorCode` | provider 返回 `rate_limit` → turn `failed`、`error_code=rate_limit`、SSE 一致 |
 | `TestContractToolLoopEndToEnd` | write_file → read_file → 最终答复；文件内容、消息顺序、tool 结果、usage、审计链全部断言 |
+| `TestCancelCountsRunningAndQueuedTurns` | 1 个 running + 2 个 queued turn 取消后全部落盘 `cancelled`，返回值覆盖 3 个 turn，session 回 `idle` |
+| `TestChatStreamApplicationJSONFailsClearly` / `TestChatStreamEmbeddedErrorPayload` | 200 JSON 响应与 SSE 内嵌 error 对象归一化为明确的 provider 错误，不无限等待 |
 
 测试 harness 通过 `startInProcessWith(t, provider, tools)` 注入脚本化 provider，
 使用真实 SQLite、session manager 与 HTTP 路由，不依赖外部模型。

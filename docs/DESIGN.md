@@ -219,7 +219,9 @@ agent-runtime version
     "model": "gpt-5.6-terra",
     "api_key": { "source": "vault", "vault_secret": "openai-api-key" },
     "timeout": "120s",
-    "max_retries": 4
+    "max_retries": 4,
+    "retry_backoff": "500ms",
+    "retry_max_backoff": "8s"
   },
   "sandbox": {
     "enabled": true,
@@ -259,6 +261,17 @@ agent-runtime version
 
 优先级：命令行 flag > 环境变量（`AGENT_RUNTIME_*`）> 配置文件 > 默认值。
 `api_key` 支持 `env` / `vault` 两种来源；**不支持把明文 key 写进配置文件**（若出现则拒绝启动）。
+
+Provider 超时与重试策略同样可配置，且会做范围校验：
+
+| JSON 字段 | 环境变量 | 默认 | 语义 |
+|---|---|---|---|
+| `provider.timeout` | `AGENT_RUNTIME_PROVIDER_TIMEOUT` | `120s` | 单次 HTTP 请求（含流式 body）上限，必须 `> 0` |
+| `provider.max_retries` | `AGENT_RUNTIME_PROVIDER_MAX_RETRIES` | `4` | 首次尝试之外的重试次数；`0` 表示禁用 |
+| `provider.retry_backoff` | `AGENT_RUNTIME_PROVIDER_RETRY_BACKOFF` | `500ms` | 指数退避基数，必须 `> 0` |
+| `provider.retry_max_backoff` | `AGENT_RUNTIME_PROVIDER_RETRY_MAX_BACKOFF` | `8s` | 单次退避上限，必须 `>= retry_backoff` |
+
+`Retry-After` 响应头优先于本地退避；一旦流式响应已经产出 delta，则不再重试整个请求。
 
 ---
 
@@ -1535,7 +1548,7 @@ idle ──submit──▶ running ──finish────────▶ idle
 | 类别 | 例子 | 处理 |
 |---|---|---|
 | 用户/请求错误 | 非法 JSON、session 不存在 | 4xx + 明确 code |
-| Provider 可重试 | 429、5xx、超时、连接重置 | 指数退避，最多 4 次 |
+| Provider 可重试 | 429、5xx、超时、连接重置 | 指数退避，次数/上限由 `provider.max_retries`、`retry_backoff`、`retry_max_backoff` 配置（默认 4 次 / 500ms / 8s） |
 | Provider 不可重试 | 401、400、context_length | 失败 turn；401 提示检查 key |
 | 工具可恢复 | 参数 schema 不符、文件不存在 | tool result `is_error=true`，模型继续 |
 | 工具策略拒绝 | 路径越界、命令不允许 | tool result `is_error=true` + `denied` 审计 |

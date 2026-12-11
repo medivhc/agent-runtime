@@ -206,9 +206,13 @@ func buildProvider(cfg *config.Config) (provider.Provider, error) {
 		return nil, fmt.Errorf("provider: vault api keys are not wired yet")
 	}
 	client, err := openai.New(openai.Config{
-		BaseURL:    cfg.Provider.BaseURL,
-		APIKey:     key,
-		MaxRetries: cfg.Provider.MaxRetries,
+		BaseURL:        cfg.Provider.BaseURL,
+		APIKey:         key,
+		Timeout:        cfg.Provider.Timeout,
+		MaxRetries:     cfg.Provider.MaxRetries,
+		DisableRetries: cfg.Provider.MaxRetries == 0,
+		BackoffBase:    cfg.Provider.RetryBackoff,
+		BackoffMax:     cfg.Provider.RetryMaxBackoff,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("provider: %w", err)

@@ -62,6 +62,7 @@ type EventSink interface {
 }
 
 type runningTurn struct {
+	id     string
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -70,12 +71,15 @@ type runningTurn struct {
 type Engine struct {
 	deps Deps
 
-	mu      sync.Mutex
-	sink    EventSink
-	workers map[string]struct{}
-	active  map[string]map[string]*runningTurn
-	wake    chan struct{}
-	slots   chan struct{}
+	mu           sync.Mutex
+	sink         EventSink
+	workers      map[string]struct{}
+	active       map[string]map[string]*runningTurn
+	generations  map[string]uint64
+	cancelling   map[string]int
+	staleCancels map[string]int
+	wake         chan struct{}
+	slots        chan struct{}
 }
 
 // New builds an engine.
@@ -85,11 +89,14 @@ func New(d Deps) (*Engine, error) {
 		limit = defaultMaxConcurrent
 	}
 	return &Engine{
-		deps:    d,
-		workers: make(map[string]struct{}),
-		active:  make(map[string]map[string]*runningTurn),
-		wake:    make(chan struct{}, 1),
-		slots:   make(chan struct{}, limit),
+		deps:         d,
+		workers:      make(map[string]struct{}),
+		active:       make(map[string]map[string]*runningTurn),
+		generations:  make(map[string]uint64),
+		cancelling:   make(map[string]int),
+		staleCancels: make(map[string]int),
+		wake:         make(chan struct{}, 1),
+		slots:        make(chan struct{}, limit),
 	}, nil
 }
 
@@ -222,22 +229,62 @@ func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, err
 	if e.deps.Sessions == nil {
 		return 0, errors.New("engine: nil session manager")
 	}
-	running := e.cancelRunning(sessionID)
-	waitTimeout(ctx, running, finishTimeout)
+	// Invalidate the currently running worker *and* block the dispatcher
+	// from starting a new one for this session. Together these close the
+	// race where a queued turn is claimed just as Cancel snapshots state:
+	// either the old worker sees the bumped generation after claiming, or
+	// no new worker is allowed to start at all until cancellation ends.
+	deadline := time.Now().Add(finishTimeout)
+	e.beginCancel(sessionID)
+	defer e.endCancel(sessionID)
 
-	n, err := e.deps.Sessions.CancelQueued(ctx, sessionID, reason)
-	if err != nil {
-		return len(running), err
+	seenRunning := make(map[string]struct{})
+	queued := 0
+	var firstErr error
+	for {
+		running := e.cancelRunning(sessionID)
+		for _, rt := range running {
+			seenRunning[rt.id] = struct{}{}
+		}
+		n, err := e.deps.Sessions.CancelQueued(ctx, sessionID, reason)
+		queued += n
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if len(running) == 0 && n == 0 {
+			break
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			break
+		}
+		waitTimeout(ctx, running, time.Until(deadline))
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			break
+		}
 	}
-	total := n + len(running)
+
+	// Wait for the old worker to exit. It is guaranteed not to claim more
+	// turns (generation is stale, and new workers are blocked), so once it
+	// is gone every claimed turn has either finished or been recorded as a
+	// stale cancel.
+	e.waitWorkerGone(ctx, sessionID, deadline)
+
+	total := queued + len(seenRunning) + e.takeStaleCancels(sessionID)
 	e.audit(ctx, audit.Event{
 		SessionID: sessionID,
 		Actor:     "engine",
 		Action:    "session.cancel",
 		Outcome:   "cancelled",
 		Target:    sessionID,
-		Detail:    mustDetail(map[string]any{"cancelled_turns": total, "running": len(running), "queued": n}),
+		Detail: mustDetail(map[string]any{
+			"cancelled_turns": total,
+			"running":         len(seenRunning),
+			"queued":          queued,
+		}),
 	})
+	if firstErr != nil {
+		return total, firstErr
+	}
 	return total, nil
 }
 
@@ -273,6 +320,10 @@ func (e *Engine) scan(ctx context.Context) {
 
 func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 	e.mu.Lock()
+	if e.cancelling[sessionID] > 0 {
+		e.mu.Unlock()
+		return
+	}
 	if _, busy := e.workers[sessionID]; busy {
 		e.mu.Unlock()
 		return
@@ -289,6 +340,7 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 		return
 	}
 	e.workers[sessionID] = struct{}{}
+	gen := e.generations[sessionID]
 	e.mu.Unlock()
 
 	tracing.Event(ctx, tracing.LevelInfo, "engine.worker.start",
@@ -296,7 +348,7 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 		tracing.Int("active", int64(len(e.slots))),
 	)
 	go func() {
-		turns := e.runSession(ctx, sessionID)
+		turns := e.runSession(ctx, sessionID, gen)
 		<-e.slots
 		e.mu.Lock()
 		delete(e.workers, sessionID)
@@ -311,11 +363,22 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 	}()
 }
 
-func (e *Engine) runSession(ctx context.Context, sessionID string) (turns int) {
+func (e *Engine) runSession(ctx context.Context, sessionID string, gen uint64) (turns int) {
 	for ctx.Err() == nil {
+		if e.stale(sessionID, gen) {
+			return turns
+		}
 		turn, err := e.deps.Sessions.ClaimNextTurn(ctx, sessionID)
 		if err != nil || turn == nil {
 			return turns
+		}
+		if e.stale(sessionID, gen) {
+			// Cancel raced with ClaimNextTurn: the turn is running but was
+			// not in the cancel snapshot. Persist it as cancelled before the
+			// old worker exits, and account for it in Cancel's result.
+			e.noteStaleCancel(sessionID)
+			e.finish(ctx, turn, session.TurnCancelled, domain.FinishError, "cancelled", "cancelled")
+			return turns + 1
 		}
 		e.runTurn(ctx, turn)
 		turns++
@@ -327,7 +390,7 @@ func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
 	ctx, cancel := context.WithCancel(parent)
 	ctx, span := tracing.Start(ctx, "engine.turn")
 	defer tracing.End(ctx, span)
-	rt := &runningTurn{cancel: cancel, done: make(chan struct{})}
+	rt := &runningTurn{id: t.ID, cancel: cancel, done: make(chan struct{})}
 	e.register(t.SessionID, t.ID, rt)
 	defer func() {
 		cancel()
@@ -687,7 +750,36 @@ func (e *Engine) synthesizeCancelled(ctx context.Context, s *session.Session, t 
 func (e *Engine) finish(parent context.Context, t *session.Turn, st session.TurnStatus, fr domain.FinishReason, code, msg string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), finishTimeout)
 	defer cancel()
-	_ = e.deps.Sessions.FinishTurn(ctx, t.ID, st, fr, code, msg)
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		err = e.deps.Sessions.FinishTurn(ctx, t.ID, st, fr, code, msg)
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 50 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+
+	data := map[string]any{
+		"turn_id":       t.ID,
+		"status":        string(st),
+		"finish_reason": string(fr),
+		"error_code":    code,
+		"at":            e.now().Format(time.RFC3339Nano),
+	}
+	if err != nil {
+		data["persisted"] = false
+		tracing.Event(ctx, tracing.LevelError, "engine.turn.finish_failed",
+			tracing.Str("session", t.SessionID),
+			tracing.Str("turn", t.ID),
+			tracing.Err(err),
+		)
+	}
+	e.emit(t.SessionID, "turn.finished", data)
 	e.audit(ctx, audit.Event{
 		SessionID: t.SessionID,
 		TurnID:    t.ID,
@@ -696,13 +788,17 @@ func (e *Engine) finish(parent context.Context, t *session.Turn, st session.Turn
 		Outcome:   auditOutcome(st),
 		Target:    t.ID,
 	})
-	e.emit(t.SessionID, "turn.finished", map[string]any{
-		"turn_id":       t.ID,
-		"status":        string(st),
-		"finish_reason": string(fr),
-		"error_code":    code,
-		"at":            e.now().Format(time.RFC3339Nano),
-	})
+	if err != nil {
+		e.audit(ctx, audit.Event{
+			SessionID: t.SessionID,
+			TurnID:    t.ID,
+			Actor:     "engine",
+			Action:    "turn.finish.persist_failed",
+			Outcome:   "error",
+			Target:    t.ID,
+			Detail:    mustDetail(map[string]any{"error": err.Error()}),
+		})
+	}
 }
 
 // auditOutcome maps a terminal turn status to the audit outcome enum.
@@ -783,6 +879,77 @@ func waitTimeout(ctx context.Context, turns []*runningTurn, limit time.Duration)
 			return
 		}
 	}
+}
+
+// beginCancel invalidates the current worker generation and blocks new
+// workers for the session until the matching endCancel.
+func (e *Engine) beginCancel(sessionID string) uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.generations == nil {
+		e.generations = make(map[string]uint64)
+	}
+	if e.cancelling == nil {
+		e.cancelling = make(map[string]int)
+	}
+	e.generations[sessionID]++
+	e.cancelling[sessionID]++
+	return e.generations[sessionID]
+}
+
+func (e *Engine) endCancel(sessionID string) {
+	e.mu.Lock()
+	n := e.cancelling[sessionID] - 1
+	if n <= 0 {
+		delete(e.cancelling, sessionID)
+	} else {
+		e.cancelling[sessionID] = n
+	}
+	e.mu.Unlock()
+	// Let the dispatcher pick the session up again if a new turn was
+	// submitted while cancellation was in progress.
+	e.notify()
+}
+
+func (e *Engine) waitWorkerGone(ctx context.Context, sessionID string, deadline time.Time) {
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		e.mu.Lock()
+		_, busy := e.workers[sessionID]
+		e.mu.Unlock()
+		if !busy || ctx.Err() != nil || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (e *Engine) stale(sessionID string, gen uint64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.generations[sessionID] != gen
+}
+
+func (e *Engine) noteStaleCancel(sessionID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.staleCancels == nil {
+		e.staleCancels = make(map[string]int)
+	}
+	e.staleCancels[sessionID]++
+}
+
+func (e *Engine) takeStaleCancels(sessionID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := e.staleCancels[sessionID]
+	delete(e.staleCancels, sessionID)
+	return n
 }
 
 func (e *Engine) notify() {

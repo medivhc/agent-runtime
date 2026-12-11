@@ -35,7 +35,18 @@ type Config struct {
 	BaseURL    string
 	APIKey     string // resolved by config/cred at startup; never persisted
 	HTTPClient *http.Client
+	// Timeout bounds a whole request (including streamed body). Zero selects
+	// the production default.
+	Timeout time.Duration
+	// MaxRetries is the number of retries after the first attempt. Zero
+	// selects the production default unless DisableRetries is set.
 	MaxRetries int
+	// DisableRetries makes MaxRetries=0 mean "do not retry".
+	DisableRetries bool
+	// BackoffBase/BackoffMax configure exponential backoff. Zero values
+	// select the production defaults.
+	BackoffBase time.Duration
+	BackoffMax  time.Duration
 }
 
 // Client is the OpenAI-compatible provider adapter.
@@ -44,6 +55,8 @@ type Client struct {
 	httpClient *http.Client
 	baseURL    string
 	maxRetries int
+	backoffMin time.Duration
+	backoffMax time.Duration
 
 	// Test seams. Production values sleep, add jitter and read the wall clock.
 	sleep  func(context.Context, time.Duration) error
@@ -60,19 +73,44 @@ func New(cfg Config) (*Client, error) {
 	if cfg.MaxRetries < 0 {
 		return nil, fmt.Errorf("openai: MaxRetries must be >= 0")
 	}
+	if cfg.Timeout < 0 {
+		return nil, fmt.Errorf("openai: Timeout must be >= 0")
+	}
+	if cfg.BackoffBase < 0 || cfg.BackoffMax < 0 {
+		return nil, fmt.Errorf("openai: backoff durations must be >= 0")
+	}
 	retries := cfg.MaxRetries
-	if retries == 0 {
+	if cfg.DisableRetries {
+		retries = 0
+	} else if retries == 0 {
 		retries = defaultMaxRetries
+	}
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = defaultHTTPTimeout
+	}
+	backoffMin := cfg.BackoffBase
+	if backoffMin == 0 {
+		backoffMin = backoffBase
+	}
+	backoffMax := cfg.BackoffMax
+	if backoffMax == 0 {
+		backoffMax = maxBackoff
+	}
+	if backoffMax < backoffMin {
+		return nil, fmt.Errorf("openai: BackoffMax must be >= BackoffBase")
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: defaultHTTPTimeout}
+		hc = &http.Client{Timeout: timeout}
 	}
 	return &Client{
 		cfg:        cfg,
 		httpClient: hc,
 		baseURL:    base,
 		maxRetries: retries,
+		backoffMin: backoffMin,
+		backoffMax: backoffMax,
 		sleep:      sleepContext,
 		jitter:     defaultJitter,
 		now:        time.Now,
@@ -368,12 +406,27 @@ func (c *Client) retryDelay(attempt int, retryAfter time.Duration) time.Duration
 	if retryAfter > 0 {
 		return retryAfter
 	}
-	if attempt > 6 {
-		attempt = 6
+	if attempt > 30 {
+		attempt = 30
 	}
-	delay := backoffBase << attempt
-	if delay > maxBackoff {
-		delay = maxBackoff
+	base := c.backoffMin
+	limit := c.backoffMax
+	if base <= 0 {
+		base = backoffBase
+	}
+	if limit <= 0 || limit < base {
+		limit = maxBackoff
+	}
+	delay := base
+	for i := 0; i < attempt; i++ {
+		if delay >= limit || delay > limit/2 {
+			delay = limit
+			break
+		}
+		delay *= 2
+	}
+	if delay > limit {
+		delay = limit
 	}
 	return delay + c.jitter(delay)
 }
@@ -400,8 +453,11 @@ func (c *Client) parseRetryAfter(v string) time.Duration {
 }
 
 func sleepContext(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if d <= 0 {
-		return ctx.Err()
+		return nil
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()

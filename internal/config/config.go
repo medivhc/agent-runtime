@@ -33,12 +33,16 @@ type Config struct {
 
 // ProviderConfig configures the model adapter.
 type ProviderConfig struct {
-	Type       string
-	BaseURL    string
-	Model      string
-	APIKey     APIKeyConfig
-	Timeout    time.Duration
-	MaxRetries int
+	Type    string
+	BaseURL string
+	Model   string
+	APIKey  APIKeyConfig
+	Timeout time.Duration
+	// MaxRetries is the number of additional attempts after the first one.
+	// Set it to 0 to disable retries; the production default is 4.
+	MaxRetries      int
+	RetryBackoff    time.Duration
+	RetryMaxBackoff time.Duration
 }
 
 // APIKeyConfig selects where the provider key comes from.
@@ -84,9 +88,11 @@ func Default() *Config {
 		DataDir:       "~/.agent-runtime",
 		WorkspaceRoot: "~/.agent-runtime/workspaces",
 		Provider: ProviderConfig{
-			Type:       "openai",
-			Timeout:    120 * time.Second,
-			MaxRetries: 4,
+			Type:            "openai",
+			Timeout:         120 * time.Second,
+			MaxRetries:      4,
+			RetryBackoff:    500 * time.Millisecond,
+			RetryMaxBackoff: 8 * time.Second,
 		},
 		Sandbox: SandboxConfig{
 			Enabled:        true,
@@ -126,12 +132,14 @@ type fileConfig struct {
 }
 
 type fileProvider struct {
-	Type       *string     `json:"type"`
-	BaseURL    *string     `json:"base_url"`
-	Model      *string     `json:"model"`
-	APIKey     *fileAPIKey `json:"api_key"`
-	Timeout    *string     `json:"timeout"`
-	MaxRetries *int        `json:"max_retries"`
+	Type            *string     `json:"type"`
+	BaseURL         *string     `json:"base_url"`
+	Model           *string     `json:"model"`
+	APIKey          *fileAPIKey `json:"api_key"`
+	Timeout         *string     `json:"timeout"`
+	MaxRetries      *int        `json:"max_retries"`
+	RetryBackoff    *string     `json:"retry_backoff"`
+	RetryMaxBackoff *string     `json:"retry_max_backoff"`
 }
 
 type fileAPIKey struct {
@@ -205,7 +213,9 @@ func Load(path string) (*Config, error) {
 		}
 	}
 
-	applyEnv(cfg)
+	if err := applyEnv(cfg); err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -248,6 +258,20 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 		}
 		if fp.MaxRetries != nil {
 			cfg.Provider.MaxRetries = *fp.MaxRetries
+		}
+		if fp.RetryBackoff != nil {
+			d, err := parseDuration("provider.retry_backoff", *fp.RetryBackoff)
+			if err != nil {
+				return err
+			}
+			cfg.Provider.RetryBackoff = d
+		}
+		if fp.RetryMaxBackoff != nil {
+			d, err := parseDuration("provider.retry_max_backoff", *fp.RetryMaxBackoff)
+			if err != nil {
+				return err
+			}
+			cfg.Provider.RetryMaxBackoff = d
 		}
 	}
 	if fs := fc.Sandbox; fs != nil {
@@ -348,7 +372,7 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 	return nil
 }
 
-func applyEnv(cfg *Config) {
+func applyEnv(cfg *Config) error {
 	overrideString(&cfg.Listen, "AGENT_RUNTIME_LISTEN")
 	overrideString(&cfg.DataDir, "AGENT_RUNTIME_DATA_DIR")
 	overrideString(&cfg.WorkspaceRoot, "AGENT_RUNTIME_WORKSPACE_ROOT")
@@ -357,16 +381,65 @@ func applyEnv(cfg *Config) {
 	overrideString(&cfg.Provider.Model, "AGENT_RUNTIME_PROVIDER_MODEL")
 	overrideString(&cfg.Provider.APIKey.Source, "AGENT_RUNTIME_PROVIDER_API_KEY_SOURCE")
 	overrideString(&cfg.Provider.APIKey.Env, "AGENT_RUNTIME_PROVIDER_API_KEY_ENV")
-	if raw := os.Getenv("AGENT_RUNTIME_MAX_REQUEST_BODY"); raw != "" {
-		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			cfg.Limits.MaxRequestBody = v
-		}
+
+	if err := overrideDuration(&cfg.Provider.Timeout, "AGENT_RUNTIME_PROVIDER_TIMEOUT"); err != nil {
+		return err
 	}
-	if raw := os.Getenv("AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS"); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil {
-			cfg.Limits.MaxConcurrentSessions = v
-		}
+	if err := overrideDuration(&cfg.Provider.RetryBackoff, "AGENT_RUNTIME_PROVIDER_RETRY_BACKOFF"); err != nil {
+		return err
 	}
+	if err := overrideDuration(&cfg.Provider.RetryMaxBackoff, "AGENT_RUNTIME_PROVIDER_RETRY_MAX_BACKOFF"); err != nil {
+		return err
+	}
+	if err := overrideInt(&cfg.Provider.MaxRetries, "AGENT_RUNTIME_PROVIDER_MAX_RETRIES"); err != nil {
+		return err
+	}
+	if err := overrideInt(&cfg.Limits.MaxConcurrentSessions, "AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS"); err != nil {
+		return err
+	}
+	if err := overrideInt64(&cfg.Limits.MaxRequestBody, "AGENT_RUNTIME_MAX_REQUEST_BODY"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func overrideDuration(dst *time.Duration, env string) error {
+	raw, ok := os.LookupEnv(env)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	d, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+	}
+	*dst = d
+	return nil
+}
+
+func overrideInt(dst *int, env string) error {
+	raw, ok := os.LookupEnv(env)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+	}
+	*dst = v
+	return nil
+}
+
+func overrideInt64(dst *int64, env string) error {
+	raw, ok := os.LookupEnv(env)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+	}
+	*dst = v
+	return nil
 }
 
 func overrideString(dst *string, env string) {
@@ -417,8 +490,17 @@ func (c *Config) Validate() error {
 	if c.Provider.APIKey.Source == "vault" && c.Provider.APIKey.VaultSecret == "" {
 		return errors.New("config: provider.api_key.vault_secret is required when source=vault")
 	}
+	if c.Provider.Timeout <= 0 {
+		return errors.New("config: provider.timeout must be > 0")
+	}
 	if c.Provider.MaxRetries < 0 {
 		return errors.New("config: provider.max_retries must be >= 0")
+	}
+	if c.Provider.RetryBackoff <= 0 {
+		return errors.New("config: provider.retry_backoff must be > 0")
+	}
+	if c.Provider.RetryMaxBackoff < c.Provider.RetryBackoff {
+		return errors.New("config: provider.retry_max_backoff must be >= provider.retry_backoff")
 	}
 	switch c.Sandbox.Landlock {
 	case "", "off", "auto", "require":
@@ -444,6 +526,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.MaxConcurrentSessions <= 0 {
 		return errors.New("config: limits.max_concurrent_sessions must be > 0")
+	}
+	if c.Limits.MaxContextBytes <= 0 {
+		return errors.New("config: limits.max_context_bytes must be > 0")
+	}
+	if c.Limits.MaxToolResultBytes <= 0 {
+		return errors.New("config: limits.max_tool_result_bytes must be > 0")
 	}
 	return nil
 }

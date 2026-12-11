@@ -15,6 +15,8 @@ import (
 	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
+const maxSSEEvent = 8 << 20
+
 // ChatStream performs a streaming completion. Deltas are yielded as they
 // arrive. If the stream fails before the first text/tool delta the request may
 // be retried; once output has started it is never replayed (DESIGN §9.4).
@@ -120,6 +122,23 @@ func (c *Client) doStream(ctx context.Context, body []byte, req provider.ChatReq
 		perr := c.statusError(resp.StatusCode, requestID, resp.Header.Get("Retry-After"), raw)
 		return provider.ChatResponse{}, retryable(perr), perr
 	}
+	// A streaming request that is answered with JSON is almost always an
+	// upstream error or a proxy misconfiguration. Fail with a clear,
+	// retryable server error instead of waiting for an SSE frame that will
+	// never arrive.
+	if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.HasPrefix(ct, "application/json") {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+		msg := "openai: stream response was application/json, want text/event-stream"
+		if snippet := strings.TrimSpace(string(raw)); snippet != "" {
+			msg += ": " + c.redact(snippet)
+		}
+		return provider.ChatResponse{}, false, &provider.Error{
+			Kind:       provider.ErrServer,
+			StatusCode: resp.StatusCode,
+			RequestID:  requestID,
+			Message:    msg,
+		}
+	}
 
 	started := false
 	var yieldErr error
@@ -155,7 +174,6 @@ type streamToolAgg struct {
 }
 
 func (c *Client) consumeSSE(ctx context.Context, r io.Reader, requestID string, req provider.ChatRequest, emit func(provider.StreamEvent) error) (provider.ChatResponse, error) {
-	br := bufio.NewReaderSize(r, 256*1024)
 	var data strings.Builder
 	var text strings.Builder
 	calls := make(map[int]*streamToolAgg)
@@ -172,6 +190,9 @@ func (c *Client) consumeSSE(ctx context.Context, r io.Reader, requestID string, 
 			done = true
 			return nil
 		}
+		if perr := c.streamErrorPayload(payload, requestID); perr != nil {
+			return perr
+		}
 		var chunk streamChunkWire
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return &provider.Error{
@@ -184,52 +205,59 @@ func (c *Client) consumeSSE(ctx context.Context, r io.Reader, requestID string, 
 		return c.applyStreamChunk(&chunk, &responseID, &text, calls, &finish, &usage, &usagePresent, emit)
 	}
 
-	for !done {
-		line, err := br.ReadString('\n')
-		if len(line) > 0 {
-			line = strings.TrimRight(line, "\r\n")
-			switch {
-			case line == "":
-				if data.Len() > 0 {
-					if derr := dispatch(data.String()); derr != nil {
-						return provider.ChatResponse{}, derr
-					}
-					data.Reset()
-					if done {
-						break
-					}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64<<10), maxSSEEvent)
+	for !done && sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		switch {
+		case line == "":
+			if data.Len() > 0 {
+				if derr := dispatch(data.String()); derr != nil {
+					return provider.ChatResponse{}, derr
 				}
-			case strings.HasPrefix(line, "data:"):
-				v := strings.TrimPrefix(line, "data:")
-				v = strings.TrimPrefix(v, " ")
-				if data.Len() > 0 {
-					data.WriteByte('\n')
-				}
-				data.WriteString(v)
-			default:
-				// event:, id:, retry:, comments and unknown fields.
+				data.Reset()
 			}
+		case strings.HasPrefix(line, "data:"):
+			v := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			if data.Len()+len(v)+1 > maxSSEEvent {
+				return provider.ChatResponse{}, &provider.Error{
+					Kind:      provider.ErrUnavailable,
+					RequestID: requestID,
+					Message:   "openai: SSE event exceeds size limit",
+				}
+			}
+			if data.Len() > 0 {
+				data.WriteByte('\n')
+			}
+			data.WriteString(v)
+		default:
+			// event:, id:, retry:, comments and unknown fields.
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if data.Len() > 0 && !done {
-					if derr := dispatch(data.String()); derr != nil {
-						return provider.ChatResponse{}, derr
-					}
-					data.Reset()
-				}
-				break
-			}
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return provider.ChatResponse{}, ctxErr
-			}
+	}
+	if err := sc.Err(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return provider.ChatResponse{}, ctxErr
+		}
+		if errors.Is(err, bufio.ErrTooLong) {
 			return provider.ChatResponse{}, &provider.Error{
 				Kind:      provider.ErrUnavailable,
 				RequestID: requestID,
-				Message:   "openai: stream read failed",
+				Message:   "openai: SSE event exceeds size limit",
 				Err:       err,
 			}
 		}
+		return provider.ChatResponse{}, &provider.Error{
+			Kind:      provider.ErrUnavailable,
+			RequestID: requestID,
+			Message:   "openai: stream read failed",
+			Err:       err,
+		}
+	}
+	if !done && data.Len() > 0 {
+		if derr := dispatch(data.String()); derr != nil {
+			return provider.ChatResponse{}, derr
+		}
+		data.Reset()
 	}
 
 	if !done && finish == "" {
@@ -281,6 +309,50 @@ func (c *Client) consumeSSE(ctx context.Context, r io.Reader, requestID string, 
 		Usage:             usage,
 		ProviderRequestID: responseID,
 	}, nil
+}
+
+// streamErrorPayload detects an OpenAI-style error object embedded in an SSE
+// frame. Some gateways return these with a 200 status before closing the
+// stream; without this check they would surface as a generic "stream ended"
+// error and lose the upstream classification.
+func (c *Client) streamErrorPayload(payload, requestID string) *provider.Error {
+	var envelope struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(payload), &envelope); err != nil {
+		return nil
+	}
+	raw := strings.TrimSpace(string(envelope.Error))
+	if raw == "" || raw == "null" {
+		return nil
+	}
+	var body struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	}
+	_ = json.Unmarshal(envelope.Error, &body)
+	hint := strings.ToLower(body.Type + " " + body.Message)
+	kind := provider.ErrServer
+	switch {
+	case strings.Contains(hint, "rate_limit") || strings.Contains(hint, "rate limit"):
+		kind = provider.ErrRateLimit
+	case strings.Contains(hint, "timeout") || strings.Contains(hint, "timed out"):
+		kind = provider.ErrTimeout
+	case strings.Contains(hint, "context_length") || strings.Contains(hint, "context window") ||
+		strings.Contains(hint, "maximum context"):
+		kind = provider.ErrContext
+	case strings.Contains(hint, "invalid_request") || strings.Contains(hint, "bad request"):
+		kind = provider.ErrBadRequest
+	}
+	msg := body.Message
+	if msg == "" {
+		msg = strings.Trim(raw, `"`)
+	}
+	return &provider.Error{
+		Kind:      kind,
+		RequestID: requestID,
+		Message:   c.redact(msg),
+	}
 }
 
 func (c *Client) applyStreamChunk(

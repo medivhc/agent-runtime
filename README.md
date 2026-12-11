@@ -20,6 +20,46 @@
 - 模型调用层抽象 LLMProvider 接口（OpenAI 兼容协议起步）
 - 本地存储 SQLite（modernc.org/sqlite 纯 Go 驱动，免 cgo）
 
+## 快速开始（无需 API key）
+
+```bash
+bash examples/demo/run.sh
+```
+
+该 demo 在本机启动一个确定性的 OpenAI 兼容 mock provider，走完整的
+`HTTP API → engine → provider 流式 → write_file 工具 → 审计/SSE` 链路，最后在临时
+工作区生成 `hello.txt`。说明与可配置项见 [`examples/demo/README.md`](examples/demo/README.md)。
+
+接入真实模型：
+
+```bash
+export OPENAI_API_KEY=sk-...
+cat > config.json <<'JSON'
+{
+  "listen": "127.0.0.1:7419",
+  "data_dir": "~/.agent-runtime",
+  "workspace_root": "~/.agent-runtime/workspaces",
+  "provider": {
+    "type": "openai",
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "api_key": { "source": "env", "env": "OPENAI_API_KEY" },
+    "timeout": "120s",
+    "max_retries": 4,
+    "retry_backoff": "500ms",
+    "retry_max_backoff": "8s"
+  }
+}
+JSON
+go run ./cmd/agent-runtime serve --config ./config.json
+TOKEN=$(cat ~/.agent-runtime/api-token)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
+```
+
+Provider 超时、重试次数和指数退避均可通过配置文件或
+`AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用补全的语义见
+[`docs/streaming.md`](docs/streaming.md)。
+
 ## 工作包
 
 见 docs/coordinator/00-overview.md 与 issues。
