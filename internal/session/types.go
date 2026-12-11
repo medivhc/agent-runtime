@@ -2,9 +2,32 @@
 package session
 
 import (
+	"errors"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/domain"
+)
+
+// Session/turn domain errors.
+var (
+	ErrSessionNotFound   = errors.New("session: session not found")
+	ErrTurnNotFound      = errors.New("session: turn not found")
+	ErrInvalidArgument   = errors.New("session: invalid argument")
+	ErrInvalidStatus     = errors.New("session: invalid status")
+	ErrInvalidTurnStatus = errors.New("session: invalid turn status")
+	ErrInvalidTransition = errors.New("session: invalid status transition")
+	ErrSessionTerminal   = errors.New("session: session is terminal")
+	ErrQueueFull         = errors.New("session: turn queue is full")
+	ErrTurnNotRunning    = errors.New("session: turn is not running")
+)
+
+// DefaultQueueLimit is the maximum number of queued turns per session.
+const DefaultQueueLimit = 8
+
+// DefaultListLimit and MaxListLimit bound session listing.
+const (
+	DefaultListLimit = 50
+	MaxListLimit     = 200
 )
 
 // Status is the persisted session status.
