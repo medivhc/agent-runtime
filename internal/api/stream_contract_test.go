@@ -16,6 +16,7 @@ import (
 
 	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/provider"
+	"github.com/medivhc/agent-runtime/internal/tools"
 )
 
 // recordingProvider is a deterministic streaming adapter. It can either finish
@@ -192,7 +193,12 @@ func (s *sseStream) waitTurnFinished(t *testing.T, turnID string) sseMessage {
 
 func newStreamContractEnv(t *testing.T, prov provider.Provider) *contractEnv {
 	t.Helper()
-	baseURL, token := startInProcessWith(t, prov, nil)
+	return newStreamContractEnvWithTools(t, prov, nil)
+}
+
+func newStreamContractEnvWithTools(t *testing.T, prov provider.Provider, registry *tools.Registry) *contractEnv {
+	t.Helper()
+	baseURL, token := startInProcessWith(t, prov, registry)
 	env := &contractEnv{
 		t:       t,
 		baseURL: baseURL,
@@ -261,6 +267,10 @@ func TestContractStreamingTurn(t *testing.T) {
 	if got := env.getSession(t, s.ID); got.Status != "idle" {
 		t.Fatalf("session status = %q, want idle", got.Status)
 	}
+	sess := env.getSession(t, s.ID)
+	if sess.Usage == nil || sess.Usage.TotalTokens != 5 {
+		t.Fatalf("session usage = %+v, want total_tokens=5", sess.Usage)
+	}
 }
 
 func TestContractCancelPropagatesToProvider(t *testing.T) {
@@ -302,9 +312,69 @@ func TestContractCancelPropagatesToProvider(t *testing.T) {
 		t.Fatalf("session status after cancel = %q, want idle", got.Status)
 	}
 
+	var partial string
+	for _, m := range env.listMessages(t, s.ID) {
+		if m["role"] == "assistant" && m["turn_id"] == turnID {
+			partial, _ = m["content"].(string)
+		}
+	}
+	if partial != "partial " {
+		t.Fatalf("partial assistant message = %q, want %q", partial, "partial ")
+	}
+
 	finished := stream.waitTurnFinished(t, turnID)
 	if got, _ := finished.Data["status"].(string); got != "cancelled" {
 		t.Fatalf("turn.finished status = %q, want cancelled", got)
+	}
+}
+
+// failingProvider returns a normalized provider error without streaming text.
+type failingProvider struct {
+	kind provider.ErrorKind
+}
+
+func (p *failingProvider) Name() string { return "openai" }
+
+func (p *failingProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{Streaming: true, ToolCalls: true}
+}
+
+func (p *failingProvider) Chat(ctx context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
+	return p.ChatStream(ctx, req, nil)
+}
+
+func (p *failingProvider) ChatStream(ctx context.Context, req provider.ChatRequest, yield func(provider.StreamEvent) error) (provider.ChatResponse, error) {
+	return provider.ChatResponse{}, &provider.Error{
+		Kind:       p.kind,
+		StatusCode: 429,
+		Message:    "provider rejected the request",
+	}
+}
+
+func TestContractTurnFailureSurfacesErrorCode(t *testing.T) {
+	env := newStreamContractEnv(t, &failingProvider{kind: provider.ErrRateLimit})
+	s := env.createSession(t)
+
+	stream := openSSE(t, env, s.ID)
+	turnID := env.submitTurn(t, s.ID, "will fail")
+
+	finished := stream.waitTurnFinished(t, turnID)
+	if got, _ := finished.Data["status"].(string); got != "failed" {
+		t.Fatalf("turn.finished status = %q, want failed", got)
+	}
+	if got, _ := finished.Data["error_code"].(string); got != "rate_limit" {
+		t.Fatalf("turn.finished error_code = %q, want rate_limit", got)
+	}
+
+	turn := env.waitTurnStatus(t, s.ID, turnID, "failed", 5*time.Second)
+	if got, _ := turn["error_code"].(string); got != "rate_limit" {
+		t.Fatalf("persisted turn error_code = %q, want rate_limit", got)
+	}
+	if got, _ := turn["finish_reason"].(string); got != "error" {
+		t.Fatalf("persisted turn finish_reason = %q, want error", got)
+	}
+	if got := env.getSession(t, s.ID); got.Status != "idle" {
+		t.Fatalf("session status after failed turn = %q, want idle", got.Status)
 	}
 }
 

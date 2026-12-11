@@ -25,21 +25,24 @@
 | GAP-06 | ✅ | 统一 `{error:{code,message,retryable}}` + sentinel 映射 |
 | GAP-07 | ✅ | healthz / version（version/commit/schema_version） |
 | GAP-08 | ✅ | 会话创建/详情/列表 |
-| GAP-09 | ✅ | `provider_calls` usage 聚合 |
+| GAP-09 | ✅ | `provider_calls` 每次模型调用记账，`GET /sessions/{id}` 聚合 usage/cost |
 | GAP-10 | ✅ | turn 提交 202 + 幂等 |
 | GAP-11 | ✅ | turns / messages 分页 |
 | GAP-12 | ✅ | SSE hub；`turn.started` / `message.delta` / `tool.*` / `turn.finished` 全量事件（W-13） |
-| GAP-13 | ✅ | 契约套件 strict 全绿；进程内 harness 可注入 provider 启 turn loop |
+| GAP-13 | ✅ | 契约套件 strict 全绿；进程内 harness 可注入 provider + tools 启 turn loop |
 | GAP-14 | ✅ | cancel / complete；running turn 取消经 provider context 传播（W-13） |
-| GAP-15 | ✅ | Emit/List/Verify、redaction、哈希链 |
+| GAP-15 | ✅ | Emit/List/Verify、redaction、哈希链；turn outcome 归一化到审计枚举 |
 | GAP-16 | ✅ | 状态机经 `session.Manager` 接线 |
 | GAP-17 | ✅ | SQLite `idempotency_keys` + 24h TTL |
 | GAP-18 | ✅ | `queue_position` 返回 |
 | GAP-19 | ✅ | `api.request` 审计（只记 method/path/status） |
 | GAP-20 | ✅ | loopback 校验、`--allow-remote`、token 文件 0600 |
-| GAP-21 | ⚠️ | 405/未知路由状态码正确，但 Go mux 返回文本而非统一 JSON |
+| GAP-21 | ✅ | 405/未知路由统一 JSON 错误体 + `Allow` 头（P3） |
 | GAP-22 | ✅ | 列表/审计/verify/cancel/complete 包封已按 API.md 实现 |
 | GAP-23 | ✅ | README / API.md / 契约测试入口 |
+| GAP-24 | ✅ | 会话/工具生命周期审计：create/complete/cancel/tool.start/tool.finish（P3） |
+| GAP-25 | ✅ | 取消/失败时已流出 assistant 文本落库（P3） |
+| GAP-26 | ✅ | provider 错误归一化后经 turn `error_code` 与 SSE 暴露（P3） |
 
 **W-13 已补齐（流式响应与取消传播）：**
 
@@ -49,10 +52,19 @@
   落盘 `cancelled`；未完成的 tool call 补 `{"error":"cancelled"}` 合成结果。
 - 沙箱进程组取消：命令执行工具尚未落地，`Runner` 接入后沿用同一 turn context。
 
+**P3 已补齐（集成联调/错误处理/审计）：**
+
+- 未知路由与方法不匹配统一返回 JSON 错误体（`not_found` / `method_not_allowed`）。
+- 每次 provider 调用写入 `provider_calls`，session usage/cost 不再恒为 0。
+- 审计覆盖 session create/complete/cancel、turn queued/start/finish、tool start/finish、
+  幂等重放；turn 终态映射到审计允许的 `ok|error|cancelled`。
+- 取消/失败时已推送的流式文本以部分 assistant 消息落库。
+- 新增工具循环 e2e：write_file → read_file → 最终答复，断言文件、消息顺序、usage、审计链。
+
 **仍未完成（不阻塞 API 契约）：**
 
-- GAP-21 的统一 JSON 404/405。
 - 可选：`Last-Event-ID` 断点续传（当前按 DESIGN 用 messages 补齐）。
+- 命令行工具与沙箱进程组取消（工具落地后接入）。
 
 ---
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -232,10 +233,10 @@ func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, err
 	e.audit(ctx, audit.Event{
 		SessionID: sessionID,
 		Actor:     "engine",
-		Action:    "turn.finish",
+		Action:    "session.cancel",
 		Outcome:   "cancelled",
 		Target:    sessionID,
-		Detail:    mustDetail(map[string]any{"cancelled_turns": total, "running": len(running)}),
+		Detail:    mustDetail(map[string]any{"cancelled_turns": total, "running": len(running), "queued": n}),
 	})
 	return total, nil
 }
@@ -355,11 +356,6 @@ func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
 		return
 	}
 
-	e.emit(s.ID, "turn.started", map[string]any{
-		"turn_id": t.ID,
-		"status":  string(session.TurnRunning),
-		"at":      e.now().Format(time.RFC3339Nano),
-	})
 	e.audit(ctx, audit.Event{
 		SessionID: s.ID,
 		TurnID:    t.ID,
@@ -367,6 +363,11 @@ func (e *Engine) runTurn(parent context.Context, t *session.Turn) {
 		Action:    "turn.start",
 		Outcome:   "ok",
 		Target:    t.ID,
+	})
+	e.emit(s.ID, "turn.started", map[string]any{
+		"turn_id": t.ID,
+		"status":  string(session.TurnRunning),
+		"at":      e.now().Format(time.RFC3339Nano),
 	})
 
 	finish, code, msg := e.runLoop(ctx, s, t)
@@ -404,8 +405,12 @@ func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Tur
 			}
 		}
 
+		var partial strings.Builder
+		callID := e.beginProviderCall(ctx, s, t, req)
+		started := time.Now()
 		resp, err := e.deps.Provider.ChatStream(ctx, req, func(ev provider.StreamEvent) error {
 			if ev.Type == provider.StreamTextDelta && ev.TextDelta != "" {
+				partial.WriteString(ev.TextDelta)
 				e.emit(s.ID, "message.delta", map[string]any{
 					"turn_id": t.ID,
 					"text":    ev.TextDelta,
@@ -414,7 +419,11 @@ func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Tur
 			}
 			return nil
 		})
+		e.finishProviderCall(ctx, callID, resp, err, started)
 		if err != nil {
+			if partial.Len() > 0 {
+				e.persistPartialAssistant(ctx, s, t, partial.String())
+			}
 			if ctx.Err() != nil {
 				return domain.FinishError, "cancelled", "cancelled"
 			}
@@ -426,6 +435,9 @@ func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Tur
 			calls = resp.Message.ToolCalls
 		}
 		assistant := resp.Message
+		if assistant.Content == "" {
+			assistant.Content = partial.String()
+		}
 		assistant.SessionID = s.ID
 		assistant.TurnID = t.ID
 		assistant.Role = domain.RoleAssistant
@@ -473,6 +485,15 @@ func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Tur
 }
 
 func (e *Engine) runTool(ctx context.Context, s *session.Session, t *session.Turn, call domain.ToolCall) (domain.Message, string) {
+	e.audit(ctx, audit.Event{
+		SessionID:  s.ID,
+		TurnID:     t.ID,
+		ToolCallID: call.ID,
+		Actor:      "engine",
+		Action:     "tool.start",
+		Outcome:    "ok",
+		Target:     call.Name,
+	})
 	e.emit(s.ID, "tool.started", map[string]any{
 		"turn_id":      t.ID,
 		"tool_call_id": call.ID,
@@ -523,7 +544,6 @@ func (e *Engine) runTool(ctx context.Context, s *session.Session, t *session.Tur
 	if code := res.Meta[tools.MetaErrorCode]; code != "" {
 		data["error_code"] = code
 	}
-	e.emit(s.ID, "tool.finished", data)
 	e.audit(ctx, audit.Event{
 		SessionID:  s.ID,
 		TurnID:     t.ID,
@@ -533,6 +553,7 @@ func (e *Engine) runTool(ctx context.Context, s *session.Session, t *session.Tur
 		Outcome:    outcome,
 		Target:     call.Name,
 	})
+	e.emit(s.ID, "tool.finished", data)
 
 	content := res.Content
 	if content == "" {
@@ -562,6 +583,75 @@ func (e *Engine) appendToolMessage(ctx context.Context, s *session.Session, t *s
 	return nil
 }
 
+// beginProviderCall persists the start of a model invocation. Recording is
+// best effort: failures must never abort a turn.
+func (e *Engine) beginProviderCall(ctx context.Context, s *session.Session, t *session.Turn, req provider.ChatRequest) string {
+	if e.deps.Sessions == nil {
+		return ""
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		payload = []byte(`{}`)
+	}
+	payload = tools.BasicRedactor{}.Redact(payload)
+	callID, err := e.deps.Sessions.BeginProviderCall(ctx, s.ID, t.ID, s.Provider, req.Model, string(payload))
+	if err != nil {
+		return ""
+	}
+	return callID
+}
+
+// finishProviderCall records the terminal provider response and usage. It uses
+// a detached context so cancellation still leaves an auditable record.
+func (e *Engine) finishProviderCall(ctx context.Context, callID string, resp provider.ChatResponse, callErr error, started time.Time) {
+	if callID == "" || e.deps.Sessions == nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+
+	res := session.ProviderCallResult{
+		Status:            "succeeded",
+		Usage:             resp.Usage,
+		ProviderRequestID: resp.ProviderRequestID,
+		LatencyMS:         time.Since(started).Milliseconds(),
+	}
+	if callErr != nil {
+		res.Status = "failed"
+		res.ErrorCode = providerErrorCode(callErr)
+		res.ErrorMessage = callErr.Error()
+		payload, _ := json.Marshal(map[string]any{
+			"error": map[string]string{"code": res.ErrorCode, "message": res.ErrorMessage},
+		})
+		res.ResponseJSON = string(tools.BasicRedactor{}.Redact(payload))
+	} else {
+		payload, err := json.Marshal(resp)
+		if err != nil {
+			payload = []byte(`{}`)
+		}
+		res.ResponseJSON = string(tools.BasicRedactor{}.Redact(payload))
+		res.Usage = resp.Usage
+	}
+	_ = e.deps.Sessions.FinishProviderCall(writeCtx, callID, res)
+}
+
+// persistPartialAssistant keeps text that was already streamed to the client
+// when a turn is cancelled or fails mid-stream. Without it the SSE consumer
+// would see text that never appears in the persisted history.
+func (e *Engine) persistPartialAssistant(parent context.Context, s *session.Session, t *session.Turn, content string) {
+	if content == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), finishTimeout)
+	defer cancel()
+	_, _ = e.deps.Sessions.AppendMessage(ctx, domain.Message{
+		SessionID: s.ID,
+		TurnID:    t.ID,
+		Role:      domain.RoleAssistant,
+		Content:   content,
+	})
+}
+
 func (e *Engine) synthesizeCancelled(ctx context.Context, s *session.Session, t *session.Turn, calls []domain.ToolCall) {
 	if len(calls) == 0 {
 		return
@@ -575,6 +665,15 @@ func (e *Engine) synthesizeCancelled(ctx context.Context, s *session.Session, t 
 			ToolCallID: call.ID,
 		}
 		_ = e.appendToolMessage(pctx, s, t, msg)
+		e.audit(pctx, audit.Event{
+			SessionID:  s.ID,
+			TurnID:     t.ID,
+			ToolCallID: call.ID,
+			Actor:      "engine",
+			Action:     "tool.finish",
+			Outcome:    tools.OutcomeCancelled,
+			Target:     call.Name,
+		})
 		e.emit(s.ID, "tool.finished", map[string]any{
 			"turn_id":      t.ID,
 			"tool_call_id": call.ID,
@@ -589,13 +688,6 @@ func (e *Engine) finish(parent context.Context, t *session.Turn, st session.Turn
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), finishTimeout)
 	defer cancel()
 	_ = e.deps.Sessions.FinishTurn(ctx, t.ID, st, fr, code, msg)
-	e.emit(t.SessionID, "turn.finished", map[string]any{
-		"turn_id":       t.ID,
-		"status":        string(st),
-		"finish_reason": string(fr),
-		"error_code":    code,
-		"at":            e.now().Format(time.RFC3339Nano),
-	})
 	e.audit(ctx, audit.Event{
 		SessionID: t.SessionID,
 		TurnID:    t.ID,
@@ -603,6 +695,13 @@ func (e *Engine) finish(parent context.Context, t *session.Turn, st session.Turn
 		Action:    "turn.finish",
 		Outcome:   auditOutcome(st),
 		Target:    t.ID,
+	})
+	e.emit(t.SessionID, "turn.finished", map[string]any{
+		"turn_id":       t.ID,
+		"status":        string(st),
+		"finish_reason": string(fr),
+		"error_code":    code,
+		"at":            e.now().Format(time.RFC3339Nano),
 	})
 }
 
@@ -709,7 +808,9 @@ func (e *Engine) audit(ctx context.Context, ev audit.Event) {
 	if ev.Time.IsZero() {
 		ev.Time = e.now()
 	}
-	_ = e.deps.Audit.Emit(ctx, ev)
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+	_ = e.deps.Audit.Emit(writeCtx, ev)
 }
 
 func (e *Engine) maxSteps() int {

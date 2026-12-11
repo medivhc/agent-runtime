@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/medivhc/agent-runtime/internal/audit"
 	"github.com/medivhc/agent-runtime/internal/store"
 )
 
@@ -150,6 +151,7 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 						"Idempotency-Key was reused with a different request", false)
 					return
 				}
+				s.auditReplay(r, rec)
 				s.replay(w, rec)
 				return
 			}
@@ -189,6 +191,7 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 							"Idempotency-Key was reused with a different request", false)
 						return
 					}
+					s.auditReplay(r, existing)
 					s.replay(w, existing)
 					return
 				}
@@ -216,4 +219,14 @@ func (s *Server) replay(w http.ResponseWriter, rec IdempotencyRecord) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(rec.StatusCode)
 	_, _ = w.Write(rec.Body)
+}
+
+func (s *Server) auditReplay(r *http.Request, rec IdempotencyRecord) {
+	s.audit(r, audit.Event{
+		Actor:   "api",
+		Action:  "idempotency.replay",
+		Outcome: "ok",
+		Target:  r.Method + " " + r.URL.Path,
+		Detail:  jsonDetail(map[string]any{"status": rec.StatusCode}),
+	})
 }

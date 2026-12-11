@@ -1,16 +1,18 @@
 # agent-runtime HTTP API（MVP 契约）
 
-> 状态：**MVP 已落地**（2026-12-12，P3 / 分支 `p2-api-impl`）。
+> 状态：**MVP 已落地**（2026-12-12，P3；分支 `p2-api-impl` + `p3-integration`）。
 > 依据：[`docs/DESIGN.md`](./DESIGN.md) 第 8 节（HTTP API）、第 4.9 节（`internal/api`）。
 >
 > - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
+> - 端到端联调：[`internal/api/e2e_contract_test.go`](../internal/api/e2e_contract_test.go)、[`docs/e2e.md`](./e2e.md)
 > - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)
 >
-> DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体、幂等、审计与 SSE 已实现，
-> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
+> DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体（含 404/405）、幂等、审计与 SSE
+> 已实现，`AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
 > W-13 补齐了模型/工具 turn 执行循环：流式文本经 SSE `message.delta` 实时推送，工具调用
 > 推送 `tool.started` / `tool.finished`，正常结束推送 `turn.finished`；`POST /cancel`
 > 会把取消传播到 running turn 的 provider context，并取消所有 queued turn。
+> P3 进一步补齐 provider_calls usage 记账、会话/工具生命周期审计与工具循环 e2e。
 > 事件与取消的端到端说明见 [`docs/streaming.md`](./streaming.md)。文中仍标 **「建议」**
 > 的地方是 DESIGN 未固定、由本文补充的契约。
 
@@ -22,14 +24,17 @@
 | Bearer 鉴权 + 常量时间比较 | ✅ |
 | 严格 JSON / 未知字段 400 / 1 MiB 413 | ✅ |
 | 统一错误体 + `session_not_found` | ✅ |
+| 统一 JSON 404 / 405 + `Allow` 头 | ✅ |
 | sessions 创建/详情/列表 + usage | ✅ |
+| `provider_calls` 记账 + usage 汇总 | ✅（每次模型调用） |
 | turn 提交 + SQLite 幂等 + `queue_position` | ✅ |
 | turns / messages 分页 | ✅ |
 | cancel / complete 状态机 | ✅（running + queued 取消传播） |
 | SSE | ✅ `turn.started` / `message.delta` / `tool.started` / `tool.finished` / `turn.finished` |
-| 审计列表 + 哈希链校验 + `api.request` | ✅ |
+| 审计列表 + 哈希链校验 | ✅ `api.request` + session/turn/tool 生命周期 + 幂等重放 |
 | `serve` + loopback 限制 + token 0600 | ✅ |
 | 模型/工具 turn 执行循环（流式） | ✅ `engine.Start` 按会话拉起 worker |
+| 取消/失败时保留已流出文本 | ✅ 部分 assistant 消息落库 |
 
 ---
 
@@ -67,6 +72,8 @@ MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理�
 
 - JSON 使用**严格解码**：未知字段返回 `400`（DESIGN §4.9）。
 - 请求体超过上限返回 `413`。
+- 未知路由返回 `404 not_found`，方法不匹配返回 `405 method_not_allowed` 并带 `Allow`
+  头；两者都使用下面的统一错误体，不再返回 Go `ServeMux` 的纯文本。
 - 响应统一使用下面的错误体（成功响应不使用 `error` 字段）。
 
 ```json
@@ -381,6 +388,11 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 > 收到 `turn.finished`（`status=cancelled`）；API 另会广播一条带 `cancelled_turns` 的
 > `turn.finished` 汇总事件。
 
+- 流式过程中被取消或 provider 失败时，已经推送的文本会以部分 `assistant` 消息落库，
+  客户端断线后用 `messages?after_seq=` 仍能看到相同内容。
+- 每次 provider 调用都会写入 `provider_calls`（请求/响应快照已脱敏），并在
+  `GET /v1/sessions/{id}` 的 `usage` 中聚合 tokens 与 cost。
+
 - 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
 - **建议** 当前不实现 `Last-Event-ID` 断点续传；以 `messages` 补齐为准。
 - **404** `session_not_found`（订阅前校验会话）。
@@ -491,6 +503,7 @@ go test ./internal/api -run Contract -v
 |---|---|---|
 | `TestContractAuthRequired` | §8.1 | 所有端点缺 token/错 token → 401 + 错误体 |
 | `TestContractRoutes` | §8.2 | 只读端点路由矩阵、404/405 行为、`session_not_found` |
+| `TestContractJSONFallbacks` | §8.2 | 未知路由/方法不匹配返回统一 JSON 错误体 + `Allow` |
 | `TestContractHealthAndVersion` | §8.2 | 200、JSON、version/commit/schema_version |
 | `TestContractSessionCreateGetList` | §8.2 | 201、ID 前缀、时间格式、严格解码 |
 | `TestContractTurnSubmitAndIdempotency` | §8.1/§8.2/§10.3 | 202、queue_position、同 key 幂等、不同 body 409 |
@@ -498,10 +511,14 @@ go test ./internal/api -run Contract -v
 | `TestContractAudit` | §4.7/§8.2 | 审计列表、`/audit/verify` 的 `ok` |
 | `TestContractSSE` | §8.2 | `text/event-stream`、首事件名合法 |
 | `TestContractErrorEnvelopeAndLimits` | §4.9/§10.3 | 400/413、统一错误体 |
+| `TestContractToolLoopEndToEnd` | §10.3 | write_file→read_file 工具循环、文件落盘、消息顺序、usage、审计链 |
+| `TestContractStreamingTurn` | §8.2/§10.3 | SSE delta 拼接、assistant 落库、usage 汇总 |
+| `TestContractCancelPropagatesToProvider` | §9.2 | cancel 传播、部分 assistant 文本落库、turn=cancelled |
+| `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
 
 ---
 
-## 8. 已定稿 / 待 turn loop 补齐
+## 8. 已定稿 / 待补齐
 
 **P3 已定稿（实现与契约测试一致）：**
 
@@ -518,7 +535,15 @@ go test ./internal/api -run Contract -v
 8. `message.delta` / `tool.started` / `tool.finished` / 正常完成时的 `turn.finished`。
 9. running turn 的取消传播（provider HTTP context；沙箱进程组在命令工具落地后接入）。
 
-**仍待补齐：**
+**P3 已补齐：**
 
-10. `Last-Event-ID` 是否支持（当前不实现，断线用 `messages?after_seq=` 补齐）。
-11. 405/未知路由目前由 Go `ServeMux` 返回文本响应，状态码正确但非统一 JSON 错误体。
+10. 未知路由/方法不匹配统一 JSON 错误体（`not_found` / `method_not_allowed` + `Allow`）。
+11. `provider_calls` 记账与 session usage 聚合；provider 失败也保留记录。
+12. 审计补全：`session.create` / `session.complete` / `session.cancel` / `tool.start` /
+    `tool.finish` / `idempotency.replay`，取消与失败路径同样落审计。
+13. 取消/失败时已流出的 assistant 文本落库，避免 SSE 与历史消息不一致。
+
+**仍待补齐（不阻塞契约）：**
+
+14. `Last-Event-ID` 断点续传（当前不实现，断线用 `messages?after_seq=` 补齐）。
+15. 命令行工具与沙箱进程组取消（工具落地后沿用同一 turn context）。

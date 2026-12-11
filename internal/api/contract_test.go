@@ -74,6 +74,14 @@ type sessionResponse struct {
 	Workspace string `json:"workspace"`
 	CreatedAt string `json:"created_at"`
 	UpdatedAt string `json:"updated_at"`
+	Usage     *struct {
+		PromptTokens     int64   `json:"prompt_tokens"`
+		CompletionTokens int64   `json:"completion_tokens"`
+		CachedTokens     int64   `json:"cached_tokens"`
+		ReasoningTokens  int64   `json:"reasoning_tokens"`
+		TotalTokens      int64   `json:"total_tokens"`
+		CostUSD          float64 `json:"cost_usd"`
+	} `json:"usage"`
 }
 
 type turnResponse struct {
@@ -155,8 +163,8 @@ func TestContractRoutes(t *testing.T) {
 		{"cancel missing session", http.MethodPost, "/v1/sessions/ses_contract_missing/cancel", `{}`, []int{http.StatusNotFound}, "session_not_found"},
 		{"complete missing session", http.MethodPost, "/v1/sessions/ses_contract_missing/complete", `{}`, []int{http.StatusNotFound}, "session_not_found"},
 		{"audit verify", http.MethodGet, "/v1/audit/verify", "", []int{http.StatusOK}, ""},
-		{"unknown route", http.MethodGet, "/v1/contract-does-not-exist", "", []int{http.StatusNotFound}, ""},
-		{"method not allowed", http.MethodPost, "/v1/healthz", `{}`, []int{http.StatusMethodNotAllowed}, ""},
+		{"unknown route", http.MethodGet, "/v1/contract-does-not-exist", "", []int{http.StatusNotFound}, "not_found"},
+		{"method not allowed", http.MethodPost, "/v1/healthz", `{}`, []int{http.StatusMethodNotAllowed}, "method_not_allowed"},
 	}
 
 	for _, tc := range cases {
@@ -178,6 +186,36 @@ func TestContractRoutes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestContractJSONFallbacks(t *testing.T) {
+	env := newContractEnv(t)
+
+	t.Run("unknown route", func(t *testing.T) {
+		status, hdr, body := env.request(http.MethodGet, "/v1/contract-does-not-exist", nil, nil)
+		if status != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body=%s", status, truncate(body))
+		}
+		assertJSONContentType(t, hdr)
+		if got := decodeError(t, body); got.Error.Code != "not_found" {
+			t.Fatalf("error.code = %q, want not_found", got.Error.Code)
+		}
+	})
+
+	t.Run("method not allowed", func(t *testing.T) {
+		status, hdr, body := env.request(http.MethodDelete, "/v1/sessions", nil, nil)
+		if status != http.StatusMethodNotAllowed {
+			t.Fatalf("status = %d, want 405; body=%s", status, truncate(body))
+		}
+		assertJSONContentType(t, hdr)
+		if got := decodeError(t, body); got.Error.Code != "method_not_allowed" {
+			t.Fatalf("error.code = %q, want method_not_allowed", got.Error.Code)
+		}
+		allow := hdr.Get("Allow")
+		if !strings.Contains(allow, http.MethodGet) || !strings.Contains(allow, http.MethodPost) {
+			t.Fatalf("Allow = %q, want GET and POST", allow)
+		}
+	})
 }
 
 func TestContractHealthAndVersion(t *testing.T) {
@@ -377,6 +415,7 @@ func TestContractCancelAndComplete(t *testing.T) {
 		if got.Status != "idle" {
 			t.Fatalf("status after cancel = %q, want idle", got.Status)
 		}
+		assertAuditAction(t, env, s.ID, "session.cancel")
 	})
 
 	t.Run("complete is terminal", func(t *testing.T) {
@@ -389,6 +428,7 @@ func TestContractCancelAndComplete(t *testing.T) {
 		if got.Status != "completed" {
 			t.Fatalf("status after complete = %q, want completed", got.Status)
 		}
+		assertAuditAction(t, env, s.ID, "session.complete")
 
 		status, _, body = env.requestJSON(http.MethodPost, "/v1/sessions/"+s.ID+"/turns",
 			map[string]any{"input": "should be rejected"}, nil)

@@ -123,6 +123,17 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.audit(r, audit.Event{
+		SessionID: sess.ID,
+		Actor:     "api",
+		Action:    "session.create",
+		Outcome:   "ok",
+		Target:    sess.ID,
+		Detail: jsonDetail(map[string]any{
+			"provider": sess.Provider,
+			"model":    sess.Model,
+		}),
+	})
 	s.writeJSON(w, http.StatusCreated, sessionViewOf(sess, nil))
 }
 
@@ -295,6 +306,16 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		if err == nil && sess.Status == session.StatusRunning {
 			_ = s.deps.Sessions.SetStatus(r.Context(), sessionID, session.StatusIdle)
 		}
+		if err == nil {
+			s.audit(r, audit.Event{
+				SessionID: sessionID,
+				Actor:     "api",
+				Action:    "session.cancel",
+				Outcome:   "cancelled",
+				Target:    sessionID,
+				Detail:    jsonDetail(map[string]any{"cancelled_turns": n}),
+			})
+		}
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -319,6 +340,14 @@ func (s *Server) handleComplete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.audit(r, audit.Event{
+		SessionID: sessionID,
+		Actor:     "api",
+		Action:    "session.complete",
+		Outcome:   "ok",
+		Target:    sessionID,
+		Detail:    jsonDetail(map[string]any{"status": string(session.StatusCompleted)}),
+	})
 	sess, err := s.deps.Sessions.Get(r.Context(), sessionID)
 	if err != nil {
 		s.fail(w, err)
