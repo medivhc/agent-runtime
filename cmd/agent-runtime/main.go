@@ -2,12 +2,14 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
 
 	"github.com/medivhc/agent-runtime/internal/config"
 	"github.com/medivhc/agent-runtime/internal/errs"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 const version = "dev"
@@ -23,6 +25,18 @@ func run(args []string) error {
 	if len(args) == 0 {
 		usage()
 		return nil
+	}
+
+	switch args[0] {
+	case "serve", "run", "replay", "doctor":
+		if err := tracing.Init(tracing.FromEnv()); err != nil {
+			return err
+		}
+		defer func() { _ = tracing.Close() }()
+		tracing.Event(context.Background(), tracing.LevelInfo, "process.start",
+			tracing.Str("command", args[0]),
+			tracing.Str("version", version),
+		)
 	}
 
 	switch args[0] {

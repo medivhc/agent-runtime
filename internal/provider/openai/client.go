@@ -18,6 +18,7 @@ import (
 
 	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/provider"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 const (
@@ -119,10 +120,40 @@ func (c *Client) Capabilities() provider.Capabilities {
 }
 
 // Chat performs a non-streaming completion.
-func (c *Client) Chat(ctx context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
+func (c *Client) Chat(ctx context.Context, req provider.ChatRequest) (resp provider.ChatResponse, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, span := tracing.Start(ctx, "provider.chat")
+	start := time.Now()
+	tracing.Event(ctx, tracing.LevelInfo, "provider.request",
+		tracing.Str("provider", "openai"),
+		tracing.Str("model", req.Model),
+		tracing.Bool("stream", false),
+		tracing.Int("messages", int64(len(req.Messages))),
+	)
+	defer func() {
+		if err != nil {
+			tracing.Event(ctx, tracing.LevelError, "provider.error",
+				tracing.Str("provider", "openai"),
+				tracing.Str("model", req.Model),
+				tracing.Str("kind", providerKind(err)),
+				tracing.Dur("dur", time.Since(start)),
+				tracing.Err(err),
+			)
+		} else {
+			tracing.Event(ctx, tracing.LevelInfo, "provider.response",
+				tracing.Str("provider", "openai"),
+				tracing.Str("model", req.Model),
+				tracing.Str("finish", string(resp.FinishReason)),
+				tracing.Str("request", resp.ProviderRequestID),
+				tracing.Int("in_tokens", int64(resp.Usage.PromptTokens)),
+				tracing.Int("out_tokens", int64(resp.Usage.CompletionTokens)),
+				tracing.Dur("dur", time.Since(start)),
+			)
+		}
+		tracing.End(ctx, span)
+	}()
 	wire, err := buildRequest(req, false, c.Capabilities().StrictJSONSchema)
 	if err != nil {
 		return provider.ChatResponse{}, err
@@ -149,7 +180,13 @@ func (c *Client) Chat(ctx context.Context, req provider.ChatRequest) (provider.C
 		if attempt >= c.maxRetries || !retryable(err) {
 			return provider.ChatResponse{}, err
 		}
-		if err := c.sleep(ctx, c.retryDelay(attempt, retryAfter(err))); err != nil {
+		delay := c.retryDelay(attempt, retryAfter(err))
+		tracing.Event(ctx, tracing.LevelWarn, "provider.retry",
+			tracing.Str("kind", providerKind(err)),
+			tracing.Int("attempt", int64(attempt+1)),
+			tracing.Dur("delay", delay),
+		)
+		if err := c.sleep(ctx, delay); err != nil {
 			return provider.ChatResponse{}, err
 		}
 	}
@@ -385,6 +422,21 @@ func defaultJitter(d time.Duration) time.Duration {
 		return 0
 	}
 	return time.Duration(rand.Int63n(max))
+}
+
+func providerKind(err error) string {
+	var perr *provider.Error
+	if errors.As(err, &perr) {
+		return string(perr.Kind)
+	}
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return string(provider.ErrTimeout)
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	default:
+		return ""
+	}
 }
 
 var _ provider.Provider = (*Client)(nil)

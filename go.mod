@@ -4,6 +4,7 @@ go 1.22
 
 require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	medivhc/tracekit v0.0.0
 	modernc.org/sqlite v1.34.5
 )
 
@@ -19,3 +20,5 @@ require (
 	modernc.org/mathutil v1.6.0 // indirect
 	modernc.org/memory v1.8.0 // indirect
 )
+
+replace medivhc/tracekit => ../tracekit
