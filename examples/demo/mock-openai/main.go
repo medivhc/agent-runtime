@@ -1,7 +1,10 @@
 // Command mock-openai is a deterministic OpenAI-compatible Chat Completions
-// server used by the end-to-end demo. It never contacts a real model: the
-// first call asks the runtime to write a file, and the second call summarizes
-// the tool result.
+// server used by the end-to-end demo. It never contacts a real model.
+//
+// Two scenarios are supported:
+//
+//	write   - write hello.txt, then summarize (default)
+//	sandbox - write hello.txt, run `ls`, attempt a denied `rm`, then summarize
 package main
 
 import (
@@ -66,12 +69,14 @@ const (
 	responseID  = "chatcmpl-agent-runtime-demo"
 	toolCallID  = "call_demo_1"
 	fileContent = "hello from agent-runtime demo\n"
-	finalText   = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
+	writeText   = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
+	sandboxText = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7420", "listen address")
 	failFirst := flag.Int("fail-first", 0, "return 500 for the first N requests (demonstrates retries)")
+	scenario := flag.String("scenario", "write", "demo scenario: write | sandbox")
 	verbose := flag.Bool("verbose", true, "log each model request")
 	flag.Parse()
 
@@ -101,34 +106,33 @@ func main() {
 			http.Error(w, `{"error":{"message":"invalid JSON request"}}`, http.StatusBadRequest)
 			return
 		}
-		hasToolResult := false
+		toolCount := 0
 		for _, m := range req.Messages {
 			if m.Role == "tool" {
-				hasToolResult = true
+				toolCount++
 			}
 		}
 		if *verbose {
-			log.Printf("request #%d model=%s stream=%v messages=%d tool_result=%v",
-				n, req.Model, req.Stream, len(req.Messages), hasToolResult)
+			log.Printf("request #%d model=%s stream=%v messages=%d tool_results=%d scenario=%s",
+				n, req.Model, req.Stream, len(req.Messages), toolCount, *scenario)
 		}
 		if req.Stream {
-			serveStream(w, req.Model, hasToolResult)
+			serveStream(w, req.Model, *scenario, toolCount)
 			return
 		}
-		serveJSON(w, req.Model, hasToolResult)
+		serveJSON(w, req.Model, *scenario, toolCount)
 	})
 
-	log.Printf("mock OpenAI provider listening on http://%s/v1 (model demo-model)", *addr)
+	log.Printf("mock OpenAI provider listening on http://%s/v1 (model demo-model, scenario %s)", *addr, *scenario)
 	if err := http.ListenAndServe(*addr, mux); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serveJSON(w http.ResponseWriter, model string, hasToolResult bool) {
-	msg := chatMessage{Role: "assistant", Content: mustRaw(finalText)}
+func serveJSON(w http.ResponseWriter, model, scenario string, toolCount int) {
+	msg := chatMessage{Role: "assistant", Content: mustRaw(finalText(scenario))}
 	finish := "stop"
-	if !hasToolResult {
-		call := demoCall()
+	if call, ok := nextCall(scenario, toolCount); ok {
 		msg.Content = mustRaw("")
 		msg.ToolCalls = []toolCall{call}
 		finish = "tool_calls"
@@ -142,7 +146,7 @@ func serveJSON(w http.ResponseWriter, model string, hasToolResult bool) {
 	})
 }
 
-func serveStream(w http.ResponseWriter, model string, hasToolResult bool) {
+func serveStream(w http.ResponseWriter, model, scenario string, toolCount int) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -165,8 +169,7 @@ func serveStream(w http.ResponseWriter, model string, hasToolResult bool) {
 		return chunk{ID: responseID, Object: "chat.completion.chunk", Model: model, Choices: []choice{c}}
 	}
 
-	if !hasToolResult {
-		call := demoCall()
+	if call, ok := nextCall(scenario, toolCount); ok {
 		// Split the arguments across two deltas so the provider's SSE
 		// aggregation logic is exercised by the demo.
 		half := len(call.Function.Arguments) / 2
@@ -189,7 +192,7 @@ func serveStream(w http.ResponseWriter, model string, hasToolResult bool) {
 			return
 		}
 	} else {
-		for _, part := range []string{"已写入 ", "hello.txt", "（agent-runtime demo）。"} {
+		for _, part := range splitText(finalText(scenario)) {
 			if !emit(base(choice{Delta: delta{Content: part}})) {
 				return
 			}
@@ -208,10 +211,56 @@ func serveStream(w http.ResponseWriter, model string, hasToolResult bool) {
 	}
 }
 
-func demoCall() toolCall {
+func nextCall(scenario string, toolCount int) (toolCall, bool) {
+	switch scenario {
+	case "sandbox":
+		switch toolCount {
+		case 0:
+			return writeFileCall(), true
+		case 1:
+			return commandCall("call_demo_2", []string{"ls", "-1"}), true
+		case 2:
+			// `rm` is intentionally not in the demo allowlist. The call must
+			// be denied before any process runs.
+			return commandCall("call_demo_3", []string{"rm", "-rf", "hello.txt"}), true
+		}
+	default:
+		if toolCount == 0 {
+			return writeFileCall(), true
+		}
+	}
+	return toolCall{}, false
+}
+
+func finalText(scenario string) string {
+	if scenario == "sandbox" {
+		return sandboxText
+	}
+	return writeText
+}
+
+func splitText(s string) []string {
+	runes := []rune(s)
+	if len(runes) <= 6 {
+		return []string{s}
+	}
+	a := len(runes) / 3
+	b := 2 * len(runes) / 3
+	return []string{string(runes[:a]), string(runes[a:b]), string(runes[b:])}
+}
+
+func writeFileCall() toolCall {
 	call := toolCall{ID: toolCallID, Type: "function"}
 	call.Function.Name = "write_file"
 	call.Function.Arguments = `{"path":"hello.txt","content":` + strconvQuote(fileContent) + `}`
+	return call
+}
+
+func commandCall(id string, argv []string) toolCall {
+	call := toolCall{ID: id, Type: "function"}
+	call.Function.Name = "run_command"
+	payload, _ := json.Marshal(map[string]any{"argv": argv})
+	call.Function.Arguments = string(payload)
 	return call
 }
 

@@ -59,10 +59,12 @@ type SandboxConfig struct {
 	MemoryBytes      int64
 	CPUSeconds       int64
 	MaxProcesses     int
+	MaxOpenFiles     uint64
 	MaxOutputBytes   int64
 	MaxFileBytes     int64
 	Landlock         string // "off" | "auto" | "require"
 	CommandAllowlist []string
+	EnvAllowlist     []string
 }
 
 // VaultConfig configures the credential source.
@@ -100,6 +102,7 @@ func Default() *Config {
 			MemoryBytes:    512 << 20,
 			CPUSeconds:     60,
 			MaxProcesses:   64,
+			MaxOpenFiles:   256,
 			MaxOutputBytes: 1 << 20,
 			MaxFileBytes:   16 << 20,
 			Landlock:       "auto",
@@ -154,10 +157,12 @@ type fileSandbox struct {
 	MemoryBytes      *int64   `json:"memory_bytes"`
 	CPUSeconds       *int64   `json:"cpu_seconds"`
 	MaxProcesses     *int     `json:"max_processes"`
+	MaxOpenFiles     *uint64  `json:"max_open_files"`
 	MaxOutputBytes   *int64   `json:"max_output_bytes"`
 	MaxFileBytes     *int64   `json:"max_file_bytes"`
 	Landlock         *string  `json:"landlock"`
 	CommandAllowlist []string `json:"command_allowlist"`
+	EnvAllowlist     []string `json:"env_allowlist"`
 }
 
 type fileCredential struct {
@@ -294,6 +299,9 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 		if fs.MaxProcesses != nil {
 			cfg.Sandbox.MaxProcesses = *fs.MaxProcesses
 		}
+		if fs.MaxOpenFiles != nil {
+			cfg.Sandbox.MaxOpenFiles = *fs.MaxOpenFiles
+		}
 		if fs.MaxOutputBytes != nil {
 			cfg.Sandbox.MaxOutputBytes = *fs.MaxOutputBytes
 		}
@@ -305,6 +313,9 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 		}
 		if fs.CommandAllowlist != nil {
 			cfg.Sandbox.CommandAllowlist = append([]string(nil), fs.CommandAllowlist...)
+		}
+		if fs.EnvAllowlist != nil {
+			cfg.Sandbox.EnvAllowlist = append([]string(nil), fs.EnvAllowlist...)
 		}
 	}
 	for id, fc := range fc.Credentials {
@@ -400,6 +411,33 @@ func applyEnv(cfg *Config) error {
 	if err := overrideInt64(&cfg.Limits.MaxRequestBody, "AGENT_RUNTIME_MAX_REQUEST_BODY"); err != nil {
 		return err
 	}
+	if err := overrideBool(&cfg.Sandbox.Enabled, "AGENT_RUNTIME_SANDBOX_ENABLED"); err != nil {
+		return err
+	}
+	if err := overrideDuration(&cfg.Sandbox.MaxTimeout, "AGENT_RUNTIME_SANDBOX_MAX_TIMEOUT"); err != nil {
+		return err
+	}
+	if err := overrideInt64(&cfg.Sandbox.MemoryBytes, "AGENT_RUNTIME_SANDBOX_MEMORY_BYTES"); err != nil {
+		return err
+	}
+	if err := overrideInt64(&cfg.Sandbox.CPUSeconds, "AGENT_RUNTIME_SANDBOX_CPU_SECONDS"); err != nil {
+		return err
+	}
+	if err := overrideInt(&cfg.Sandbox.MaxProcesses, "AGENT_RUNTIME_SANDBOX_MAX_PROCESSES"); err != nil {
+		return err
+	}
+	if err := overrideUint64(&cfg.Sandbox.MaxOpenFiles, "AGENT_RUNTIME_SANDBOX_MAX_OPEN_FILES"); err != nil {
+		return err
+	}
+	if err := overrideInt64(&cfg.Sandbox.MaxOutputBytes, "AGENT_RUNTIME_SANDBOX_MAX_OUTPUT_BYTES"); err != nil {
+		return err
+	}
+	if err := overrideInt64(&cfg.Sandbox.MaxFileBytes, "AGENT_RUNTIME_SANDBOX_MAX_FILE_BYTES"); err != nil {
+		return err
+	}
+	overrideString(&cfg.Sandbox.Landlock, "AGENT_RUNTIME_SANDBOX_LANDLOCK")
+	overrideStringList(&cfg.Sandbox.CommandAllowlist, "AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST")
+	overrideStringList(&cfg.Sandbox.EnvAllowlist, "AGENT_RUNTIME_SANDBOX_ENV_ALLOWLIST")
 	return nil
 }
 
@@ -442,10 +480,55 @@ func overrideInt64(dst *int64, env string) error {
 	return nil
 }
 
+func overrideUint64(dst *uint64, env string) error {
+	raw, ok := os.LookupEnv(env)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil {
+		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+	}
+	*dst = v
+	return nil
+}
+
 func overrideString(dst *string, env string) {
 	if v, ok := os.LookupEnv(env); ok && strings.TrimSpace(v) != "" {
 		*dst = v
 	}
+}
+
+func overrideStringList(dst *[]string, env string) {
+	raw, ok := os.LookupEnv(env)
+	if !ok {
+		return
+	}
+	*dst = splitList(raw)
+}
+
+func splitList(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func overrideBool(dst *bool, env string) error {
+	raw, ok := os.LookupEnv(env)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	v, err := strconv.ParseBool(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+	}
+	*dst = v
+	return nil
 }
 
 // Validate checks required fields and value ranges.
@@ -506,6 +589,41 @@ func (c *Config) Validate() error {
 	case "", "off", "auto", "require":
 	default:
 		return fmt.Errorf("config: unsupported sandbox.landlock %q", c.Sandbox.Landlock)
+	}
+	if c.Sandbox.MaxTimeout <= 0 {
+		return errors.New("config: sandbox.max_timeout must be > 0")
+	}
+	if c.Sandbox.MemoryBytes < 0 {
+		return errors.New("config: sandbox.memory_bytes must be >= 0")
+	}
+	if c.Sandbox.CPUSeconds < 0 {
+		return errors.New("config: sandbox.cpu_seconds must be >= 0")
+	}
+	if c.Sandbox.MaxProcesses < 0 {
+		return errors.New("config: sandbox.max_processes must be >= 0")
+	}
+	if c.Sandbox.MaxOpenFiles == 0 {
+		return errors.New("config: sandbox.max_open_files must be > 0")
+	}
+	if c.Sandbox.MaxOutputBytes <= 0 {
+		return errors.New("config: sandbox.max_output_bytes must be > 0")
+	}
+	if c.Sandbox.MaxFileBytes <= 0 {
+		return errors.New("config: sandbox.max_file_bytes must be > 0")
+	}
+	for i, cmd := range c.Sandbox.CommandAllowlist {
+		cmd = strings.TrimSpace(cmd)
+		if cmd == "" || strings.IndexByte(cmd, 0) >= 0 {
+			return fmt.Errorf("config: sandbox.command_allowlist[%d] is invalid", i)
+		}
+		c.Sandbox.CommandAllowlist[i] = cmd
+	}
+	for i, key := range c.Sandbox.EnvAllowlist {
+		key = strings.TrimSpace(key)
+		if key == "" || strings.ContainsRune(key, '=') || strings.IndexByte(key, 0) >= 0 {
+			return fmt.Errorf("config: sandbox.env_allowlist[%d] is invalid", i)
+		}
+		c.Sandbox.EnvAllowlist[i] = key
 	}
 	for id, cc := range c.Credentials {
 		if strings.TrimSpace(id) == "" {

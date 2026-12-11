@@ -1288,6 +1288,19 @@ helper 自身也必须执行与父进程相同的 allowlist/路径校验，spec 
 安全边界"；若要运行不可信代码，单独开工作项引入 gVisor/Firecracker，而不是悄悄
 把进程沙箱当容器用。
 
+### 6.7 W-15 实现补记
+
+W-15 落地了 §6.2–6.5 的 MVP 路径，详细配置、helper 协议、Landlock 规则和失败语义见
+[`sandbox.md`](./sandbox.md)。与本节早期草案的差异：
+
+- `Policy` 增加 `Landlock string`（`off` / `auto` / `require`），不再使用布尔开关。
+- `Spec` 增加 `WorkspaceRoot`，由工具逐次传入，避免 runner 复用全局 workspace。
+- helper 的 spec 额外携带父进程解析后的绝对 allowlist，helper 在 `exec` 前再次校验。
+- `run_command` 仅在 `sandbox.enabled=true` 且 `command_allowlist` 非空时注册。
+- `doctor` 从 stub 变为可用：检查数据目录、provider 配置、沙箱能力和 allowlist 状态。
+- Landlock 在 Linux 上实际安装规则（workspace 可写、系统路径只读、常用设备可用）；
+  `auto` 失败时降级，`require` 失败时 fail closed。
+
 ---
 
 ## 7. 凭据代理协议（对接 nexus vault）

@@ -69,6 +69,49 @@ DEMO_AGENT_PORT=8419 DEMO_MOCK_PORT=8420 bash examples/demo/run.sh
 DEMO_KEEP=1 bash examples/demo/run.sh
 ```
 
+## 演示工具沙箱
+
+默认 demo 只使用 `write_file`。打开沙箱场景后，mock provider 会依次：
+
+1. 写入 `hello.txt`
+2. 调用 `run_command` 执行 allowlist 中的 `ls -1`
+3. 再次调用 `run_command` 尝试 `rm -rf hello.txt`（不在 allowlist 中，必须被拒绝）
+4. 根据工具结果给出最终答复
+
+```bash
+DEMO_SANDBOX=1 bash examples/demo/run.sh
+```
+
+输出中会看到两个工具调用：
+
+```text
+[tool.started] run_command call_demo_2
+[tool.finished] run_command succeeded
+[tool.started] run_command call_demo_3
+[tool.finished] run_command denied
+```
+
+`ls` 的真实 stdout 会作为 tool 消息写回模型；`rm` 在启动进程之前就被策略拒绝，
+`hello.txt` 仍然存在。demo 使用的配置：
+
+```json
+"sandbox": {
+  "enabled": true,
+  "command_allowlist": ["ls"],
+  "env_allowlist": ["PATH"],
+  "max_timeout": "10s",
+  "max_output_bytes": 65536
+}
+```
+
+要点：
+
+- `run_command` 默认不注册；只有 `command_allowlist` 非空且 `sandbox.enabled=true` 时才会出现在工具列表中。
+- `argv` 是数组，不经过 shell，因此 `;`、`|`、`$()` 不会被解释。
+- 命令在独立进程组中执行，超时会先 `SIGTERM` 再 `SIGKILL` 整个进程组。
+- stdout/stderr 有上限，超出部分标记 `truncated`。
+- 环境变量默认清空，只保留固定的 `PATH/HOME/TMPDIR/LANG`；额外变量必须列入 `env_allowlist`。
+
 ## 演示重试策略
 
 mock provider 支持 `-fail-first N`：前 N 次请求返回 500，之后成功。用它可以验证
