@@ -1,15 +1,33 @@
-# agent-runtime HTTP API（MVP 契约草案）
+# agent-runtime HTTP API（MVP 契约）
 
-> 状态：**骨架 / 草案**（2026-12-12，AR-P1）。
+> 状态：**MVP 已落地**（2026-12-12，P3 / 分支 `p2-api-impl`）。
 > 依据：[`docs/DESIGN.md`](./DESIGN.md) 第 8 节（HTTP API）、第 4.9 节（`internal/api`）。
 >
 > - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
 > - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)
 >
-> W-02 的 `internal/api` 目前只创建了空的 `http.ServeMux`，尚未注册任何路由；
-> 契约测试会在探测到 `/v1/healthz` 返回 404 时跳过。W-15 完成实现后，本文与契约测试
-> 应一起定稿。文中标注 **「建议」** 的字段/状态码/错误码是 DESIGN 未固定、由本文补充的
-> 契约，W-15 需要在 PR 中确认或修改。
+> DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体、幂等、审计与基础 SSE 已实现，
+> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
+> **尚未落地**：真正的模型/工具 turn 执行循环（当前提交 turn 后只入队并返回 202，
+> `turn.started` 在入队时推送）；等 turn loop 合入后再补 `message.delta` / `tool.*` /
+> `turn.finished` 事件。文中仍标 **「建议」** 的地方是 DESIGN 未固定、由本文补充的契约。
+
+### 1.0 实现状态（P3）
+
+| 能力 | 状态 |
+|---|---|
+| 13 个 `/v1/*` 路由 | ✅ |
+| Bearer 鉴权 + 常量时间比较 | ✅ |
+| 严格 JSON / 未知字段 400 / 1 MiB 413 | ✅ |
+| 统一错误体 + `session_not_found` | ✅ |
+| sessions 创建/详情/列表 + usage | ✅ |
+| turn 提交 + SQLite 幂等 + `queue_position` | ✅ |
+| turns / messages 分页 | ✅ |
+| cancel / complete 状态机 | ✅（running turn 取消等 turn loop） |
+| SSE | ✅ 基础事件（`turn.started` / cancel 时 `turn.finished`）；delta/tool 事件待 turn loop |
+| 审计列表 + 哈希链校验 + `api.request` | ✅ |
+| `serve` + loopback 限制 + token 0600 | ✅ |
+| 模型/工具 turn 执行循环 | ⏳ 下一工作项 |
 
 ---
 
@@ -354,6 +372,10 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 | `tool.finished` | `tool_call_id`、`status`、`duration_ms` |
 | `turn.finished` | `turn_id`、`status`、`finish_reason` |
 
+> **P3 实现状态**：当前实际推送 `turn.started`（入队时，`status=queued`）与 cancel 时的
+> `turn.finished`。`message.delta` / `tool.*` / 正常完成时的 `turn.finished` 在 turn loop
+> 合入后启用；事件名与字段已固定，见上表。
+
 - 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
 - **建议** 当前不实现 `Last-Event-ID` 断点续传；以 `messages` 补齐为准。
 - **404** `session_not_found`（订阅前校验会话）。
@@ -365,7 +387,7 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 - running turn：取消 provider 请求上下文、杀掉沙箱进程组。
 - 已完成的消息/工具结果保留；仅为已声明的 tool call 补合成结果（DESIGN §9.5）。
 - 会话回到 `idle`（MVP 的 cancel **不会**把会话置为 `cancelled`）。
-- 响应 **建议** `200`：`{"cancelled_turns":1}`。
+- 响应 `200`：`{"cancelled_turns":1}`。
 - **404** `session_not_found`。
 
 ### 4.11 `POST /v1/sessions/{id}/complete`
@@ -373,16 +395,16 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 标记会话完成。
 
 - 进入 `completed` 终态，不可再提交 turn。
-- 响应 **建议** `200`（返回更新后的 session）或 `204`；契约测试接受 2xx。
-- 重复 complete **建议** 幂等返回成功。
+- 响应 `200`，返回更新后的 session。
+- 重复 complete 幂等返回成功。
 - **404** `session_not_found`。
 
 ### 4.12 `GET /v1/sessions/{id}/audit`
 
 会话审计分页。
 
-- **200**，响应包封建议：`{"events":[...],"next_after_seq":N}`。
-- event 字段（建议）：`seq`、`ts`、`actor`、`action`、`outcome`、`target`、`detail`。
+- **200**，响应包封：`{"events":[...],"next_after_seq":N}`。
+- event 字段：`seq`、`ts`、`actor`、`action`、`outcome`、`target`、`detail`。
 - `detail` 已脱敏；**任何情况下不得包含凭据值**。
 
 ### 4.13 `GET /v1/audit/verify`
@@ -443,10 +465,10 @@ queued ──claim──▶ running ──▶ completed | failed | cancelled | i
 ## 7. 契约测试
 
 ```bash
-# 默认：API 未接线时自动 skip（当前骨架状态）
+# 默认：in-process 契约套件（当前应全绿）
 go test ./internal/api -run Contract -v
 
-# W-15 门禁：未接线直接失败
+# 门禁：任一契约失败即失败
 AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v
 
 # 对已运行实例做黑盒契约测试
@@ -471,14 +493,21 @@ go test ./internal/api -run Contract -v
 
 ---
 
-## 8. 待定项（W-15 定稿）
+## 8. 已定稿 / 待 turn loop 补齐
 
-1. `healthz`/`version` 是否也要求 Bearer token（当前契约测试假设必须）。
-2. `POST /sessions` 的 `provider`/`model`/`workspace` 是否允许配置默认值。
-3. 列表/详情/审计/verify 的响应包封与字段名（本文为建议）。
-4. `POST /cancel`、`POST /complete` 的成功状态码与响应体。
-5. 幂等 key 的保留时间与清理策略。
-6. `405`/未知路由是否也使用统一错误体。
-7. SSE 心跳间隔、事件顺序保证与是否支持 `Last-Event-ID`。
-8. `queue_full` 使用 409 还是 429。
-9. `GET /sessions/{id}` 的 usage 汇总字段。
+**P3 已定稿（实现与契约测试一致）：**
+
+1. `healthz`/`version` 与其他端点一样要求 Bearer token。
+2. `provider`/`model`/`workspace` 必填；缺失返回 400。
+3. 列表包封：`sessions`/`turns`/`messages`/`events` + `next_after*`。
+4. `POST /cancel` 返回 `200 {"cancelled_turns":N}`；`POST /complete` 返回 200 + session。
+5. 幂等 key 保留 24h；同 key 不同 body 返回 409 `idempotency_conflict`。
+6. `queue_full` 使用 409。
+7. usage 字段：`prompt/completion/cached/reasoning/total_tokens` + `cost_usd`。
+
+**待 turn loop 补齐：**
+
+8. `message.delta` / `tool.started` / `tool.finished` / 正常完成时的 `turn.finished`。
+9. running turn 的取消传播（context cancel + 杀进程组）。
+10. `Last-Event-ID` 是否支持（当前不实现，断线用 `messages?after_seq=` 补齐）。
+11. 405/未知路由目前由 Go `ServeMux` 返回文本响应，状态码正确但非统一 JSON 错误体。

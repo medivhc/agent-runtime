@@ -584,12 +584,15 @@ func startInProcess(t *testing.T) (baseURL, token string) {
 	}
 
 	server := api.New(api.Deps{
-		Engine:   eng,
-		Sessions: sessions,
-		Audit:    logger,
-		Token:    contractToken,
-		MaxBody:  contractMaxBody,
-		Version:  "contract-test",
+		Engine:        eng,
+		Sessions:      sessions,
+		Audit:         logger,
+		Idempotency:   api.NewIdempotencyStore(st),
+		Token:         contractToken,
+		MaxBody:       contractMaxBody,
+		Version:       "contract-test",
+		Commit:        "contract-test",
+		SchemaVersion: 1,
 	})
 
 	ts := httptest.NewServer(server.Handler())

@@ -4,11 +4,50 @@
 > 契约来源：[`docs/API.md`](./API.md)、[`docs/DESIGN.md`](./DESIGN.md) §4.9 / §8 / §10.3
 > 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
 >
-> 结论：**W-02 的 `internal/api` 仍是一个空路由骨架，DESIGN §8 的 13 个端点全部未接线。**
-> 契约测试因此整体跳过（探测 `/v1/healthz` = 404）。W-15 完成实现后，用
-> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v` 作为门禁。
+> 结论（基线）：W-02 的 `internal/api` 曾是空路由骨架，DESIGN §8 的 13 个端点全部未接线。
+> **P3 / `p2-api-impl` 已落地全部 P0 契约项**；当前
+> `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
+> 本清单保留基线用于对照，第 0 节给出最新状态。
 >
 > 严重度：**P0** = 阻断 API 可用；**P1** = 契约不完整/行为不正确；**P2** = 文档、错误体、体验完善。
+
+---
+
+## 0. P3 落地状态（2026-12-12）
+
+| ID | 状态 | 说明 |
+|---|---|---|
+| GAP-01 | ✅ | 13 个路由已注册（Go 1.22 method-aware ServeMux） |
+| GAP-02 | ✅ | `api.Server.Serve` 优雅退出；`serve` 可启动 |
+| GAP-03 | ✅ | `config.Load/Validate`、env 覆盖、token 0600 |
+| GAP-04 | ✅ | Bearer + `subtle.ConstantTimeCompare`；401 错误体 |
+| GAP-05 | ✅ | `DisallowUnknownFields`、`MaxBytesReader`、400/413 |
+| GAP-06 | ✅ | 统一 `{error:{code,message,retryable}}` + sentinel 映射 |
+| GAP-07 | ✅ | healthz / version（version/commit/schema_version） |
+| GAP-08 | ✅ | 会话创建/详情/列表 |
+| GAP-09 | ✅ | `provider_calls` usage 聚合 |
+| GAP-10 | ✅ | turn 提交 202 + 幂等 |
+| GAP-11 | ✅ | turns / messages 分页 |
+| GAP-12 | ✅ | SSE hub；基础 `turn.started` / cancel `turn.finished`；delta/tool 待 turn loop |
+| GAP-13 | ✅ | 契约套件 strict 全绿；SSE 由 API 入队事件驱动 |
+| GAP-14 | ✅ | cancel / complete；running 取消传播待 turn loop |
+| GAP-15 | ✅ | Emit/List/Verify、redaction、哈希链 |
+| GAP-16 | ✅ | 状态机经 `session.Manager` 接线 |
+| GAP-17 | ✅ | SQLite `idempotency_keys` + 24h TTL |
+| GAP-18 | ✅ | `queue_position` 返回 |
+| GAP-19 | ✅ | `api.request` 审计（只记 method/path/status） |
+| GAP-20 | ✅ | loopback 校验、`--allow-remote`、token 文件 0600 |
+| GAP-21 | ⚠️ | 405/未知路由状态码正确，但 Go mux 返回文本而非统一 JSON |
+| GAP-22 | ✅ | 列表/审计/verify/cancel/complete 包封已按 API.md 实现 |
+| GAP-23 | ✅ | README / API.md / 契约测试入口 |
+
+**仍未完成（不阻塞 API 契约）：**
+
+- 模型/工具 turn 执行循环：`engine.Start` 目前只做崩溃恢复并阻塞；提交的 turn 会入队，
+  但不会调用 provider。SSE 的 `message.delta` / `tool.*` / 正常 `turn.finished` 依赖该循环。
+- running turn 的取消传播（provider ctx + 沙箱进程组）。
+- GAP-21 的统一 JSON 404/405。
+- 可选：`Last-Event-ID` 断点续传（当前按 DESIGN 用 messages 补齐）。
 
 ---
 

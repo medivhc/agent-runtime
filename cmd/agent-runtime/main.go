@@ -3,12 +3,25 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
 
+	"github.com/medivhc/agent-runtime/internal/api"
+	"github.com/medivhc/agent-runtime/internal/audit"
+	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
+	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/errs"
+	"github.com/medivhc/agent-runtime/internal/id"
+	"github.com/medivhc/agent-runtime/internal/session"
+	"github.com/medivhc/agent-runtime/internal/store"
+	"github.com/medivhc/agent-runtime/internal/tools"
 	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
@@ -73,13 +86,86 @@ func usage() {
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "path to config.json")
+	allowRemote := fs.Bool("allow-remote", false, "allow listening on a non-loopback address")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if _, err := config.Load(*cfgPath); err != nil {
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
 		return err
 	}
-	return errs.ErrNotImplemented
+	if !*allowRemote && !isLoopbackListen(cfg.Listen) {
+		return fmt.Errorf("config: refusing non-loopback listen %q without --allow-remote", cfg.Listen)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dataDir := config.ExpandHome(cfg.DataDir)
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("serve: create data dir: %w", err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dataDir, "agent.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	token, err := config.EnsureAPIToken(dataDir)
+	if err != nil {
+		return err
+	}
+
+	ids := id.New()
+	clk := clock.System{}
+	repo := session.NewSQLRepository(st, ids, clk)
+	sessions := session.NewManager(repo, ids, clk)
+	logger := audit.NewLogger(st, tools.BasicRedactor{})
+	eng, err := engine.New(engine.Deps{Sessions: sessions, Audit: logger, Clock: clk})
+	if err != nil {
+		return err
+	}
+	schemaVersion, _ := st.SchemaVersion(ctx)
+
+	server := api.New(api.Deps{
+		Engine:        eng,
+		Sessions:      sessions,
+		Audit:         logger,
+		Idempotency:   api.NewIdempotencyStore(st),
+		Token:         token,
+		MaxBody:       cfg.Limits.MaxRequestBody,
+		Version:       version,
+		Commit:        version,
+		SchemaVersion: schemaVersion,
+	})
+
+	go func() {
+		if err := eng.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintln(os.Stderr, "agent-runtime: engine:", err)
+		}
+	}()
+
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("serve: listen %s: %w", cfg.Listen, err)
+	}
+	fmt.Fprintf(os.Stderr, "agent-runtime: listening on %s; token file %s\n",
+		ln.Addr(), config.TokenPath(dataDir))
+	return server.Serve(ctx, ln)
+}
+
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func runOnce(args []string) error {

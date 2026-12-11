@@ -2,10 +2,21 @@
 package config
 
 import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/cred"
-	"github.com/medivhc/agent-runtime/internal/errs"
 )
 
 // Config is the root runtime configuration.
@@ -65,11 +76,6 @@ type LimitsConfig struct {
 	MaxRequestBody     int64
 }
 
-// Load reads the configuration file and applies defaults.
-func Load(path string) (*Config, error) {
-	return nil, errs.ErrNotImplemented
-}
-
 // Default returns the built-in defaults.
 func Default() *Config {
 	return &Config{
@@ -93,8 +99,9 @@ func Default() *Config {
 		},
 		Credentials: make(map[string]cred.CredentialConfig),
 		Vault: VaultConfig{
-			Type:    "nexus",
-			Timeout: 3 * time.Second,
+			Type:      "nexus",
+			NexusHome: "~/.nexus",
+			Timeout:   3 * time.Second,
 		},
 		Limits: LimitsConfig{
 			MaxTurnsPerSession: 20,
@@ -105,7 +112,419 @@ func Default() *Config {
 	}
 }
 
+type fileConfig struct {
+	Listen        *string                   `json:"listen"`
+	DataDir       *string                   `json:"data_dir"`
+	WorkspaceRoot *string                   `json:"workspace_root"`
+	Provider      *fileProvider             `json:"provider"`
+	Sandbox       *fileSandbox              `json:"sandbox"`
+	Credentials   map[string]fileCredential `json:"credentials"`
+	Vault         *fileVault                `json:"vault"`
+	Limits        *fileLimits               `json:"limits"`
+}
+
+type fileProvider struct {
+	Type       *string     `json:"type"`
+	BaseURL    *string     `json:"base_url"`
+	Model      *string     `json:"model"`
+	APIKey     *fileAPIKey `json:"api_key"`
+	Timeout    *string     `json:"timeout"`
+	MaxRetries *int        `json:"max_retries"`
+}
+
+type fileAPIKey struct {
+	Source      string `json:"source"`
+	Env         string `json:"env"`
+	VaultSecret string `json:"vault_secret"`
+}
+
+type fileSandbox struct {
+	Enabled          *bool    `json:"enabled"`
+	MaxTimeout       *string  `json:"max_timeout"`
+	MemoryBytes      *int64   `json:"memory_bytes"`
+	CPUSeconds       *int64   `json:"cpu_seconds"`
+	MaxProcesses     *int     `json:"max_processes"`
+	MaxOutputBytes   *int64   `json:"max_output_bytes"`
+	MaxFileBytes     *int64   `json:"max_file_bytes"`
+	Landlock         *string  `json:"landlock"`
+	CommandAllowlist []string `json:"command_allowlist"`
+}
+
+type fileCredential struct {
+	VaultSecret    string      `json:"vault_secret"`
+	Header         string      `json:"header"`
+	Prefix         string      `json:"prefix"`
+	TTL            *string     `json:"ttl"`
+	Allow          []fileScope `json:"allow"`
+	AllowAmbient   *bool       `json:"allow_ambient"`
+	AllowPrivateIP *bool       `json:"allow_private_ip"`
+}
+
+type fileScope struct {
+	Tool    string   `json:"tool"`
+	Hosts   []string `json:"hosts"`
+	Methods []string `json:"methods"`
+	Paths   []string `json:"paths"`
+}
+
+type fileVault struct {
+	Type      *string `json:"type"`
+	NexusHome *string `json:"nexus_home"`
+	Timeout   *string `json:"timeout"`
+}
+
+type fileLimits struct {
+	MaxTurnsPerSession *int   `json:"max_turns_per_session"`
+	MaxContextBytes    *int   `json:"max_context_bytes"`
+	MaxToolResultBytes *int   `json:"max_tool_result_bytes"`
+	MaxRequestBody     *int64 `json:"max_request_body_bytes"`
+}
+
+// Load reads the configuration file (if any), applies defaults and environment
+// overrides, then validates the result.
+func Load(path string) (*Config, error) {
+	cfg := Default()
+
+	if strings.TrimSpace(path) != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("config: open %q: %w", path, err)
+		}
+		defer f.Close()
+		dec := json.NewDecoder(f)
+		dec.DisallowUnknownFields()
+		var fc fileConfig
+		if err := dec.Decode(&fc); err != nil {
+			return nil, fmt.Errorf("config: decode %q: %w", path, err)
+		}
+		if err := applyFile(cfg, &fc); err != nil {
+			return nil, err
+		}
+	}
+
+	applyEnv(cfg)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func applyFile(cfg *Config, fc *fileConfig) error {
+	if fc.Listen != nil {
+		cfg.Listen = *fc.Listen
+	}
+	if fc.DataDir != nil {
+		cfg.DataDir = *fc.DataDir
+	}
+	if fc.WorkspaceRoot != nil {
+		cfg.WorkspaceRoot = *fc.WorkspaceRoot
+	}
+	if fp := fc.Provider; fp != nil {
+		if fp.Type != nil {
+			cfg.Provider.Type = *fp.Type
+		}
+		if fp.BaseURL != nil {
+			cfg.Provider.BaseURL = *fp.BaseURL
+		}
+		if fp.Model != nil {
+			cfg.Provider.Model = *fp.Model
+		}
+		if fp.APIKey != nil {
+			cfg.Provider.APIKey = APIKeyConfig{
+				Source:      fp.APIKey.Source,
+				Env:         fp.APIKey.Env,
+				VaultSecret: fp.APIKey.VaultSecret,
+			}
+		}
+		if fp.Timeout != nil {
+			d, err := parseDuration("provider.timeout", *fp.Timeout)
+			if err != nil {
+				return err
+			}
+			cfg.Provider.Timeout = d
+		}
+		if fp.MaxRetries != nil {
+			cfg.Provider.MaxRetries = *fp.MaxRetries
+		}
+	}
+	if fs := fc.Sandbox; fs != nil {
+		if fs.Enabled != nil {
+			cfg.Sandbox.Enabled = *fs.Enabled
+		}
+		if fs.MaxTimeout != nil {
+			d, err := parseDuration("sandbox.max_timeout", *fs.MaxTimeout)
+			if err != nil {
+				return err
+			}
+			cfg.Sandbox.MaxTimeout = d
+		}
+		if fs.MemoryBytes != nil {
+			cfg.Sandbox.MemoryBytes = *fs.MemoryBytes
+		}
+		if fs.CPUSeconds != nil {
+			cfg.Sandbox.CPUSeconds = *fs.CPUSeconds
+		}
+		if fs.MaxProcesses != nil {
+			cfg.Sandbox.MaxProcesses = *fs.MaxProcesses
+		}
+		if fs.MaxOutputBytes != nil {
+			cfg.Sandbox.MaxOutputBytes = *fs.MaxOutputBytes
+		}
+		if fs.MaxFileBytes != nil {
+			cfg.Sandbox.MaxFileBytes = *fs.MaxFileBytes
+		}
+		if fs.Landlock != nil {
+			cfg.Sandbox.Landlock = *fs.Landlock
+		}
+		if fs.CommandAllowlist != nil {
+			cfg.Sandbox.CommandAllowlist = append([]string(nil), fs.CommandAllowlist...)
+		}
+	}
+	for id, fc := range fc.Credentials {
+		ttl := 60 * time.Second
+		if fc.TTL != nil {
+			d, err := parseDuration("credentials."+id+".ttl", *fc.TTL)
+			if err != nil {
+				return err
+			}
+			ttl = d
+		}
+		cc := cred.CredentialConfig{
+			ID:           id,
+			VaultSecret:  fc.VaultSecret,
+			Header:       fc.Header,
+			Prefix:       fc.Prefix,
+			TTL:          ttl,
+			AllowAmbient: boolValue(fc.AllowAmbient),
+		}
+		if fc.AllowPrivateIP != nil {
+			cc.AllowPrivateIP = *fc.AllowPrivateIP
+		}
+		for _, sc := range fc.Allow {
+			cc.Allow = append(cc.Allow, cred.Scope{
+				Tool:    sc.Tool,
+				Hosts:   append([]string(nil), sc.Hosts...),
+				Methods: append([]string(nil), sc.Methods...),
+				Paths:   append([]string(nil), sc.Paths...),
+			})
+		}
+		cfg.Credentials[id] = cc
+	}
+	if fv := fc.Vault; fv != nil {
+		if fv.Type != nil {
+			cfg.Vault.Type = *fv.Type
+		}
+		if fv.NexusHome != nil {
+			cfg.Vault.NexusHome = *fv.NexusHome
+		}
+		if fv.Timeout != nil {
+			d, err := parseDuration("vault.timeout", *fv.Timeout)
+			if err != nil {
+				return err
+			}
+			cfg.Vault.Timeout = d
+		}
+	}
+	if fl := fc.Limits; fl != nil {
+		if fl.MaxTurnsPerSession != nil {
+			cfg.Limits.MaxTurnsPerSession = *fl.MaxTurnsPerSession
+		}
+		if fl.MaxContextBytes != nil {
+			cfg.Limits.MaxContextBytes = *fl.MaxContextBytes
+		}
+		if fl.MaxToolResultBytes != nil {
+			cfg.Limits.MaxToolResultBytes = *fl.MaxToolResultBytes
+		}
+		if fl.MaxRequestBody != nil {
+			cfg.Limits.MaxRequestBody = *fl.MaxRequestBody
+		}
+	}
+	return nil
+}
+
+func applyEnv(cfg *Config) {
+	overrideString(&cfg.Listen, "AGENT_RUNTIME_LISTEN")
+	overrideString(&cfg.DataDir, "AGENT_RUNTIME_DATA_DIR")
+	overrideString(&cfg.WorkspaceRoot, "AGENT_RUNTIME_WORKSPACE_ROOT")
+	overrideString(&cfg.Provider.Type, "AGENT_RUNTIME_PROVIDER_TYPE")
+	overrideString(&cfg.Provider.BaseURL, "AGENT_RUNTIME_PROVIDER_BASE_URL")
+	overrideString(&cfg.Provider.Model, "AGENT_RUNTIME_PROVIDER_MODEL")
+	overrideString(&cfg.Provider.APIKey.Source, "AGENT_RUNTIME_PROVIDER_API_KEY_SOURCE")
+	overrideString(&cfg.Provider.APIKey.Env, "AGENT_RUNTIME_PROVIDER_API_KEY_ENV")
+	if raw := os.Getenv("AGENT_RUNTIME_MAX_REQUEST_BODY"); raw != "" {
+		if v, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			cfg.Limits.MaxRequestBody = v
+		}
+	}
+}
+
+func overrideString(dst *string, env string) {
+	if v, ok := os.LookupEnv(env); ok && strings.TrimSpace(v) != "" {
+		*dst = v
+	}
+}
+
 // Validate checks required fields and value ranges.
 func (c *Config) Validate() error {
-	return errs.ErrNotImplemented
+	if c == nil {
+		return errors.New("config: nil")
+	}
+	c.Listen = strings.TrimSpace(c.Listen)
+	if c.Listen == "" {
+		return errors.New("config: listen is required")
+	}
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		return fmt.Errorf("config: invalid listen address %q: %w", c.Listen, err)
+	}
+	if strings.TrimSpace(c.DataDir) == "" {
+		return errors.New("config: data_dir is required")
+	}
+	if strings.TrimSpace(c.WorkspaceRoot) == "" {
+		return errors.New("config: workspace_root is required")
+	}
+	c.DataDir = ExpandHome(c.DataDir)
+	c.WorkspaceRoot = ExpandHome(c.WorkspaceRoot)
+	c.Vault.NexusHome = ExpandHome(c.Vault.NexusHome)
+
+	if c.Provider.Type == "" {
+		c.Provider.Type = "openai"
+	}
+	if c.Provider.BaseURL != "" {
+		u, err := url.Parse(c.Provider.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("config: invalid provider.base_url %q", c.Provider.BaseURL)
+		}
+	}
+	switch c.Provider.APIKey.Source {
+	case "", "env", "vault":
+	default:
+		return fmt.Errorf("config: unsupported provider.api_key.source %q", c.Provider.APIKey.Source)
+	}
+	if c.Provider.APIKey.Source == "env" && c.Provider.APIKey.Env == "" {
+		return errors.New("config: provider.api_key.env is required when source=env")
+	}
+	if c.Provider.APIKey.Source == "vault" && c.Provider.APIKey.VaultSecret == "" {
+		return errors.New("config: provider.api_key.vault_secret is required when source=vault")
+	}
+	if c.Provider.MaxRetries < 0 {
+		return errors.New("config: provider.max_retries must be >= 0")
+	}
+	switch c.Sandbox.Landlock {
+	case "", "off", "auto", "require":
+	default:
+		return fmt.Errorf("config: unsupported sandbox.landlock %q", c.Sandbox.Landlock)
+	}
+	for id, cc := range c.Credentials {
+		if strings.TrimSpace(id) == "" {
+			return errors.New("config: credential id is required")
+		}
+		if strings.TrimSpace(cc.VaultSecret) == "" {
+			return fmt.Errorf("config: credentials.%s.vault_secret is required", id)
+		}
+		if cc.TTL <= 0 || cc.TTL > 5*time.Minute {
+			return fmt.Errorf("config: credentials.%s.ttl must be in (0, 5m]", id)
+		}
+	}
+	if c.Limits.MaxRequestBody <= 0 {
+		return errors.New("config: limits.max_request_body_bytes must be > 0")
+	}
+	if c.Limits.MaxTurnsPerSession <= 0 {
+		return errors.New("config: limits.max_turns_per_session must be > 0")
+	}
+	return nil
 }
+
+// ExpandHome expands a leading "~" using the current user's home directory.
+func ExpandHome(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err == nil {
+			if path == "~" {
+				return home
+			}
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
+// TokenPath returns the API token path for a data directory.
+func TokenPath(dataDir string) string {
+	return filepath.Join(ExpandHome(dataDir), "api-token")
+}
+
+// EnsureAPIToken reads or creates the loopback API token. The file is created
+// with 0600 permissions and an existing wider mode is rejected.
+func EnsureAPIToken(dataDir string) (string, error) {
+	dir := ExpandHome(dataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("config: create data dir: %w", err)
+	}
+	_ = os.Chmod(dir, 0o700)
+	path := filepath.Join(dir, "api-token")
+
+	if token, err := readToken(path); err == nil {
+		return token, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("config: generate api token: %w", err)
+	}
+	token := hex.EncodeToString(b[:])
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return readToken(path)
+	}
+	if err != nil {
+		return "", fmt.Errorf("config: create api token: %w", err)
+	}
+	if _, err := f.WriteString(token + "\n"); err != nil {
+		_ = f.Close()
+		return "", fmt.Errorf("config: write api token: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("config: close api token: %w", err)
+	}
+	return token, nil
+}
+
+func readToken(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return "", fmt.Errorf("config: api token %q must be 0600 (got %04o)", path, info.Mode().Perm())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() {
+		if err := sc.Err(); err != nil {
+			return "", err
+		}
+		return "", errors.New("config: api token is empty")
+	}
+	token := strings.TrimSpace(sc.Text())
+	if len(token) < 32 {
+		return "", errors.New("config: api token is too short")
+	}
+	return token, nil
+}
+
+func parseDuration(name, raw string) (time.Duration, error) {
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
+	}
+	return d, nil
+}
+
+func boolValue(v *bool) bool { return v != nil && *v }

@@ -3,42 +3,323 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
 	"github.com/medivhc/agent-runtime/internal/engine"
-	"github.com/medivhc/agent-runtime/internal/errs"
 	"github.com/medivhc/agent-runtime/internal/session"
+	"github.com/medivhc/agent-runtime/internal/store"
 )
+
+const defaultMaxBody = 1 << 20
+
+// Audit is the API-facing audit seam: request auditing plus read/verify.
+type Audit interface {
+	audit.Logger
+	audit.Reader
+}
 
 // Deps are the API's collaborators.
 type Deps struct {
-	Engine   *engine.Engine
-	Sessions *session.Manager
-	Audit    audit.Reader
-	Token    string
-	MaxBody  int64
-	Version  string
+	Engine        *engine.Engine
+	Sessions      *session.Manager
+	Audit         Audit
+	Idempotency   IdempotencyStore
+	Token         string
+	MaxBody       int64
+	Version       string
+	Commit        string
+	SchemaVersion int
+	Now           func() time.Time
 }
 
 // Server is the HTTP API server.
 type Server struct {
-	deps Deps
-	mux  *http.ServeMux
+	deps   Deps
+	mux    *http.ServeMux
+	events *eventHub
 }
 
-// New builds the API server.
+// New builds the API server and registers the DESIGN §8.2 routes.
 func New(d Deps) *Server {
-	return &Server{deps: d, mux: http.NewServeMux()}
+	if d.MaxBody <= 0 {
+		d.MaxBody = defaultMaxBody
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	s := &Server{deps: d, mux: http.NewServeMux(), events: newEventHub()}
+	s.routes()
+	return s
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /v1/healthz", s.route(s.handleHealthz))
+	s.mux.HandleFunc("GET /v1/version", s.route(s.handleVersion))
+
+	s.mux.HandleFunc("POST /v1/sessions", s.route(s.idempotent(s.handleCreateSession)))
+	s.mux.HandleFunc("GET /v1/sessions", s.route(s.handleListSessions))
+	s.mux.HandleFunc("GET /v1/sessions/{id}", s.route(s.handleGetSession))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/turns", s.route(s.idempotent(s.handleSubmitTurn)))
+	s.mux.HandleFunc("GET /v1/sessions/{id}/turns", s.route(s.handleListTurns))
+	s.mux.HandleFunc("GET /v1/sessions/{id}/messages", s.route(s.handleListMessages))
+	s.mux.HandleFunc("GET /v1/sessions/{id}/events", s.route(s.handleEvents))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/cancel", s.route(s.handleCancel))
+	s.mux.HandleFunc("POST /v1/sessions/{id}/complete", s.route(s.handleComplete))
+	s.mux.HandleFunc("GET /v1/sessions/{id}/audit", s.route(s.handleSessionAudit))
+	s.mux.HandleFunc("GET /v1/audit/verify", s.route(s.handleAuditVerify))
+
 }
 
 // Handler returns the HTTP handler.
-func (s *Server) Handler() http.Handler {
-	return s.mux
-}
+func (s *Server) Handler() http.Handler { return s.mux }
 
 // Serve runs the HTTP server until ctx is cancelled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	return errs.ErrNotImplemented
+	if ln == nil {
+		return errors.New("api: nil listener")
+	}
+	srv := &http.Server{
+		Handler:           s.mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutdownCtx)
+		case <-done:
+		}
+	}()
+	err := srv.Serve(ln)
+	close(done)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+// route applies the common middleware chain.
+func (s *Server) route(h http.HandlerFunc) http.HandlerFunc {
+	return s.recoverPanic(s.auditRequest(s.authenticate(s.limitBody(h))))
+}
+
+func (s *Server) recoverPanic(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+			}
+		}()
+		next(w, r)
+	}
+}
+
+func (s *Server) authenticate(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		header := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		token := ""
+		if strings.HasPrefix(header, prefix) {
+			token = strings.TrimPrefix(header, prefix)
+		}
+		if s.deps.Token == "" ||
+			subtle.ConstantTimeCompare([]byte(token), []byte(s.deps.Token)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-runtime"`)
+			s.writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", false)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) limitBody(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, s.deps.MaxBody)
+		}
+		next(w, r)
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+	wrote  bool
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if r.wrote {
+		return
+	}
+	r.wrote = true
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if !r.wrote {
+		r.WriteHeader(http.StatusOK)
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (s *Server) auditRequest(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w}
+		next(rec, r)
+		if s.deps.Audit == nil {
+			return
+		}
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		outcome := "ok"
+		if status >= 400 {
+			outcome = "error"
+		}
+		detail, _ := json.Marshal(map[string]any{"status": status})
+		_ = s.deps.Audit.Emit(context.WithoutCancel(r.Context()), audit.Event{
+			Time:    s.now(),
+			Actor:   "api",
+			Action:  "api.request",
+			Outcome: outcome,
+			Target:  r.Method + " " + r.URL.Path,
+			Detail:  detail,
+		})
+	}
+}
+
+func (s *Server) now() time.Time {
+	if s.deps.Now != nil {
+		return s.deps.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type errorEnvelope struct {
+	Error errorBody `json:"error"`
+}
+
+type errorBody struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+}
+
+func (s *Server) writeError(w http.ResponseWriter, status int, code, message string, retryable bool) {
+	s.writeJSON(w, status, errorEnvelope{Error: errorBody{Code: code, Message: message, Retryable: retryable}})
+}
+
+var errBadRequest = errors.New("api: bad request")
+
+func decodeStrict(r *http.Request, dst any) error {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", errBadRequest, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("%w: multiple JSON values", errBadRequest)
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", errBadRequest, err)
+	}
+	return nil
+}
+
+// fail maps domain errors to the unified HTTP error contract.
+func (s *Server) fail(w http.ResponseWriter, err error) {
+	var maxErr *http.MaxBytesError
+	switch {
+	case err == nil:
+		s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+	case errors.As(err, &maxErr):
+		s.writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body too large", false)
+	case errors.Is(err, errBadRequest):
+		s.writeError(w, http.StatusBadRequest, "invalid_request", trimBadRequest(err), false)
+	case errors.Is(err, session.ErrSessionNotFound), errors.Is(err, store.ErrNotFound):
+		s.writeError(w, http.StatusNotFound, "session_not_found", "session not found", false)
+	case errors.Is(err, session.ErrTurnNotFound):
+		s.writeError(w, http.StatusNotFound, "turn_not_found", "turn not found", false)
+	case errors.Is(err, session.ErrInvalidArgument),
+		errors.Is(err, session.ErrInvalidStatus),
+		errors.Is(err, session.ErrInvalidTurnStatus),
+		errors.Is(err, session.ErrInvalidTransition):
+		s.writeError(w, http.StatusBadRequest, "invalid_request", err.Error(), false)
+	case errors.Is(err, session.ErrSessionTerminal):
+		s.writeError(w, http.StatusConflict, "session_terminal", err.Error(), false)
+	case errors.Is(err, session.ErrQueueFull):
+		s.writeError(w, http.StatusConflict, "queue_full", err.Error(), false)
+	case errors.Is(err, context.DeadlineExceeded):
+		s.writeError(w, http.StatusServiceUnavailable, "unavailable", "request timed out", true)
+	default:
+		s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+	}
+}
+
+func trimBadRequest(err error) string {
+	msg := strings.TrimPrefix(err.Error(), errBadRequest.Error()+": ")
+	if msg == "" {
+		return "invalid request"
+	}
+	return msg
+}
+
+func pathID(r *http.Request) string { return r.PathValue("id") }
+
+func queryInt(r *http.Request, name string, def int) (int, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return def, nil
+	}
+	var v int
+	if _, err := fmt.Sscanf(raw, "%d", &v); err != nil {
+		return 0, fmt.Errorf("%w: %s must be an integer", errBadRequest, name)
+	}
+	return v, nil
+}
+
+func queryInt64(r *http.Request, name string, def int64) (int64, error) {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return def, nil
+	}
+	var v int64
+	if _, err := fmt.Sscanf(raw, "%d", &v); err != nil {
+		return 0, fmt.Errorf("%w: %s must be an integer", errBadRequest, name)
+	}
+	return v, nil
 }
