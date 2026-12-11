@@ -1,0 +1,9 @@
+: leading comment
+
+data: {"id":"chatcmpl-multi",
+data: "choices":[{"index":0,"delta":{"role":"assistant","content":"multi"}}]}
+
+data: {"id":"chatcmpl-multi","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

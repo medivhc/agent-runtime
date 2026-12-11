@@ -1,0 +1,6 @@
+{
+  "error": {
+    "message": "upstream boom",
+    "type": "server_error"
+  }
+}

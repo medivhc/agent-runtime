@@ -65,4 +65,7 @@ type Usage struct {
 	ReasoningTokens  int
 	TotalTokens      int
 	CostUSD          float64
+	// Estimated is true when the provider omitted usage and the adapter
+	// derived token counts from character counts (DESIGN §4.3).
+	Estimated bool
 }

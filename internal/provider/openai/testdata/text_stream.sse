@@ -1,0 +1,16 @@
+: keep-alive comment
+
+data: {"id":"chatcmpl-stream","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"unknown_choice":1}],"unknown_top":true}
+
+data: {"id":"chatcmpl-stream","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-stream","choices":[{"index":0,"delta":{"content":"lo "}}]}
+
+data: {"id":"chatcmpl-stream","choices":[{"index":0,"delta":{"content":"world"}}]}
+
+data: {"id":"chatcmpl-stream","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-stream","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13,"prompt_tokens_details":{"cached_tokens":1},"unknown_usage":1}}
+
+data: [DONE]
+
