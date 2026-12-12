@@ -21,16 +21,10 @@ HTTP API 的三种使用层次：
 - Go 1.22+
 - `curl`
 - `jq`（仅 `examples/curl` 需要）
-- 仓库与 `tracekit` 位于同一父目录：
+- 可用的 Go 模块代理（首次构建会下载依赖）
 
-```text
-workspace/
-├── agent-runtime/
-└── tracekit/
-```
-
-`go.mod` 里有 `replace medivhc/tracekit => ../tracekit`。单独 clone 时请把两个仓库
-放在同一父目录，或自行调整 `replace`。
+tracekit 已固定到 `v0.2.0`，通过 `go.mod` 的 `replace` 从 GitHub 模块解析，不需要
+同级 checkout。单独 clone `agent-runtime` 即可。
 
 先确认基础构建通过：
 
@@ -190,8 +184,8 @@ curl 和 resume 示例同理，把 `BASE`/`TOKEN` 指向真实服务即可。配
 常见问题：
 
 - **端口占用**：换 `STACK_AGENT_PORT` / `STACK_MOCK_PORT`。
-- **`replacement directory ../tracekit does not exist`**：把 `tracekit` 放到
-  `agent-runtime` 的同级目录。
+- **`missing go.sum entry` 或模块下载失败**：执行 `go mod download`；确认
+  `GOPROXY` 可用。
 - **看不到事件**：先确认 `/v1/healthz` 返回 200，再看保留目录里的 `server.log`。
 - **工具没有写文件**：session 的 `workspace` 必须是存在的目录；`write_file` 只允许
   在 workspace 内写。

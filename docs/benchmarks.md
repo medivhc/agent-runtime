@@ -228,9 +228,11 @@ SKIP_BUILD=1 OUT=/tmp/opencode/p8-final bench/regression/run.sh
 4. 用 `bench/regression/merge.py` 合并每轮单 trial JSON；
 5. 用 `bench/regression/summarize.py` 生成 `$OUT/summary.md`。
 
-> `go.mod` 有 `replace medivhc/tracekit => ../tracekit`。脚本会在
-> `$OUT/build/tracekit` 建一个指向仓库父目录 `tracekit` 的软链；若你的检出不在
-> `agent-runtime`/`tracekit` 同级，设置 `TRACEKIT_DIR=/path/to/tracekit`。
+> 当前 `go.mod` 将 tracekit 固定到 `v0.2.0`，不需要同级 checkout。只有构建
+> p24 之前、仍使用 `replace medivhc/tracekit => ../tracekit` 的 baseline 时，
+> 脚本才会在 `$OUT/build/tracekit` 准备 tracekit 源码：默认取仓库父目录的
+> `tracekit`，也可以设置 `TRACEKIT_DIR=/path/to/tracekit`，或让脚本从
+> `v0.2.0` tag 浅克隆。
 
 ### 5.2 v0.2.0 create-only 对照
 

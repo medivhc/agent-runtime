@@ -52,9 +52,11 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   (cd "$ROOT" && go build -o "$CUR_BIN" ./cmd/agent-runtime)
 
   echo "== building baseline ($BASELINE_REF) =="
-  # go.mod has `replace medivhc/tracekit => ../tracekit`, so the temporary
-  # worktree needs a sibling tracekit. Keep build inputs under OUT and link a
-  # tracekit checkout next to the worktree if the repo parent has one.
+  # Baseline revisions before p24 still use
+  # `replace medivhc/tracekit => ../tracekit`, so their temporary worktree
+  # needs a sibling tracekit. Current revisions resolve the pinned GitHub
+  # module and ignore this directory. Keep build inputs under OUT: prefer a
+  # sibling checkout or TRACEKIT_DIR, otherwise clone the pinned tag.
   BUILD="$OUT/build"
   SRC="$BUILD/agent-runtime"
   TRACEKIT_SRC=${TRACEKIT_DIR:-$(cd "$ROOT/.." && pwd)/tracekit}
@@ -63,8 +65,9 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
     if [ -d "$TRACEKIT_SRC" ]; then
       ln -s "$TRACEKIT_SRC" "$BUILD/tracekit"
     else
-      echo "tracekit checkout not found at $TRACEKIT_SRC; set TRACEKIT_DIR" >&2
-      exit 1
+      echo "no tracekit checkout at $TRACEKIT_SRC; cloning v0.2.0"
+      git clone --quiet --depth 1 --branch v0.2.0 \
+        https://github.com/medivhc/tracekit.git "$BUILD/tracekit"
     fi
   fi
   git -C "$ROOT" worktree remove --force "$SRC" >/dev/null 2>&1 || true

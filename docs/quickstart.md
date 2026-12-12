@@ -14,15 +14,12 @@
 git clone <repo> agent-runtime
 cd agent-runtime
 
-# 本仓库通过 replace 引用同级 tracekit
-ls ../tracekit
-
 go build ./cmd/agent-runtime
 go test ./...
 ```
 
-> 若 `../tracekit` 不存在，`go build` 会失败。把 `tracekit` 与 `agent-runtime` 放在同一
-> 父目录即可；或按 `go.mod` 的 `replace` 调整路径。
+> tracekit 已固定到带 tag 的 GitHub 模块（`v0.2.0`），不需要同级 checkout；
+> 单独 clone 本仓库即可构建。
 
 ## 1. 五分钟 demo（无需 API key）
 
@@ -352,7 +349,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/audit/verify"
 
 ## 8. 排障
 
-- **启动报 tracekit 不存在**：确认 `../tracekit` 存在。
+- **启动报 tracekit 模块下载失败**：确认可访问 Go 模块代理；`go env GOPROXY`
+  应包含可用的代理，然后 `go mod download`。
 - **401**：token 文件权限被改宽会导致启动失败；先 `chmod 600`。客户端每次请求都要带 token。
 - **turn 一直 queued**：检查是否配置了 `provider.base_url` 且环境变量中的 key 非空。
 - **turn failed + `error_code=auth`**：provider key 错误或 base_url 指向了需要鉴权的网关。
