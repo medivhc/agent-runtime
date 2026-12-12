@@ -36,6 +36,14 @@ Every HTTP request starts an `api.request` span. Its trace id is returned in the
 each API audit record's `detail.trace_id`, so a response, its audit history and
 the NDJSON events can be joined by one id.
 
+When a request queues a turn, the engine keeps that request's span and hands it
+to the asynchronous session worker. `engine.turn.start`, `turn.finish`,
+`tool.*` and `provider.*` events emitted for the turn therefore share the trace
+id returned by the original `POST /v1/sessions/{id}/turns`. The hand-off is
+process-local: a turn recovered from SQLite after a restart has no request span
+and starts a new trace. Each traced unit also emits `span.start` / `span.end`
+with `name` and `dur`.
+
 ### HTTP API
 
 | Event | Fields |
@@ -78,7 +86,7 @@ the NDJSON events can be joined by one id.
 
 | Event | Fields |
 | --- | --- |
-| `process.start` | `command`, `version` |
+| `process.start` | `command`, `version`, `commit` |
 
 ### Engine scheduling / recovery
 
@@ -87,9 +95,11 @@ the NDJSON events can be joined by one id.
 | `engine.start` | `max_concurrent`, `queued_sessions` |
 | `engine.readonly` | （未配置 provider，仅恢复） |
 | `engine.recover` / `engine.recover.failed` | `turns`, `repaired_tools`, `queued_sessions`, `error` |
-| `engine.worker.start` / `engine.worker.stop` | `session`, `active` / `turns` |
+| `engine.worker.start` / `engine.worker.stop` | `session`, `client`, `active` / `turns` |
 | `engine.backpressure` | `session`, `active`, `max`（debug） |
+| `engine.client_backpressure` | `session`, `client`, `active`, `max`（debug） |
 | `engine.turn.start` | `session`, `turn` |
+| `engine.turn.finish_failed` | `session`, `turn`, `error`（error） |
 | `engine.cancel` | `session`, `reason`, `turns`, `running`, `queued`, `dur`, `error` |
 
 ## Tests
@@ -100,8 +110,11 @@ contains the expected events with a non-zero trace id:
 
 - `internal/tracing/tracing_test.go` — sink, span propagation, env config, no-op mode
 - `internal/api/trace_integration_test.go` — HTTP request trace propagation, `X-Trace-Id`,
-  session create/cancel, tool error and audit `detail.trace_id` join
-- `internal/session/trace_test.go` — session/turn lifecycle
-- `internal/tools/trace_test.go` — tool success + denial, handler context propagation
-- `internal/provider/openai/trace_test.go` — non-streaming and streaming provider calls
+  submit → engine/tool correlation, session create/cancel, tool error and audit
+  `detail.trace_id` join
+- `internal/session/trace_test.go` — session/turn lifecycle plus create/status/enqueue/claim/finish
+  failure paths
+- `internal/tools/trace_test.go` — tool success, error, denial, cancellation and handler
+  context propagation
+- `internal/provider/openai/trace_test.go` — non-streaming, streaming and error provider calls
 - `internal/engine/recovery_test.go` — startup recovery + worker scheduling events

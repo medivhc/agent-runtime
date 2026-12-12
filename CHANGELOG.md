@@ -7,6 +7,24 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ## [Unreleased]
 
+### Added
+
+- Async trace correlation: the engine carries a submitted turn's request span
+  into the session worker, so `engine.turn.start`, `turn.finish`, `tool.*` and
+  `provider.*` events share the `X-Trace-Id` returned by `POST /turns`. The
+  hand-off is process-local; recovered turns start a fresh trace.
+- Deterministic trace coverage for session create/status/enqueue/claim/finish
+  failure paths, tool error/cancellation, and provider HTTP errors. The event
+  catalog now documents `engine.client_backpressure`,
+  `engine.turn.finish_failed`, `span.start`/`span.end` and the
+  `process.start.commit` field.
+
+### Fixed
+
+- `docs/tracing.md` implied every downstream event always shared one trace id;
+  it now states how the request → turn hand-off works and where it stops
+  (restart/recovery).
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
