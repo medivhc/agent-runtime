@@ -2,6 +2,7 @@
 
 > 状态：2026-12-11 W-01 设计评审产出，作为 W-02 骨架及 W-10～W-15 的实现依据。
 > 对应 issue：<https://github.com/medivhc/agent-runtime/issues/1>
+> 最后同步：2026-12-13（P22 文档同步，对齐 v0.8.0 实现）。
 >
 > 本文是**实现设计**，不是对外契约。对外行为以 issue、本文件的接口/HTTP 章节和后续 e2e 为准。
 > 实现若偏离本文，必须在同一个 PR 里说明理由并更新本文。
@@ -120,24 +121,34 @@
 
 ```
 agent-runtime/
-  cmd/agent-runtime/main.go        # 子命令: serve / run / replay / doctor / version
+  cmd/agent-runtime/
+    main.go                        # 子命令分发: serve / run / replay / doctor / token /
+                                   #   service / version / help / __sandbox-exec
+    cli.go                         # run / replay / doctor / token / service 实现
   internal/
     config/                        # 配置加载、默认值、校验
     domain/                        # 纯领域类型，无外部依赖
     id/                            # ID 生成（可注入，测试确定性）
     clock/                         # Clock 接口
+    errs/                          # 统一错误分类/包装
+    buildinfo/                     # version / commit / build_date 注入
     store/                         # SQLite open/migrate/tx + repository
       migrations/0001_init.sql
+      migrations/0002_client_quota.sql
+      migrations/0003_idempotency_state.sql
     session/                       # 会话/轮次生命周期、消息持久化、续跑
     provider/                      # LLMProvider 接口 + OpenAI 兼容实现
       openai/                      # Chat Completions 客户端、SSE、重试
     tools/                         # 工具注册、JSON Schema 校验、内置工具
-    sandbox/                       # Runner 接口 + 进程级实现 + 策略
-    cred/                          # Broker、lease、egress、redaction
+    sandbox/                       # Runner 接口 + 进程级实现 + 策略 + 平台降级
+    cred/                          # Broker、lease、egress、redaction（骨架）
       nexusvault/                  # nexus VaultService 的 Connect 客户端
     audit/                         # 追加式审计、哈希链、查询
+    auth/                          # 多 token / 客户端身份 / 热轮换
+    tracing/                       # tracekit 适配与 NDJSON 事件
     engine/                        # agent 循环、turn 状态机、恢复
-    api/                           # HTTP handlers、SSE、鉴权
+    api/                           # HTTP handlers、SSE、鉴权、幂等
+    docs/                          # 文档一致性测试
   docs/DESIGN.md
 ```
 
@@ -173,7 +184,7 @@ api.Submit
             ├─ text delta → SSE + message 增量
             ├─ if tool_calls:
             │    ├─ 逐个校验 schema/策略
-            │    ├─ cred.Acquire（如工具声明需要）
+            │    ├─ cred.Acquire（规划；当前不执行）
             │    ├─ sandbox.Run / tool.Call
             │    ├─ append role=tool message（tool_call_id）
             │    └─ audit tool.start / tool.finish
@@ -188,12 +199,17 @@ api.Submit
 ### 3.1 子命令
 
 ```text
-agent-runtime serve   --config ~/.config/agent-runtime/config.json
+agent-runtime serve   --config ~/.config/agent-runtime/config.json [--allow-remote]
 agent-runtime run     --workspace ./ws "做一个 X"      # 一次性会话，便于调试
 agent-runtime replay  --session ses_... --out transcript.json
 agent-runtime doctor                                  # 检查 DB、vault、sandbox 能力
+agent-runtime token   list|add|rotate|remove           # 多客户端 token 管理
+agent-runtime service install|uninstall|start|stop|status  # Windows 服务
 agent-runtime version
+agent-runtime help
 ```
+
+`__sandbox-exec` 是沙箱 helper 的隐藏子命令，由 runtime 自行拉起，不属于用户接口。
 
 ### 3.2 目录
 
@@ -252,12 +268,20 @@ agent-runtime version
   },
   "limits": {
     "max_turns_per_session": 20,
+    "max_concurrent_sessions": 8,
+    "max_concurrent_sessions_per_client": 4,
+    "max_concurrent_requests_per_client": 16,
     "max_context_bytes": 1048576,
     "max_tool_result_bytes": 65536,
     "max_request_body_bytes": 1048576
   }
 }
 ```
+
+> **实现状态**：`credentials` / `vault` 目前只做配置解析与 `doctor` 检查；工具侧的 lease /
+> egress 注入和 `http_request` 尚未接入（见 §4.4、§4.6）。Provider 的
+> `api_key.source=vault` 会明确报错 “vault api keys are not wired yet”，生产请使用
+> `source=env`。
 
 优先级：命令行 flag > 环境变量（`AGENT_RUNTIME_*`）> 配置文件 > 默认值。
 `api_key` 支持 `env` / `vault` 两种来源；**不支持把明文 key 写进配置文件**（若出现则拒绝启动）。
@@ -612,7 +636,10 @@ type CompiledSchema interface {
 | `write_file` | 写工作区文件 | 开 | 原子写；禁止符号链接逃逸；单文件 `max_file_bytes` |
 | `list_dir` | 列目录 | 开 | 深度/条目上限 |
 | `run_command` | 执行 argv | **关** | 需显式配置 allowlist；无 shell；沙箱执行 |
-| `http_request` | 受控 HTTP 请求 | 开 | 仅允许配置的 host/method；凭据由 egress 注入 |
+| `http_request` | 受控 HTTP 请求 | **未实现（规划）** | 依赖 §4.6 的 egress 注入；当前不注册 |
+
+当前实际注册 4 个内置工具：`read_file`、`write_file`、`list_dir`、`run_command`。
+`http_request` 与凭据代理一起留待后续迭代。
 
 工具调用规则：
 
@@ -749,6 +776,11 @@ type CredentialConfig struct {
     AllowPrivateIP bool   // 默认 false，拒绝 loopback/私网/link-local
 }
 ```
+
+> **实现状态**：`internal/cred` 已包含 `Vault` / `Broker` / `Lease` / `Grants` 类型和
+> `nexusvault` 客户端，配置也能解析 `credentials` / `vault`；但 engine 尚未调用
+> `Broker.Acquire`，工具不会收到 `Grants`，`http_request` 也未注册。因此凭据代理目前是
+> **接口骨架**，§7 描述的行为尚未交付，不能作为当前能力对外承诺。
 
 ### 4.7 `internal/audit`：审计
 
@@ -900,12 +932,19 @@ for turn := range claimed {
 package api
 
 type Deps struct {
-    Engine   *engine.Engine
-    Sessions *session.Manager
-    Audit    audit.Reader
-    Token    string
-    MaxBody  int64
-    Version  string
+    Engine      *engine.Engine
+    Sessions    *session.Manager
+    Audit       Audit
+    Idempotency IdempotencyStore
+    Token       string          // 兼容旧版单 token
+    Auth        *auth.Manager   // 多客户端身份 + 热轮换
+    MaxRequestsPerClient int
+    MaxBody     int64
+    Version     string
+    Commit      string
+    BuildDate   string
+    SchemaVersion int
+    Now         func() time.Time
 }
 
 type Server struct { /* deps, mux */ }
@@ -966,6 +1005,11 @@ type SessionRepo interface {
 ```
 
 ### 5.2 DDL（`0001_init.sql`）
+
+> DDL 以 `internal/store/migrations/*.sql` 为准。除下方 `0001_init.sql` 外还有两个增量迁移：
+> `0002_client_quota.sql` 为 `sessions` 增加 `client_id`（默认 `default`）和
+> `idx_sessions_client_status`；`0003_idempotency_state.sql` 为 `idempotency_keys` 增加
+> `state`（`pending`/`complete`，默认 `complete`）。下方保留 0001 的原始形态。
 
 ```sql
 PRAGMA foreign_keys = ON;
@@ -1707,7 +1751,8 @@ Provider 要求每个 `assistant.tool_calls[i].id` 都有且至少一个对应�
 
 ### 10.4 测试工具与门禁
 
-- `internal/testutil`：临时 DB、fake clock/ids/provider/vault/sandbox、SSE fixture server。
+- 测试辅助按包就近放置：`internal/session` 的 fake repo、`internal/provider/openai` 的 SSE
+  fixture、各包自己的 `httptest` server；没有共享的 `internal/testutil` 包。
 - `//go:build linux` 放 Linux 专属 sandbox 测试；其他平台只测接口与降级路径。
 - 可选 fuzz：JSON Schema 校验器、SSE 解析器、路径解析器（`go test -fuzz`）。
 - gold file：API JSON/审计 canonical JSON；更新必须显式 `-update`。
@@ -1764,6 +1809,9 @@ Provider 要求每个 `assistant.tool_calls[i].id` 都有且至少一个对应�
 
 ## 12. 工作包映射与实现顺序
 
+> **实现状态**：W-02～W-15 已全部交付；后续 P3 / P6 / P7 / P17 / P21 的增量见
+> `CHANGELOG.md`。下表保留最初的工作包拆分，便于追溯设计来源。
+
 | 工作包 | 依赖本文章节 | 交付 |
 |---|---|---|
 | W-02 骨架 | 2.3、4、5.1 | `go.mod`、包骨架、接口编译、迁移框架、`doctor` 占位 |
@@ -1784,7 +1832,7 @@ W-14 的 `Vault` 接口在 W-02 就定义，W-10/W-12 可用 fake 实现解耦�
 | `modernc.org/sqlite` | SQLite 驱动 | D1 已定；纯 Go、无 cgo、可交叉编译 |
 | `github.com/santhosh-tekuri/jsonschema/v6` | 工具参数 JSON Schema 校验 | 纯 Go、支持 draft 2020-12；避免手写不完整校验器 |
 | `golang.org/x/sys` | rlimit / prctl / Landlock / Windows Job Object | 标准库未暴露这些系统调用包装；仅薄封装 |
-| `golang.org/x/net/http2` | nexus vault 的 h2c 客户端 | Connect 控制面使用 h2c；stdlib `net/http` 不直接支持明文 HTTP/2 |
+| `medivhc/tracekit` | 结构化 tracing / NDJSON 事件 | 本地 replace；轻量、可关闭 |
 
 不引入：Web 框架、ORM、Docker SDK、protobuf/nexus-go 全量依赖、日志框架、YAML 解析器。
 新依赖的最终版本在 W-02 `go.mod` 中 pin，并在 PR/issue 里再次说明。
@@ -1805,14 +1853,15 @@ W-14 的 `Vault` 接口在 W-02 就定义，W-10/W-12 可用 fake 实现解耦�
 
 ## 13. 开放问题（不阻塞 W-02）
 
-1. **`run_command` 默认关闭还是给一组保守 allowlist？** 本文建议默认关闭；若产品要求开箱即用，
-   需在 W-13 明确 allowlist 及风险提示。
-2. **Landlock 是否在 W-13 必须交付？** 本文建议 `auto` 可选；若验收要求 Linux 强文件隔离，
-   则 W-13 必须包含。
-3. **ambient 凭据注入是否进入 MVP？** 本文建议不进；若必须支持 `git push` 等场景，W-14 再开。
+1. **（已解决）`run_command` 默认关闭还是给一组保守 allowlist？** 采用默认关闭：未配置
+   `sandbox.command_allowlist` 时不注册该工具；显式配置后才可用。
+2. **（已解决）Landlock 是否在 W-13 必须交付？** 已实现 `off` / `auto` / `require` 三种
+   模式；默认 `auto`，`require` 在不可用主机上拒绝启动。
+3. **（未实现）ambient 凭据注入是否进入 MVP？** 仍未接入；依赖 §4.6 的凭据代理骨架。若必须
+   支持 `git push` 等场景，后续迭代再开。
 4. **Windows/macOS 的隔离验收标准。** 本文建议只保证超时/进程组/路径约束，不承诺 rlimit 等价。
 5. **Provider 是否需要在 MVP 支持 Responses API。** 本文建议不支持，先稳定 Chat Completions。
-6. **审计尾部截断检测。** 哈希链不能发现删除最后 N 条；是否在 W-15 增加外部 head 锚点。
+6. **审计尾部截断检测。** 哈希链不能发现删除最后 N 条；是否增加外部 head 锚点仍开放。
 7. **会话删除/数据保留策略。** MVP 不删除；后续 `gc` 需定义审计保留期。
 
 ---
