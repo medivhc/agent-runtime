@@ -128,8 +128,10 @@ POST /v1/sessions/{id}/cancel
 
 行为约定：
 
-- running turn 收到 `ctx.Done()` 后不再产生新的 assistant 文本/工具调用；已经推给
-  客户端的 delta 不回滚，并以部分 `assistant` 消息落库，断线后用 messages 可补齐。
+- running turn 收到 `ctx.Done()` 后不再产生新的 assistant 文本/工具调用；该边界由引擎
+  强制执行：即使 provider 忽略自己的 context 并在取消后继续 yield，`message.delta`
+  也会被丢弃。已经推给客户端的 delta 不回滚，并以部分 `assistant` 消息落库，断线后
+  用 messages 可补齐。
 - provider 在流式过程中失败同样保留已流出文本，turn 落盘 `failed` 并带归一化
   `error_code`（`auth` / `rate_limit` / `server` / `timeout` / ...）。
 - assistant 消息里已声明但未执行的 tool call 会补一条
@@ -185,14 +187,22 @@ agent-runtime serve
 
 ## 5. 测试
 
-确定性契约测试位于 [`internal/api/stream_contract_test.go`](../internal/api/stream_contract_test.go)：
+确定性契约测试位于
+[`internal/api/stream_contract_test.go`](../internal/api/stream_contract_test.go)、
+[`internal/api/sse_sequence_contract_test.go`](../internal/api/sse_sequence_contract_test.go)、
+[`internal/api/cancel_contract_test.go`](../internal/api/cancel_contract_test.go) 与
+[`internal/api/idempotency_conflict_contract_test.go`](../internal/api/idempotency_conflict_contract_test.go)：
 
 | 测试 | 断言 |
 |---|---|
 | `TestContractStreamingTurn` | 订阅 SSE → 提交 turn → 拼接 `message.delta` 得到完整文本；`turn.finished=completed/stop`；assistant 消息落库；session usage 汇总；session 回 `idle` |
+| `TestContractSSETextEventSequence` | 事件顺序固定为 `turn.started(queued)` → `turn.started(running)` → `message.delta*` → `turn.finished`；id 连续；终态后无该 turn 事件 |
+| `TestContractSSEToolEventSequence` | 工具循环中 `tool.started`/`tool.finished` 按 call id 配对且顺序正确，`turn.finished` 最后 |
 | `TestContractSSEReconnectAfterBreak` | 读到首个 delta 后断开连接；turn 继续完成；用 `Last-Event-ID` 重连，校验事件 id 连续、文本无缺口、`turn.finished` 可回放、落盘 assistant 一致 |
 | `TestContractSSERejectsInvalidLastEventID` | 非法 `Last-Event-ID` 返回 400 + 统一错误体 |
 | `TestContractCancelPropagatesToProvider` | provider 在首个 delta 后阻塞；`POST /cancel` 返回 `cancelled_turns>=1`；provider 观察到 ctx 取消；部分 assistant 文本落库；turn 落盘 `cancelled`；session 回 `idle`；SSE 收到该 turn 的 `turn.finished` |
+| `TestContractCancelStopsLateProviderOutput` | provider 忽略取消并尝试继续输出；取消后不再出现 `message.delta`，落库只含取消前文本 |
+| `TestContractCancelQueuedTurnProducesNoOutput` | running+queued 同时取消；queued turn 无 running/delta/assistant 输出，`cancelled_turns` 覆盖两者 |
 | `TestContractTurnFailureSurfacesErrorCode` | provider 返回 `rate_limit` → turn `failed`、`error_code=rate_limit`、SSE 一致 |
 | `TestContractToolLoopEndToEnd` | write_file → read_file → 最终答复；文件内容、消息顺序、tool 结果、usage、审计链全部断言 |
 | `TestCancelCountsRunningAndQueuedTurns` | 1 个 running + 2 个 queued turn 取消后全部落盘 `cancelled`，返回值覆盖 3 个 turn，session 回 `idle` |
