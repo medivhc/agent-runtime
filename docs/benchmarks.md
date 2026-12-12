@@ -44,6 +44,8 @@ P8 的对照需要同一份压测器驱动两个不同版本的二进制，因�
 > **P11 追加（10 轮交替）**：同一 v0.4.0 对照下 create 吞吐为 1014.7 vs 562.2 creates/s
 > （-44.6%），P95 20.82 vs 65.76 ms；并发同 key 重试在响应上幂等，但会在库里落多个
 > session（32 请求最坏 32 个、64 请求最坏 55 个）。详见 §7。
+> **P12 修复（2026-12-12）**：并发同 key 已用进程内 key gate 串行化，10 轮复测
+> `duplicate_sessions` 全为 0，见 §8。
 
 ---
 
@@ -374,9 +376,10 @@ diff 32 concurrency: 4  25 31 4  3  17 1  1  21 14
   session 并写审计；`Put` 只有一个赢家，输家回放/返回 409，但已发生的副作用不会回滚。
 - 结果取决于调度：32 并发中位落 28 个，64 并发中位只落 2 个（10 轮中有 6 轮只落 1 个），
   但最坏一轮 64 请求落 55 个。不能用“通常只落一个”来掩盖竞态。
-- 修复方向（不在本分支实施）：按 key 做进程内 singleflight/互斥，或在执行 handler 前
-  先用 `INSERT` 预留 key；同时补一个并发同 key 的契约测试。多进程部署需要数据库级
-  预留或唯一约束。
+- **P12 已修复**：按 key 做进程内互斥（`internal/api/idempotency.go` 的 `keyGate`），
+  取得 key 的独占权后再 `Get` → 执行 handler → `Put`；另加确定性复现测试和 32 并发
+  真实 create 测试。P12 复测所有幂等场景的 `duplicate_sessions` 均为 0，见 §8。
+  多进程部署仍需要数据库级预留或唯一约束。
 
 ### 7.4 复现
 
@@ -393,8 +396,48 @@ bench-regression -bin ./agent-runtime -mode idem -sessions 32 -concurrency 32 \
 
 ---
 
-## 8. 变更记录
+## 8. P12：并发幂等修复（2026-12-12）
 
+修复点在 `internal/api/idempotency.go`：
+
+- `Server.idemGates`（`keyGate`）按 `Idempotency-Key` 串行化 in-flight 请求；
+- 第一个请求完成 `Get` → handler → `Put` 后才释放 key，后续请求再 `Get` 时直接回放
+  第一个响应（或按不同 body 返回 409）；
+- gate 用引用计数，最后一个等待者离开时删除 key，避免 map 随历史 key 无限增长；
+- 等待期间响应 `ctx` 取消，不把已断开的请求继续排进 handler。
+
+测试：
+
+- `internal/api/idempotency_concurrency_test.go`：用阻塞式 fake store 让两个请求都
+  在 `Get` 处观察到 miss。修复前 handler 执行 2 次、只剩 1 条响应记录；修复后
+  handler 执行 1 次，第二个请求回放同一 body。
+- `internal/api/idempotency_integration_test.go`：32 个并发真实
+  `POST /v1/sessions` 共享一个 key，断言 201、同一个 session id，且按 title 统计
+  只有 1 个 session。
+
+复测（`TRIALS=10 bench/idempotency/run.sh`，同一套 harness）：
+
+| 场景 | 请求数 | 201 | 409 | 不同响应 id | DB 中 session 数 | 重复 session 数 | 请求 P50 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| same key / same body，8 并发 | 8 | 8 | 0 | 1 | 1（1–1） | **0（0–0）** | 1.58 ms |
+| same key / same body，32 并发 | 32 | 32 | 0 | 1 | 1（1–1） | **0（0–0）** | 4.92 ms |
+| same key / same body，64 并发 | 64 | 64 | 0 | 1 | 1（1–1） | **0（0–0）** | 10.08 ms |
+| same key / different body，32 并发 | 32 | 1 | 31 | 1 | 1（1–1） | **0（0–0）** | 5.14 ms |
+
+10 轮中每个场景的 `sessions_in_db` 和 `duplicate_sessions` 的 min/max 都是 1/0。
+同 key 请求现在被串行化，P50 随并发数增长（1.58 → 4.92 → 10.08 ms），这是正确性
+要求的代价；不同 key 的 create 不受这把锁影响。
+
+已知边界：`keyGate` 只覆盖单个 server 进程。多个 `agent-runtime serve` 进程共享同一
+SQLite 文件时，仍需要数据库级占位（例如先 `INSERT` 一个 pending key）或唯一约束。
+当前支持的部署是每个 data dir 一个 serve 进程，因此本修复覆盖产品路径。
+
+---
+
+## 9. 变更记录
+
+- **P12（2026-12-12）**：修复并发同 key create 的 check-then-act 重复落库；
+  新增 `keyGate`、确定性复现测试与 32 并发集成测试，10 轮复测重复数归零。
 - **P11（2026-12-12）**：`bench/regression` 增加 `idem` 模式与 `bench/idempotency` 套件，
   在 `72176eb` 上量化 create 的审计/幂等成本，并复现并发同 key 重复落库；
   同时给 `examples/acceptance` 增加 `ACCEPTANCE_SANDBOX=1` 路径，记录 15/15 沙箱验收。

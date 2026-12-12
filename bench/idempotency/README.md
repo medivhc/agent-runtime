@@ -43,6 +43,7 @@ $OUT/rounds/            # 交互交替的逐轮 JSON
 - `sessions_in_db`：`GET /v1/sessions` 的真实落库数。
 - `duplicate_sessions`：`max(0, sessions_in_db - 1)`。理想值应为 0。
 
-P11 的实测结果与根因分析见 [`docs/benchmarks.md`](../../docs/benchmarks.md) §7：
-并发同 key 请求在响应上幂等（同一 id / 201 或 409），但可能各自创建会话；
-这是 `internal/api/idempotency.go` 的 check-then-act 竞态，不是压测器误报。
+P11 在该套件上复现了并发同 key 重复落库；P12 已用进程内 `keyGate`
+（`internal/api/idempotency.go`）修复，10 轮复测 `duplicate_sessions` 均为 0。
+若再次出现非零，先检查 key gate 是否覆盖该请求路径；多进程共享 SQLite 仍需数据库级预留。
+实测记录见 [`docs/benchmarks.md`](../../docs/benchmarks.md) §7（缺陷）与 §8（修复）。

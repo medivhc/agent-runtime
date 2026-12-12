@@ -58,6 +58,10 @@ type Server struct {
 
 	quotaMu      sync.Mutex
 	clientActive map[string]int
+
+	// idemGates serializes in-flight requests that share an Idempotency-Key.
+	// It closes the Get -> handler -> Put race within one process.
+	idemGates keyGate
 }
 
 // New builds the API server and registers the DESIGN §8.2 routes.
