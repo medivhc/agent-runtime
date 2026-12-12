@@ -25,6 +25,11 @@ type AuditEventRow struct {
 }
 
 // IdempotencyRow is a persisted POST response keyed by Idempotency-Key.
+//
+// State is "pending" while the first caller is running the handler and
+// "complete" once ResponseCode/ResponseBody have been filled in. A pending row
+// is a storage-level reservation: its primary key prevents another caller
+// (including one in another process) from running the same side effect.
 type IdempotencyRow struct {
 	Key          string
 	Method       string
@@ -34,7 +39,14 @@ type IdempotencyRow struct {
 	ResponseBody string
 	CreatedAt    string
 	ExpiresAt    string
+	State        string
 }
+
+// Idempotency states persisted in idempotency_keys.state.
+const (
+	IdempotencyPending  = "pending"
+	IdempotencyComplete = "complete"
+)
 
 // UsageRow is the aggregate provider usage for one session.
 type UsageRow struct {
@@ -247,9 +259,9 @@ func scanAuditRow(scanner interface{ Scan(...any) error }) (AuditEventRow, error
 func (s *Store) GetIdempotency(ctx context.Context, key string) (IdempotencyRow, error) {
 	var r IdempotencyRow
 	err := s.db.QueryRowContext(ctx, `
-		SELECT key, method, path, request_hash, response_code, response_body, created_at, expires_at
+		SELECT key, method, path, request_hash, response_code, response_body, created_at, expires_at, state
 		FROM idempotency_keys WHERE key = ?`, key).Scan(
-		&r.Key, &r.Method, &r.Path, &r.RequestHash, &r.ResponseCode, &r.ResponseBody, &r.CreatedAt, &r.ExpiresAt,
+		&r.Key, &r.Method, &r.Path, &r.RequestHash, &r.ResponseCode, &r.ResponseBody, &r.CreatedAt, &r.ExpiresAt, &r.State,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return IdempotencyRow{}, ErrNotFound
@@ -260,23 +272,73 @@ func (s *Store) GetIdempotency(ctx context.Context, key string) (IdempotencyRow,
 	return r, nil
 }
 
-// PutIdempotency inserts a record if the key is unused. It reports whether
-// this caller won the insert.
-func (s *Store) PutIdempotency(ctx context.Context, r IdempotencyRow) (bool, error) {
+// ReserveIdempotency atomically claims an unused or expired key and inserts a
+// pending row. It reports whether this caller won the reservation.
+//
+// The INSERT ... ON CONFLICT DO UPDATE ... WHERE form makes expiration and
+// reservation one statement, so two processes that both observed an expired
+// row cannot delete each other's fresh reservation. An unexpired pending or
+// complete row is left untouched and the caller must read it and wait or
+// replay.
+func (s *Store) ReserveIdempotency(ctx context.Context, r IdempotencyRow) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO idempotency_keys (
-			key, method, path, request_hash, response_code, response_body, created_at, expires_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Key, r.Method, r.Path, r.RequestHash, r.ResponseCode, r.ResponseBody, r.CreatedAt, r.ExpiresAt,
+		INSERT INTO idempotency_keys (
+			key, method, path, request_hash, response_code, response_body, created_at, expires_at, state
+		) VALUES (?, ?, ?, ?, 0, '', ?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET
+			method = excluded.method,
+			path = excluded.path,
+			request_hash = excluded.request_hash,
+			response_code = 0,
+			response_body = '',
+			created_at = excluded.created_at,
+			expires_at = excluded.expires_at,
+			state = excluded.state
+		WHERE idempotency_keys.expires_at <= excluded.created_at`,
+		r.Key, r.Method, r.Path, r.RequestHash, r.CreatedAt, r.ExpiresAt, IdempotencyPending,
 	)
 	if err != nil {
-		return false, fmt.Errorf("store: put idempotency key: %w", err)
+		return false, fmt.Errorf("store: reserve idempotency key: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// CompleteIdempotency fills in the first response for a reservation owned by
+// this caller. It reports false if the reservation is gone or was replaced.
+func (s *Store) CompleteIdempotency(ctx context.Context, r IdempotencyRow) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE idempotency_keys
+		SET response_code = ?, response_body = ?, state = ?
+		WHERE key = ? AND state = ? AND request_hash = ? AND created_at = ?`,
+		r.ResponseCode, r.ResponseBody, IdempotencyComplete,
+		r.Key, IdempotencyPending, r.RequestHash, r.CreatedAt,
+	)
+	if err != nil {
+		return false, fmt.Errorf("store: complete idempotency key: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ReleaseIdempotency removes a pending reservation whose handler failed. It
+// only deletes the caller's own reservation so a newer one is never removed.
+func (s *Store) ReleaseIdempotency(ctx context.Context, r IdempotencyRow) error {
+	_, err := s.db.ExecContext(ctx, `
+		DELETE FROM idempotency_keys
+		WHERE key = ? AND state = ? AND request_hash = ? AND created_at = ?`,
+		r.Key, IdempotencyPending, r.RequestHash, r.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("store: release idempotency key: %w", err)
+	}
+	return nil
 }
 
 // DeleteIdempotency removes an expired record.

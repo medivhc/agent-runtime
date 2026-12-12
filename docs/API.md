@@ -163,6 +163,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 - key 的作用域是 method + path；同一 key 不能跨端点复用。
 - 保留时间 **建议** 24 小时（schema `idempotency_keys.expires_at` 已预留）。
 - 幂等命中不应重复入队 turn，也不应重复产生副作用。
+- 并发同 key 同 body 在进程内由单飞合并为一次执行；跨进程由 SQLite pending
+  预留保证只有一个 handler 能执行，其他请求等待后复用首个响应。
 
 ### 3.2 分页
 

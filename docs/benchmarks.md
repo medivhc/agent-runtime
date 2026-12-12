@@ -380,6 +380,8 @@ diff 32 concurrency: 4  25 31 4  3  17 1  1  21 14
   取得 key 的独占权后再 `Get` → 执行 handler → `Put`；另加确定性复现测试和 32 并发
   真实 create 测试。P12 复测所有幂等场景的 `duplicate_sessions` 均为 0，见 §8。
   多进程部署仍需要数据库级预留或唯一约束。
+- **P17 已替换 P12 的 keyGate**：进程内单飞 + `idempotency_keys` pending 预留，
+  多进程共享 SQLite 时也只执行一次 handler；同 key 并发 P50 进一步下降，见 §8.1。
 
 ### 7.4 复现
 
@@ -432,10 +434,61 @@ bench-regression -bin ./agent-runtime -mode idem -sessions 32 -concurrency 32 \
 SQLite 文件时，仍需要数据库级占位（例如先 `INSERT` 一个 pending key）或唯一约束。
 当前支持的部署是每个 data dir 一个 serve 进程，因此本修复覆盖产品路径。
 
+### 8.1 P17：单飞 + 数据库预留（2026-12-12）
+
+P17 删除 `keyGate`，把并发幂等拆成两层：
+
+1. **进程内单飞**：`Server.idemFlights` 以 `Idempotency-Key + method + path + body
+   hash` 为 flight key。完全相同的 in-flight 请求只执行一次 handler，其余请求等待
+   并复用同一个结果；不同 body 不合并，直接进入下一层。
+2. **数据库预留**：`idempotency_keys` 新增 `state`（`pending` / `complete`）。
+   `ReserveIdempotency` 用主键唯一约束原子插入 pending 行；冲突者轮询读取，赢家
+   执行 handler 后 `CompleteIdempotency` 填入首个响应。过期行由同一条
+   `INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at <= now` 原子替换，避免两个
+   进程同时删除过期行后互相覆盖。handler 返回 5xx 时 `ReleaseIdempotency` 只删除
+   自己的 pending 预留，让重试可以重新执行。
+
+因此多进程共享同一 SQLite 文件时，也只有一个 handler 能拿到 pending 预留；其他
+进程等待后回放同一响应。不同 body 的请求读到 pending/complete 的 request hash
+不一致时立即返回 409 `idempotency_conflict`，不会执行第二个 handler。
+
+测试：
+
+- `internal/api/idempotency_concurrency_test.go`：同 key 同 body 16 并发只执行一次
+  handler；同 key 不同 body 16 并发得到 1×201 + 15×409；两个独立 `store.Open`
+  连接（模拟两个 server 进程）共享同一 DB，32 并发仍只执行一次 handler。
+- `internal/api/idempotency_integration_test.go`：新增 32 并发、同 key 不同 body 的
+  真实 `POST /v1/sessions`，断言 1×201 + 31×409，且按 title 前缀统计只落 1 个 session。
+- `internal/store/idempotency_test.go`：覆盖 pending → complete、过期行替换、以及
+  release 只能删除自己的预留。
+
+10 轮 `TRIALS=10 bench/idempotency/run.sh` 复测（同一套 harness）：
+
+| 场景 | 请求数 | 201 | 409 | 不同响应 id | DB 中 session 数 | 重复 session 数 | 请求 P50（P12 → P17） | 变化 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| same key / same body，8 并发 | 8 | 8 | 0 | 1 | 1（1–1） | **0（0–0）** | 1.58 → **1.05 ms** | -34% |
+| same key / same body，32 并发 | 32 | 32 | 0 | 1 | 1（1–1） | **0（0–0）** | 4.92 → **3.39 ms** | -31% |
+| same key / same body，64 并发 | 64 | 64 | 0 | 1 | 1（1–1） | **0（0–0）** | 10.08 → **5.51 ms** | -45% |
+| same key / different body，32 并发 | 32 | 1 | 31 | 1 | 1（1–1） | **0（0–0）** | 5.14 → **4.47 ms** | -13% |
+
+所有 10 轮中每个场景的 `sessions_in_db` 和 `duplicate_sessions` 的 min/max 都是 1/0。
+直接用 `bench-regression -mode=idem` 复跑 32 并发，same body P50=3.58 ms、diff body
+P50=4.05 ms，与上表一致。
+
+P50 仍随并发数缓慢上升，但不再是 P12 的按 key 串行等待：handler 和 session 创建只
+发生一次，单飞 follower 也不再逐条写 `idempotency.replay` 审计；剩余增长主要来自
+每个请求仍会同步写一条 `api.request` 审计（SQLite 单写连接）。换句话说，曲线反映
+的是审计吞吐，而不是幂等串行化。多进程部署的正确性由 pending 预留保证，进程内单飞
+只是把同进程的重复等待收敛成一次。
+
 ---
 
 ## 9. 变更记录
 
+- **P17（2026-12-12）**：用进程内单飞 + `idempotency_keys` pending 预留替换 P12 的
+  `keyGate`，删除按 key 的进程内串行等待；新增跨 SQLite 连接/跨 server 并发测试、
+  同 key 不同 body 32 并发集成测试，10 轮复测重复数仍为 0，同 key P50 从
+  1.58/4.92/10.08 ms 降到 1.05/3.39/5.51 ms（8/32/64 并发），见 §8.1。
 - **P12（2026-12-12）**：修复并发同 key create 的 check-then-act 重复落库；
   新增 `keyGate`、确定性复现测试与 32 并发集成测试，10 轮复测重复数归零。
 - **P11（2026-12-12）**：`bench/regression` 增加 `idem` 模式与 `bench/idempotency` 套件，
