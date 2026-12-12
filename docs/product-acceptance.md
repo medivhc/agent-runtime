@@ -1,0 +1,309 @@
+# v0.7.0 产品视角验收报告（P9）
+
+> 验收对象：`72176eb`（`Merge p8-bench-regression into main`，`VERSION=0.7.0`）
+> 验收日期：2026-12-12（UTC 05:17–05:19）
+> 分支：`p9-product-acceptance`（基于 `origin/main`）
+> 结论：**通过**。安装/诊断、HTTP + SSE + 工具 + 审计、GA 安全面、严格契约测试
+> 全部通过；性能基线见 [`docs/benchmarks.md`](./benchmarks.md)。
+>
+> 本文是**可执行证据的快照**，不替代 [`docs/ga-checklist.md`](./ga-checklist.md)
+> 的人工签字，也不替代真实模型/真实网络下的用户验收。
+
+---
+
+## 1. 验收结论
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 安装、版本、诊断 | `make quickstart` | **PASS** | `doctor` 必需项全过，schema v2，token 0600 |
+| HTTP + SSE + 工具 + 审计 | `make acceptance` | **PASS（12/12 checks）** | `acceptance-report.{json,md}`（本次实际在 `/tmp/opencode/p9-out/acceptance/`） |
+| GA 安全面 / 多客户端 / 配额 / 轮换 | `make release-demo` | **PASS（18/18 checks）**，`expected output: MATCH` | `out/release-demo/release-demo.json` |
+| 严格契约套件 | `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract\|Fail' -count=1` | **ok** | `internal/api` 5.4s |
+| 首 token / 并发吞吐 | `TRIALS=5 bench/regression/run.sh` | **已测量** | [`docs/benchmarks.md`](./benchmarks.md) |
+
+产品视角的一句话结论：
+
+- **单用户和 8 并发小团队场景可以按 v0.7.0 交付**：首 token P50 相对 v0.4.0 仅
+  +2.8% / +4.6%，在共享主机噪声内。
+- **32 并发扇出需要按场景评估**：P50 TTFT 从 52.5 ms 升到 88.0 ms，但 P95 从
+  112.4 ms 降到 95.7 ms，长尾更稳；吞吐下降约 15%。
+- **创建会话是当前最明显的成本点**：相对 v0.4.0 吞吐下降约 77%，原因是每次
+  `POST /v1/sessions` 都写 `session.create` 审计事件。审计链是 GA 的产品能力，
+  因此这是“可审计性换吞吐”的已知取舍，不是存储层故障。
+
+---
+
+## 2. 环境与方法
+
+| 项 | 值 |
+|---|---|
+| 主机 | `xc-pc-linux`，共享开发机（非独占） |
+| CPU / 内存 | Intel i7-12700，20 逻辑 CPU / 31 GiB |
+| OS / 内核 | Linux 5.15.0-139-generic x86_64 |
+| Go | `go1.23.1 linux/amd64`（模块声明 `go 1.22`） |
+| 被测 commit | `72176eb` |
+| 版本 | `VERSION=0.7.0`；release 构建注入 `0.7.0 (72176eb)`，schema v2 |
+| Provider | 仓库自带确定性 mock OpenAI 服务；**无 API key、无外网** |
+| 采集时负载 | `load average` ≈ 1.4–3.2；期间有其他 worker 突发 |
+
+验收脚本会自行构建真实二进制、启动真实 `agent-runtime serve`、真实 SQLite 和
+真实 HTTP/SSE 栈；mock 只替代上游模型。因此覆盖的是路由、鉴权、状态机、落盘、
+SSE hub、工具执行和审计链，而不是 mock 出来的 HTTP 层。
+
+为避免与其他并行 worker 抢端口，本次使用非默认端口：
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+
+# 1) 安装 / 诊断
+make quickstart
+
+# 2) 严格契约
+AGENT_RUNTIME_CONTRACT_STRICT=1 \
+  go test ./internal/api -run 'Contract|Fail' -count=1
+
+# 3) 一键验收（API + SSE 断线重连 + 工具 + 审计）
+ACCEPTANCE_OUT=out/acceptance \
+ACCEPTANCE_AGENT_PORT=17619 ACCEPTANCE_MOCK_PORT=17620 \
+  make acceptance
+
+# 4) GA 发布演示（多客户端 / 配额 / 令牌轮换）
+RELEASE_DEMO_AGENT_PORT=17629 RELEASE_DEMO_MOCK_PORT=17630 \
+  make release-demo
+
+# 5) 性能基线（5 轮交替）
+TRIALS=5 bench/regression/run.sh
+```
+
+> `release-demo` 的 `--check` 会把报告路径写进摘要并与
+> `examples/release-demo/expected-output.txt` 逐行比较。若设置
+> `RELEASE_DEMO_OUT` 到非默认目录，18 项检查仍会通过，但路径行会不同、
+> `expected output: MISMATCH`，这是预期行为；要跑 `--check` 请使用默认
+> `out/release-demo`。
+
+---
+
+## 3. 用户旅程验收
+
+### J1 安装、版本与诊断
+
+`make quickstart` 按 README 的安装路径构建并执行 `version` / `doctor`：
+
+```text
+0.7.0-dev
+[ok]   config loaded
+[ok]   database: sqlite ok, schema v2
+[ok]   api token: .../api-token (1 token(s), 1 client(s))
+[ok]   workspace_root: ...
+[warn] provider: not configured; serve runs recovery-only and `run` will refuse to start
+[warn] sandbox: disabled; tools run without process isolation
+quickstart: PASS
+```
+
+`0.7.0-dev` 是普通 `go build` 的默认版本号；release 构建会通过 ldflags 注入
+`0.7.0 (<commit>)`。两条 warning 是未配置 provider / 未启用沙箱时的预期提示，
+不是失败项。token 文件权限验证为 `600`。
+
+### J2 鉴权与多客户端隔离
+
+`make release-demo` 覆盖：
+
+- 默认 token 文件权限 `0600`；
+- 无 Authorization 请求返回 `401`；
+- `client_id:token` 多客户端 token（`default` + `ci`）均可鉴权；
+- 用 `ci` 创建的会话，`client_id` 归属正确。
+
+结果：全部 PASS。
+
+### J3 会话、流式首 token 与工具循环
+
+`make acceptance` 用真实 turn loop 跑通：
+
+```text
+session.create  PASS
+turn.submit     PASS
+sse.first_delta PASS  id=5
+turn.completed  PASS
+messages        PASS  4 messages
+workspace       PASS  hello.txt: "hello from agent-runtime demo"
+```
+
+模型回复经 `write_file` 工具落盘，最终文本为：
+
+```text
+已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。
+```
+
+说明：模型增量经 SSE 实时到达，工具调用完成后再继续同一 turn，最终消息和
+工作区产物一致。
+
+### J4 SSE 断线续传
+
+验收客户端在首个 delta 后主动断开，再用 `Last-Event-ID` 重连：
+
+| 观测 | 值 |
+|---|---|
+| First event id | 5 |
+| Last event id | 8 |
+| Events before break | 5 |
+| Replayed events | 3（ids 6..8） |
+| Replay truncated | false |
+| Reconstructed text | 与最终 assistant 消息完全一致 |
+
+结果：PASS。未出现缺口或重复；未触发截断标记。
+
+### J5 持久化、usage 与审计链
+
+- `messages`：4 条消息，assistant 文本与 SSE 重建结果一致；
+- `usage`：release demo 断言已记录；
+- `audit.list`：6 条事件覆盖完整 turn 生命周期；
+- `audit.verify`：哈希链校验通过，共检查 17 条事件。
+
+结果：PASS。
+
+### J6 每客户端配额与资源释放
+
+`make release-demo` 对 `max_concurrent_requests_per_client` 做了正反两面验证：
+
+| 检查 | 结果 |
+|---|---|
+| 超限请求返回 `429 client_quota_exceeded` | PASS |
+| 另一个客户端配额不受影响 | PASS |
+| SSE 断开后 HTTP 配额立即释放 | PASS |
+
+结果：PASS。配额按客户端隔离，且不会因流式连接泄漏槽位。
+
+### J7 发布元数据与令牌轮换
+
+- `GET /v1/version` 返回 `schema_version=2`，与构建元数据一致；
+- `token rotate` 的 overlap 窗口内旧 token 仍有效；
+- `keep=1` 后旧 token 被退休。
+
+结果：PASS。
+
+### J8 性能与容量
+
+5 轮 baseline/current 逐轮交替的中位数（完整方法与轮间范围见
+[`docs/benchmarks.md`](./benchmarks.md)）：
+
+| 场景 | 指标 | v0.4.0 baseline | v0.7.0 current | 变化 |
+|---|---|---:|---:|---:|
+| 单会话流式 | TTFT P50 | 11.87 ms | 12.20 ms | +2.8% |
+| 8 并发流式 | TTFT P50 | 19.13 ms | 20.01 ms | +4.6% |
+| 8 并发流式 | 吞吐 P50 | 125.0 turns/s | 121.5 turns/s | -2.8% |
+| 32 并发流式 | TTFT P50 | 52.48 ms | 88.02 ms | +67.7% |
+| 32 并发流式 | TTFT P95 | 112.42 ms | 95.68 ms | **-14.9%** |
+| 32 并发流式 | 吞吐 P50 | 202.2 turns/s | 171.5 turns/s | -15.1% |
+| 会话创建（64 / 16 并发） | 吞吐 P50 | 4561.7 creates/s | 1055.8 creates/s | -76.9% |
+| 会话创建（64 / 16 并发） | P95 | 4.90 ms | 48.65 ms | +893% |
+
+产品解读：
+
+- **交互式 1:1 / 小团队 8 并发**：首 token 无明显回归，可以直接按 v0.7.0 交付。
+- **32 并发扇出**：中位延迟上移，但 P95 更紧；适合“总量优先、长尾稳定”的批处理，
+  不适合把 P50 作为硬 SLA 的实时场景。
+- **创建密集的 onboarding / 多租户批量建会话**：约 1k creates/s，且 P95 明显变长。
+  这是审计事件带来的成本；如果产品目标是更高的创建速率，需要单独立项优化审计写路径，
+  不应在本报告中被当作“已解决”。
+- P7 默认配额（全局 8、每客户端 4 sessions / 16 requests）下单客户端 8 并发吞吐
+  约 67.7 turns/s，是策略选择，不是运行时回归。
+
+---
+
+## 4. 检查明细
+
+### 4.1 `make acceptance`：12/12
+
+| Check | Result | Detail |
+|---|---|---|
+| healthz | PASS | `GET /v1/healthz` returned ok |
+| version | PASS | `0.7.0 (72176eb)` schema v2 |
+| session.create | PASS | `ses_c2723e35...` |
+| turn.submit | PASS | `turn_1fd24db6...` |
+| sse.first_delta | PASS | `id=5` |
+| sse.break | PASS | 首个 delta 后主动断开 |
+| turn.completed | PASS | 同一 turn 完成 |
+| sse.reconnect | PASS | `Last-Event-ID=5` 回放 3 条，ids 6..8 |
+| messages | PASS | 4 条消息，assistant 文本一致 |
+| workspace | PASS | `hello.txt` 内容正确 |
+| audit.list | PASS | 6 条事件覆盖 turn 生命周期 |
+| audit.verify | PASS | 哈希链通过，17 条事件 |
+
+### 4.2 `make release-demo`：18/18
+
+分组结果：
+
+- build/start：version、healthz、token 0600、401、schema v2；
+- multi-client：`ci` token 可鉴权、会话归属 `ci`；
+- turn/SSE：`turn.finished`、`write_file` 产物、assistant 落库、usage、审计链；
+- quota：429 `client_quota_exceeded`、其他客户端独立、断连释放；
+- rotation：overlap 内旧 token 有效、`keep=1` 退休旧 token；
+- report：JSON 报告写出，`expected output: MATCH`。
+
+### 4.3 严格契约
+
+```text
+AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract|Fail' -count=1
+ok  github.com/medivhc/agent-runtime/internal/api  5.385s
+```
+
+没有 skip 分支；鉴权、错误体、幂等冲突、SSE、工具循环、审计等契约项均执行。
+
+---
+
+## 5. 未覆盖与风险
+
+| 风险 | 说明 | 建议 |
+|---|---|---|
+| 真实模型差异 | 使用确定性 mock，不覆盖真实 provider 的首包排队、tokenizer、限流和网络抖动 | 上线前用目标 provider 做小流量金丝雀 |
+| 沙箱未在本轮启用 | acceptance / release-demo 均设置 `sandbox.enabled=false`；沙箱行为由单测和 `examples/demo` 覆盖 | 目标环境启用后补一次带 Landlock/rlimit 的验收 |
+| 单机单进程 | 未覆盖多实例、共享 SQLite、反向代理/多副本 | 水平扩展前做多进程与代理场景压测 |
+| 性能绝对值 | 共享主机、负载波动；P8 已用 5 轮交替 + 中位数降低偏差 | 跨天/跨机器比较时重跑 `bench/regression` |
+| 创建吞吐 | 相对 v0.4.0 下降约 77%，P95 约 49 ms | 若创建是主路径，单独立项优化审计写路径 |
+| 并发幂等 | 现有契约覆盖同 key 不同 body 的 `409`，本轮未专门压测并发同 key 竞态 | 增加并发 idempotency 压测/契约用例 |
+| 长稳 | 未做 24h soak、内存增长、SQLite 文件膨胀观测 | GA 后按运维周期补 soak |
+
+---
+
+## 6. 产物与复现
+
+本次验收产物（`out/` 已被 `.gitignore` 忽略，不随分支提交）：
+
+```text
+# make acceptance（本次用 ACCEPTANCE_OUT 指到 /tmp）
+/tmp/opencode/p9-out/acceptance/
+  acceptance-report.json
+  acceptance-report.md
+
+# make release-demo（默认 out/release-demo）
+out/release-demo/
+  release-demo.json
+  release-demo-summary.txt
+```
+
+复现时注意：
+
+1. `make acceptance` 默认端口 `17419/17420`，冲突时用
+   `ACCEPTANCE_AGENT_PORT` / `ACCEPTANCE_MOCK_PORT`。
+2. `make release-demo` 默认端口 `17519/17520`，冲突时用
+   `RELEASE_DEMO_AGENT_PORT` / `RELEASE_DEMO_MOCK_PORT`。
+3. `release-demo --check` 需要默认输出目录；自定义 `RELEASE_DEMO_OUT` 会导致
+   摘要中的报告路径不同，从而 `MISMATCH`。
+4. 性能基线单独运行 `TRIALS=5 bench/regression/run.sh`，其结果目录默认在
+   `/tmp/opencode/p8-bench-results`。
+
+---
+
+## 7. 结论与建议
+
+在 `72176eb` 上，v0.7.0 的**产品可执行路径**已经闭环：安装诊断、鉴权、多客户端、
+会话与流式 turn、工具落盘、SSE 断线续传、usage、审计链、配额与令牌轮换均有真实
+进程级证据。严格契约测试全绿，性能回归有可复现基线和明确的取舍记录。
+
+建议：
+
+1. 将本报告与 `out/acceptance/acceptance-report.json`、
+   `out/release-demo/release-demo.json`、`docs/benchmarks.md` 一起归档到发布记录。
+2. 真实 provider 和启用沙箱的目标环境各补一次小流量验收。
+3. 若创建会话是核心路径，单独立项处理审计写吞吐；不要把它误判为存储层回归。
+4. 对 32 并发扇出场景，以 P95/P99 和总吞吐作为验收指标，不只看 P50。

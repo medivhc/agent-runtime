@@ -96,6 +96,10 @@ out/acceptance/acceptance-report.md
 可用 `ACCEPTANCE_OUT`、`ACCEPTANCE_AGENT_PORT`、`ACCEPTANCE_MOCK_PORT`、
 `ACCEPTANCE_DELAY`、`ACCEPTANCE_KEEP=1` 调整。
 
+最近一次产品视角验收记录（环境、逐项证据、未覆盖风险）见
+[`docs/product-acceptance.md`](./product-acceptance.md)；性能基线见
+[`docs/benchmarks.md`](./benchmarks.md)。
+
 ## 4.1 发布演示（v0.7.0 GA）
 
 `make release-demo` 调用

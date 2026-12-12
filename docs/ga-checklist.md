@@ -69,6 +69,9 @@
 - [ ] README、`docs/API.md`、`docs/config.md`、`docs/release.md` 与实现一致
 - [ ] 发布说明（`RELEASE_NOTES.md`）列出破坏性变更、升级步骤与回滚步骤
 - [ ] 回滚路径已按 `docs/upgrade.md` 演练，并保留升级前快照与旧二进制
+- [ ] 可执行证据归档：`make acceptance` / `make release-demo` 报告、
+      [`docs/benchmarks.md`](./benchmarks.md) 与
+      [`docs/product-acceptance.md`](./product-acceptance.md) 一并附在发布记录中
 
 ## 7. 运行与安全
 
