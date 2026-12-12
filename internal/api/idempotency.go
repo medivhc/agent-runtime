@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
@@ -89,6 +90,63 @@ func (s *sqlIdempotencyStore) Delete(ctx context.Context, key string) error {
 	return s.st.DeleteIdempotency(ctx, key)
 }
 
+// keyGate serializes work for one Idempotency-Key within a process.
+//
+// Without it, concurrent callers can all Get a miss, all run the handler (and
+// create a session), and only one Put wins. The losers replay the winner's
+// response, so callers cannot see the duplicate side effects.
+//
+// Entries are reference counted and removed when the last caller leaves, so
+// the map does not grow with the number of keys ever seen. Multi-process
+// deployments still need a database-level reservation; the supported
+// deployment uses one server process per SQLite database.
+type keyGate struct {
+	mu sync.Mutex
+	m  map[string]*keyGateEntry
+}
+
+type keyGateEntry struct {
+	token chan struct{}
+	refs  int
+}
+
+// acquire blocks until the key is free or ctx is cancelled. The returned
+// release function must be called exactly once.
+func (g *keyGate) acquire(ctx context.Context, key string) (func(), error) {
+	g.mu.Lock()
+	if g.m == nil {
+		g.m = make(map[string]*keyGateEntry)
+	}
+	e := g.m[key]
+	if e == nil {
+		e = &keyGateEntry{token: make(chan struct{}, 1)}
+		e.token <- struct{}{}
+		g.m[key] = e
+	}
+	e.refs++
+	g.mu.Unlock()
+
+	dropRef := func() {
+		g.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(g.m, key)
+		}
+		g.mu.Unlock()
+	}
+
+	select {
+	case <-ctx.Done():
+		dropRef()
+		return nil, ctx.Err()
+	case <-e.token:
+		return func() {
+			e.token <- struct{}{}
+			dropRef()
+		}, nil
+	}
+}
+
 type captureWriter struct {
 	header http.Header
 	status int
@@ -132,8 +190,16 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		hash := requestHash(body)
-		now := s.now()
 
+		release, err := s.idemGates.acquire(r.Context(), key)
+		if err != nil {
+			// The caller went away while waiting for an in-flight request with
+			// the same key; there is no response left to write.
+			return
+		}
+		defer release()
+
+		now := s.now()
 		rec, found, err := s.deps.Idempotency.Get(r.Context(), key)
 		if err != nil {
 			s.fail(w, err)
