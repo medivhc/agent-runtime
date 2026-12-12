@@ -63,6 +63,7 @@ type Session struct {
 	Model         string
 	SystemPrompt  string
 	Workspace     string
+	ClientID      string
 	ParentSession string
 	Metadata      map[string]any
 	CreatedAt     time.Time
@@ -92,6 +93,11 @@ type CreateOptions struct {
 	Model        string
 	SystemPrompt string
 	Workspace    string
+	ClientID     string
 	ParentID     string
 	Metadata     map[string]any
 }
+
+// DefaultClientID is the client identity used when a caller does not supply
+// one (for example the local `run` CLI or pre-existing sessions).
+const DefaultClientID = "default"

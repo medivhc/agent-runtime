@@ -6,27 +6,27 @@
 
 | 位置 | 作用 |
 |---|---|
-| [`VERSION`](../VERSION) | 当前发布版本（语义化版本），例如 `0.6.0` |
+| [`VERSION`](../VERSION) | 当前发布版本（语义化版本），例如 `0.7.0` |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 按 Keep a Changelog 维护的变更记录 |
 | [`internal/buildinfo`](../internal/buildinfo/buildinfo.go) | 版本、commit、构建时间变量；由 `-ldflags -X` 注入 |
 
-`go build ./cmd/agent-runtime` 的默认版本是 `0.6.0-dev`，便于本地开发。
+`go build ./cmd/agent-runtime` 的默认版本是 `0.7.0-dev`，便于本地开发。
 发布构建通过 `Makefile` / `scripts/release.sh` 注入真实值：
 
 ```bash
 make build
 ./bin/agent-runtime version
-# 0.6.0 (abc1234) built 2026-12-12T01:23:45Z
+# 0.7.0 (abc1234) built 2026-12-12T01:23:45Z
 ```
 
 `serve` 的 `GET /v1/version` 返回同一组元数据：
 
 ```json
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "commit": "abc1234",
   "build_date": "2026-12-12T01:23:45Z",
-  "schema_version": 1
+  "schema_version": 2
 }
 ```
 
@@ -52,8 +52,8 @@ RELEASE_TARGETS="linux/amd64 darwin/arm64" make release
 
 ```text
 dist/
-  agent-runtime_0.6.0_linux_amd64.tar.gz
-  agent-runtime_0.6.0_linux_arm64.tar.gz
+  agent-runtime_0.7.0_linux_amd64.tar.gz
+  agent-runtime_0.7.0_linux_arm64.tar.gz
   ...
   SHA256SUMS
   release.json
@@ -101,3 +101,15 @@ out/acceptance/acceptance-report.md
 4. `make release`
 5. 归档 `dist/*.tar.gz`、`SHA256SUMS`、`release.json`
 6. 在目标机器上解压后运行 `agent-runtime version` 与 `agent-runtime doctor`
+
+## 6. GA 检查清单（P7）
+
+正式 GA 发布前必须逐项执行 [`docs/ga-checklist.md`](./ga-checklist.md)：
+
+- 鉴权：多客户端 token、热轮换、失败关闭、审计脱敏
+- 配额：全局 + 每客户端请求/会话并发，429 与排队行为
+- SSE：`Last-Event-ID` 窗口内/外、未来 id、非法 id、重连无丢失
+- 恢复：0.6 → 0.7 数据库升级、崩溃恢复幂等、备份演练
+- 产物：`make check`、`make acceptance`、`make release`、解压后 `doctor`
+
+清单中的签字表与候选 commit、验收报告、`release.json`、`SHA256SUMS` 一起归档。

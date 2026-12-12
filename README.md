@@ -77,7 +77,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 
 版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
 跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；发布流程与验收清单
-见 [`docs/release.md`](docs/release.md)。
+见 [`docs/release.md`](docs/release.md)，GA 准入门槛见
+[`docs/ga-checklist.md`](docs/ga-checklist.md)。
 
 ## 工具沙箱与 `run_command`
 

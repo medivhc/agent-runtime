@@ -37,6 +37,8 @@
   "limits": {
     "max_turns_per_session": 20,
     "max_concurrent_sessions": 8,
+    "max_concurrent_sessions_per_client": 4,
+    "max_concurrent_requests_per_client": 16,
     "max_context_bytes": 1048576,
     "max_tool_result_bytes": 65536,
     "max_request_body_bytes": 1048576

@@ -101,7 +101,9 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | 字段 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `max_turns_per_session` | int | `20` | 单会话最多执行多少个 turn |
-| `max_concurrent_sessions` | int | `8` | 同时运行的会话 worker 上限，超出排队 |
+| `max_concurrent_sessions` | int | `8` | 全局同时运行的会话 worker 上限，超出排队 |
+| `max_concurrent_sessions_per_client` | int | `4` | 单客户端同时运行的会话 worker 上限；`0` 禁用 |
+| `max_concurrent_requests_per_client` | int | `16` | 单客户端 in-flight HTTP 请求上限（含 SSE）；`0` 禁用 |
 | `max_context_bytes` | int | `1048576` | 送进模型的历史上下文上限 |
 | `max_tool_result_bytes` | int | `65536` | 单个工具结果回填上限 |
 | `max_request_body_bytes` | int64 | `1048576` | HTTP 请求体上限（超出返回 413） |
@@ -123,6 +125,8 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `AGENT_RUNTIME_PROVIDER_RETRY_MAX_BACKOFF` | `provider.retry_max_backoff` |
 | `AGENT_RUNTIME_PROVIDER_MAX_RETRIES` | `provider.max_retries` |
 | `AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS` | `limits.max_concurrent_sessions` |
+| `AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS_PER_CLIENT` | `limits.max_concurrent_sessions_per_client` |
+| `AGENT_RUNTIME_MAX_CONCURRENT_REQUESTS_PER_CLIENT` | `limits.max_concurrent_requests_per_client` |
 | `AGENT_RUNTIME_MAX_REQUEST_BODY` | `limits.max_request_body_bytes` |
 | `AGENT_RUNTIME_SANDBOX_ENABLED` | `sandbox.enabled` |
 | `AGENT_RUNTIME_SANDBOX_MAX_TIMEOUT` | `sandbox.max_timeout` |
@@ -136,10 +140,28 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST` | `sandbox.command_allowlist`（逗号分隔） |
 | `AGENT_RUNTIME_SANDBOX_ENV_ALLOWLIST` | `sandbox.env_allowlist`（逗号分隔） |
 
+## 3.1 API token 文件
+
+`<data_dir>/api-token` 必须是 `0600` 的普通文件（拒绝符号链接和更宽的权限）。格式：
+
+```text
+# 裸 token = default 客户端；用于兼容旧版本
+0123456789abcdef...（至少 32 字节）
+
+# 其他客户端：client_id:token；同一 client_id 可有多行用于轮换
+nexus:abcdef0123456789...
+ops:fedcba9876543210...
+```
+
+- 文件为空、token 少于 32 字节、重复 token、非法 `client_id` 或权限过宽时，
+  服务**失败关闭**（所有请求 401），并在 `doctor` / 日志中报告原因。
+- 修改文件后无需重启；每个请求按 mtime/size 热加载。
+- `client_id` 允许 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`。
+
 ## 4. CLI
 
 ```text
-agent-runtime <serve|run|replay|doctor|version> [flags]
+agent-runtime <serve|run|replay|doctor|token|version> [flags]
 ```
 
 ### `serve`
@@ -178,14 +200,28 @@ agent-runtime replay -session ses_... -format json -out transcript.json
 agent-runtime doctor --config config.json
 ```
 
+### `token`
+
+管理多客户端 token，不会在 `list` 中打印明文 token：
+
+```bash
+agent-runtime token list                       # client_id + 指纹
+agent-runtime token add -client nexus          # 生成并打印新 token（仅一次）
+agent-runtime token rotate -client default -keep 2
+agent-runtime token remove -client ops
+```
+
+`rotate` 默认保留新旧两个 token，便于客户端无中断切换；切换完成后再
+`rotate -keep 1` 或手动删除旧 token。`remove` 不允许删除最后一个 token。
+
 ### `version`
 
 打印构建元数据（版本、commit、构建时间）。发布构建由 `make build` 注入，本地
-`go build` 显示 `0.6.0-dev`。
+`go build` 显示 `0.7.0-dev`。
 
 ```bash
 agent-runtime version
-# 0.6.0 (abc1234) built 2026-12-12T01:23:45Z
+# 0.7.0 (abc1234) built 2026-12-12T01:23:45Z
 ```
 
 ## 5. 五分钟上手

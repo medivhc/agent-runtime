@@ -16,7 +16,7 @@
 > 事件与取消的端到端说明见 [`docs/streaming.md`](./streaming.md)。文中仍标 **「建议」**
 > 的地方是 DESIGN 未固定、由本文补充的契约。
 
-### 1.0 实现状态（P3）
+### 1.0 实现状态（P7 GA）
 
 | 能力 | 状态 |
 |---|---|
@@ -35,6 +35,9 @@
 | `serve` + loopback 限制 + token 0600 | ✅ |
 | 模型/工具 turn 执行循环（流式） | ✅ `engine.Start` 按会话拉起 worker |
 | 取消/失败时保留已流出文本 | ✅ 部分 assistant 消息落库 |
+| 多 token / 多客户端身份 | ✅ `client_id:token`，热加载，常量时间比较 |
+| 每客户端请求与会话并发配额 | ✅ `429 client_quota_exceeded` / 引擎排队 |
+| SSE 断点续传边界 | ✅ `Last-Event-ID` / `after_event_id` / 截断提示 |
 
 ---
 
@@ -55,12 +58,21 @@
 **默认只监听 loopback。** 非 loopback 监听需要显式 `--allow-remote` 并配置 token；
 MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理。
 
-### 1.1 鉴权
+### 1.1 鉴权与客户端身份
 
-- token 首次启动生成，写入 `<data_dir>/api-token`（`0600`）。
-- 所有 `/v1/*` 端点都要求 Bearer token（契约测试按此假设；见第 9 节待确认项）。
-- 比较使用常量时间比较；缺失/错误 token 返回 `401`，并带统一错误体。
-- token 不写入日志、审计 detail 或错误消息。
+- token 首次启动生成，写入 `<data_dir>/api-token`（`0600`）。文件支持多行：
+  - 第一行可以是裸 token，代表 `default` 客户端（兼容旧版本 `cat api-token`）。
+  - 其他行使用 `client_id:token`，一个客户端可有多个 token（滚动轮换）。
+  - 以 `#` 开头的行和空行会被忽略。
+- 所有 `/v1/*` 端点都要求 Bearer token。缺失/错误 token 返回 `401 unauthorized`；
+  文件权限错误、包含重复 token 或格式错误时**失败关闭**（全部请求 401），不会回退到旧 token。
+- 服务在每次请求时按 mtime/size 检查 token 文件，修改后无需重启即可生效。
+- 比较使用常量时间比较；token 不写入日志、审计 detail 或错误消息。审计只记录
+  `client_id` 和 token 指纹（`agent-runtime token list`）。
+- 通过鉴权的请求会绑定 `client_id`；创建会话时写入 `sessions.client_id`，用于
+  每客户端并发配额与排障。响应中的 `client_id` 由服务端决定，请求体不能覆盖。
+- 滚动轮换：`agent-runtime token rotate -client <id> -keep 2` 会保留新旧两个 token
+  同时有效，客户端切换完成后再执行一次 `rotate -keep 1` 或 `remove`。
 
 ### 1.2 时间与 ID
 
@@ -178,6 +190,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 方法不支持 | `405` |
 | 幂等冲突 / 会话终态 | `409` |
 | 请求体过大 | `413` |
+| 每客户端并发配额超限 | `429`（带 `Retry-After`） |
 | 内部错误 | `500` |
 | Provider/依赖暂时不可用 | `503`（`retryable=true`） |
 
@@ -200,8 +213,34 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 | `idempotency_conflict` | 409 | 同 key 不同 body |
 | `session_terminal` | 409 | 会话已 `completed`/`cancelled` |
 | `queue_full` | 409 | 会话排队 turn 已达上限（默认 8） |
+| `client_quota_exceeded` | 429 | 该客户端 in-flight 请求超过配额（`retryable=true`） |
 | `internal_error` | 500 | 未分类内部错误 |
 | `unavailable` | 503 | Provider/vault 等暂时不可用 |
+
+### 3.5 多客户端并发配额
+
+配额以 token 对应的 `client_id` 为粒度，和全局上限叠加：
+
+| 层 | 配置 | 超限行为 |
+|---|---|---|
+| HTTP in-flight 请求 | `limits.max_concurrent_requests_per_client` | `429 client_quota_exceeded`，带 `Retry-After: 1` 和 `X-Client-Limit` |
+| 会话 worker | `limits.max_concurrent_sessions_per_client` | 会话留在 SQLite 队列，引擎稍后自动重试（不丢 turn） |
+| 全局会话 worker | `limits.max_concurrent_sessions` | 同上，所有客户端共享 |
+
+- SSE 请求在整个连接生命周期内占用一个 HTTP 配额；断开或取消后立即释放。
+- `0` 表示禁用该层配额。默认值分别为 `16` 和 `4`。
+- 配额只按服务端解析出的 `client_id` 计算，客户端无法通过请求头伪造身份。
+- 429 响应示例：
+
+```json
+{
+  "error": {
+    "code": "client_quota_exceeded",
+    "message": "client \"default\" has 16 in-flight requests (limit 16)",
+    "retryable": true
+  }
+}
+```
 
 ---
 
@@ -220,10 +259,10 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 ```json
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "commit": "f352f8f",
   "build_date": "2026-12-12T01:23:45Z",
-  "schema_version": 1
+  "schema_version": 2
 }
 ```
 
@@ -259,6 +298,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
   "provider": "openai",
   "model": "gpt-5.6-terra",
   "workspace": "/home/me/ws/project",
+  "client_id": "default",
   "created_at": "2026-12-11T15:00:00.123456789Z"
 }
 ```
@@ -349,8 +389,18 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 实时事件流。每个事件带 per-session 单调 `id:`；客户端断线后可带
 `Last-Event-ID`（或 `?after_event_id=`）重连，服务端回放最近 256 个事件。
-超出回放窗口时响应头为 `X-SSE-Replay-Truncated: true`，此时用
-`GET /messages?after_seq=` 从持久化消息补齐。
+`Last-Event-ID` 优先于 query 参数；`0`/缺省表示只订阅实时事件，不要求回放。
+
+边界语义：
+
+| 请求的 after id | 行为 |
+|---|---|
+| 缺省 / `0` | 只订阅实时事件，`X-SSE-Replay-Truncated` 不出现 |
+| 等于当前最大 id | 不重复回放，继续接收实时事件 |
+| 在保留窗口内 | 严格按 id 升序回放所有 `> after` 的事件 |
+| 早于保留窗口 | 回放仍保留的事件，并设置 `X-SSE-Replay-Truncated: true`；用 `GET /messages?after_seq=` 补齐缺口 |
+| 大于当前最大 id | 视为不同会话/恢复后的未来 id，设置截断头且不回放 |
+| 负数 / 非整数 | `400 invalid_request` |
 
 响应头：
 
@@ -358,7 +408,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 Content-Type: text/event-stream
 Cache-Control: no-cache
 Connection: keep-alive
-X-SSE-Replay-Truncated: false（仅截断时为 true）
+X-SSE-Replay-Truncated: true（仅截断时出现；完整回放不带该头）
 ```
 
 事件（DESIGN §8.2）：

@@ -41,6 +41,7 @@ type sessionView struct {
 	Model         string         `json:"model"`
 	SystemPrompt  string         `json:"system_prompt,omitempty"`
 	Workspace     string         `json:"workspace"`
+	ClientID      string         `json:"client_id,omitempty"`
 	ParentSession string         `json:"parent_session,omitempty"`
 	Metadata      map[string]any `json:"metadata,omitempty"`
 	CreatedAt     time.Time      `json:"created_at"`
@@ -118,6 +119,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Model:        req.Model,
 		SystemPrompt: req.SystemPrompt,
 		Workspace:    req.Workspace,
+		ClientID:     ClientID(r),
 		Metadata:     req.Metadata,
 	})
 	if err != nil {
@@ -131,8 +133,9 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Outcome:   "ok",
 		Target:    sess.ID,
 		Detail: jsonDetail(map[string]any{
-			"provider": sess.Provider,
-			"model":    sess.Model,
+			"provider":  sess.Provider,
+			"model":     sess.Model,
+			"client_id": sess.ClientID,
 		}),
 	})
 	s.writeJSON(w, http.StatusCreated, sessionViewOf(sess, nil))
@@ -423,6 +426,7 @@ func sessionViewOf(s *session.Session, usage *session.Usage) sessionView {
 		Model:         s.Model,
 		SystemPrompt:  s.SystemPrompt,
 		Workspace:     s.Workspace,
+		ClientID:      s.ClientID,
 		ParentSession: s.ParentSession,
 		Metadata:      s.Metadata,
 		CreatedAt:     s.CreatedAt,

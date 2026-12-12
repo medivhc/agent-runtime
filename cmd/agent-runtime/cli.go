@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
+	"github.com/medivhc/agent-runtime/internal/auth"
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
 	"github.com/medivhc/agent-runtime/internal/domain"
@@ -525,10 +526,13 @@ func runDoctor(args []string) error {
 	}
 
 	if !failed {
-		if token, err := config.EnsureAPIToken(dataDir); err != nil {
+		if _, err := config.EnsureAPIToken(dataDir); err != nil {
+			check(false, "api token", err.Error())
+		} else if mgr, err := auth.Load(config.TokenPath(dataDir)); err != nil {
 			check(false, "api token", err.Error())
 		} else {
-			check(true, "api token", fmt.Sprintf("%s (%d chars)", config.TokenPath(dataDir), len(token)))
+			check(true, "api token", fmt.Sprintf("%s (%d token(s), %d client(s))",
+				config.TokenPath(dataDir), len(mgr.Credentials()), len(mgr.ClientIDs())))
 		}
 	}
 
@@ -600,5 +604,102 @@ func runDoctor(args []string) error {
 		return errors.New("doctor: one or more required checks failed")
 	}
 	fmt.Println("doctor: all required checks passed")
+	return nil
+}
+
+// runToken manages the loopback API token file. Tokens are never printed by
+// `list`; add/rotate print the new token exactly once so it can be handed to a
+// client. Rotation keeps one previous token valid by default for zero-downtime
+// client cutover.
+func runToken(args []string) error {
+	fs := flag.NewFlagSet("token", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "path to config.json")
+	dataDir := fs.String("data-dir", "", "data directory (default: config data_dir)")
+	clientID := fs.String("client", "default", "client id")
+	keep := fs.Int("keep", 2, "rotate: number of tokens to keep valid (including the new one)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), `usage: agent-runtime token [flags] <list|add|rotate|remove>
+
+  list     list client ids and token fingerprints (never tokens)
+  add      generate and print a token for -client
+  rotate   replace the current token for -client, keeping -keep tokens valid
+  remove   remove every token for -client
+
+`)
+		fs.PrintDefaults()
+	}
+	// Accept both `token list -client x` and `token -client x list`. Go's flag
+	// package stops at the first positional argument, so peel off a leading
+	// action before parsing flags.
+	action := ""
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = args[0]
+		rest = args[1:]
+	}
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if action == "" && fs.NArg() > 0 {
+		action = fs.Arg(0)
+	}
+	if fs.NArg() > 1 || (fs.NArg() == 1 && action != fs.Arg(0)) {
+		fs.Usage()
+		return fmt.Errorf("token: unexpected arguments %v", fs.Args())
+	}
+	if action == "" {
+		fs.Usage()
+		return errors.New("token: missing action")
+	}
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	dir := config.ExpandHome(cfg.DataDir)
+	if strings.TrimSpace(*dataDir) != "" {
+		dir = config.ExpandHome(*dataDir)
+	}
+	if _, err := config.EnsureAPIToken(dir); err != nil {
+		return err
+	}
+	path := config.TokenPath(dir)
+
+	switch action {
+	case "list":
+		mgr, err := auth.Load(path)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("token file: %s\n", path)
+		for _, c := range mgr.Credentials() {
+			marker := ""
+			if c.ClientID == auth.DefaultClientID {
+				marker = " (default)"
+			}
+			fmt.Printf("  %-24s %s%s\n", c.ClientID, c.Fingerprint(), marker)
+		}
+	case "add":
+		cred, err := auth.Add(path, *clientID)
+		if err != nil {
+			return err
+		}
+		fmt.Println(cred.Token)
+	case "rotate":
+		cred, err := auth.Rotate(path, *clientID, *keep)
+		if err != nil {
+			return err
+		}
+		fmt.Println(cred.Token)
+	case "remove":
+		n, err := auth.Remove(path, *clientID)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("removed %d token(s) for client %q\n", n, *clientID)
+	default:
+		fs.Usage()
+		return fmt.Errorf("token: unknown action %q", action)
+	}
 	return nil
 }

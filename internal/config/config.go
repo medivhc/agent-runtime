@@ -2,9 +2,6 @@
 package config
 
 import (
-	"bufio"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/medivhc/agent-runtime/internal/auth"
 	"github.com/medivhc/agent-runtime/internal/cred"
 )
 
@@ -78,9 +76,15 @@ type VaultConfig struct {
 type LimitsConfig struct {
 	MaxTurnsPerSession    int
 	MaxConcurrentSessions int
-	MaxContextBytes       int
-	MaxToolResultBytes    int
-	MaxRequestBody        int64
+	// MaxConcurrentSessionsPerClient caps how many session workers one API
+	// client may run at once. 0 disables the per-client cap.
+	MaxConcurrentSessionsPerClient int
+	// MaxConcurrentRequestsPerClient caps in-flight HTTP requests per client.
+	// 0 disables the per-client request cap.
+	MaxConcurrentRequestsPerClient int
+	MaxContextBytes                int
+	MaxToolResultBytes             int
+	MaxRequestBody                 int64
 }
 
 // Default returns the built-in defaults.
@@ -114,11 +118,13 @@ func Default() *Config {
 			Timeout:   3 * time.Second,
 		},
 		Limits: LimitsConfig{
-			MaxTurnsPerSession:    20,
-			MaxConcurrentSessions: 8,
-			MaxContextBytes:       1 << 20,
-			MaxToolResultBytes:    64 << 10,
-			MaxRequestBody:        1 << 20,
+			MaxTurnsPerSession:             20,
+			MaxConcurrentSessions:          8,
+			MaxConcurrentSessionsPerClient: 4,
+			MaxConcurrentRequestsPerClient: 16,
+			MaxContextBytes:                1 << 20,
+			MaxToolResultBytes:             64 << 10,
+			MaxRequestBody:                 1 << 20,
 		},
 	}
 }
@@ -189,11 +195,13 @@ type fileVault struct {
 }
 
 type fileLimits struct {
-	MaxTurnsPerSession    *int   `json:"max_turns_per_session"`
-	MaxConcurrentSessions *int   `json:"max_concurrent_sessions"`
-	MaxContextBytes       *int   `json:"max_context_bytes"`
-	MaxToolResultBytes    *int   `json:"max_tool_result_bytes"`
-	MaxRequestBody        *int64 `json:"max_request_body_bytes"`
+	MaxTurnsPerSession             *int   `json:"max_turns_per_session"`
+	MaxConcurrentSessions          *int   `json:"max_concurrent_sessions"`
+	MaxConcurrentSessionsPerClient *int   `json:"max_concurrent_sessions_per_client"`
+	MaxConcurrentRequestsPerClient *int   `json:"max_concurrent_requests_per_client"`
+	MaxContextBytes                *int   `json:"max_context_bytes"`
+	MaxToolResultBytes             *int   `json:"max_tool_result_bytes"`
+	MaxRequestBody                 *int64 `json:"max_request_body_bytes"`
 }
 
 // Load reads the configuration file (if any), applies defaults and environment
@@ -370,6 +378,12 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 		if fl.MaxConcurrentSessions != nil {
 			cfg.Limits.MaxConcurrentSessions = *fl.MaxConcurrentSessions
 		}
+		if fl.MaxConcurrentSessionsPerClient != nil {
+			cfg.Limits.MaxConcurrentSessionsPerClient = *fl.MaxConcurrentSessionsPerClient
+		}
+		if fl.MaxConcurrentRequestsPerClient != nil {
+			cfg.Limits.MaxConcurrentRequestsPerClient = *fl.MaxConcurrentRequestsPerClient
+		}
 		if fl.MaxContextBytes != nil {
 			cfg.Limits.MaxContextBytes = *fl.MaxContextBytes
 		}
@@ -406,6 +420,12 @@ func applyEnv(cfg *Config) error {
 		return err
 	}
 	if err := overrideInt(&cfg.Limits.MaxConcurrentSessions, "AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS"); err != nil {
+		return err
+	}
+	if err := overrideInt(&cfg.Limits.MaxConcurrentSessionsPerClient, "AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS_PER_CLIENT"); err != nil {
+		return err
+	}
+	if err := overrideInt(&cfg.Limits.MaxConcurrentRequestsPerClient, "AGENT_RUNTIME_MAX_CONCURRENT_REQUESTS_PER_CLIENT"); err != nil {
 		return err
 	}
 	if err := overrideInt64(&cfg.Limits.MaxRequestBody, "AGENT_RUNTIME_MAX_REQUEST_BODY"); err != nil {
@@ -645,6 +665,12 @@ func (c *Config) Validate() error {
 	if c.Limits.MaxConcurrentSessions <= 0 {
 		return errors.New("config: limits.max_concurrent_sessions must be > 0")
 	}
+	if c.Limits.MaxConcurrentSessionsPerClient < 0 {
+		return errors.New("config: limits.max_concurrent_sessions_per_client must be >= 0")
+	}
+	if c.Limits.MaxConcurrentRequestsPerClient < 0 {
+		return errors.New("config: limits.max_concurrent_requests_per_client must be >= 0")
+	}
 	if c.Limits.MaxContextBytes <= 0 {
 		return errors.New("config: limits.max_context_bytes must be > 0")
 	}
@@ -675,68 +701,10 @@ func TokenPath(dataDir string) string {
 }
 
 // EnsureAPIToken reads or creates the loopback API token. The file is created
-// with 0600 permissions and an existing wider mode is rejected.
+// with 0600 permissions and an existing wider mode is rejected. Additional
+// client/rotation entries are supported by internal/auth.
 func EnsureAPIToken(dataDir string) (string, error) {
-	dir := ExpandHome(dataDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("config: create data dir: %w", err)
-	}
-	_ = os.Chmod(dir, 0o700)
-	path := filepath.Join(dir, "api-token")
-
-	if token, err := readToken(path); err == nil {
-		return token, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("config: generate api token: %w", err)
-	}
-	token := hex.EncodeToString(b[:])
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, os.ErrExist) {
-		return readToken(path)
-	}
-	if err != nil {
-		return "", fmt.Errorf("config: create api token: %w", err)
-	}
-	if _, err := f.WriteString(token + "\n"); err != nil {
-		_ = f.Close()
-		return "", fmt.Errorf("config: write api token: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return "", fmt.Errorf("config: close api token: %w", err)
-	}
-	return token, nil
-}
-
-func readToken(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("config: api token %q must be 0600 (got %04o)", path, info.Mode().Perm())
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		if err := sc.Err(); err != nil {
-			return "", err
-		}
-		return "", errors.New("config: api token is empty")
-	}
-	token := strings.TrimSpace(sc.Text())
-	if len(token) < 32 {
-		return "", errors.New("config: api token is too short")
-	}
-	return token, nil
+	return auth.Ensure(TokenPath(dataDir))
 }
 
 func parseDuration(name, raw string) (time.Duration, error) {
