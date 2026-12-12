@@ -60,12 +60,15 @@
 
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → SSE 断线重连 → audit，报告无失败项）
+- [ ] `make release-demo`（多客户端鉴权、配额、轮换与端到端 turn，输出与
+      `examples/release-demo/expected-output.txt` 一致）
 - [ ] `make release` 生成所有目标平台归档、`SHA256SUMS`、`release.json`
 - [ ] 解压每个归档，运行 `agent-runtime version` 与 `agent-runtime doctor`
 - [ ] `GET /v1/version` 的 version/commit/build_date/schema_version 与产物一致
 - [ ] `VERSION` 与 `CHANGELOG.md` 已更新，日期正确
 - [ ] README、`docs/API.md`、`docs/config.md`、`docs/release.md` 与实现一致
-- [ ] 发布说明列出破坏性变更、升级步骤与回滚步骤
+- [ ] 发布说明（`RELEASE_NOTES.md`）列出破坏性变更、升级步骤与回滚步骤
+- [ ] 回滚路径已按 `docs/upgrade.md` 演练，并保留升级前快照与旧二进制
 
 ## 7. 运行与安全
 

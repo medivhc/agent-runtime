@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract vet fmt check quickstart acceptance release clean
+.PHONY: help build test contract vet fmt check quickstart acceptance release-demo release clean
 
 help:
-	@echo "targets: build test contract vet fmt check quickstart acceptance release clean"
+	@echo "targets: build test contract vet fmt check quickstart acceptance release-demo release clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -40,6 +40,9 @@ quickstart:
 
 acceptance:
 	bash examples/acceptance/run.sh
+
+release-demo:
+	bash examples/release-demo/run.sh --check
 
 release:
 	bash scripts/release.sh

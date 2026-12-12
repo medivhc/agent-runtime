@@ -1,0 +1,35 @@
+agent-runtime release demo v0.7.0
+
+== build release binary and mock provider ==
+PASS version subcommand
+
+== start stack ==
+PASS server healthy
+PASS default token file 0600
+PASS unauthenticated request rejected (401)
+PASS version endpoint (schema_version=2)
+
+== multi-client auth ==
+PASS multi-client token accepted (client_id=ci)
+PASS session attributed to ci
+
+== turn + SSE + persistence ==
+PASS SSE turn.finished received
+PASS write_file artifact hello.txt
+PASS assistant reply persisted
+PASS usage recorded
+PASS audit hash chain valid
+
+== per-client request quota ==
+PASS client quota 429 client_quota_exceeded
+PASS other client quota independent
+PASS quota released after SSE disconnect
+
+== token rotation ==
+PASS rotation overlap keeps old token valid
+PASS rotation with keep=1 retires old tokens
+
+== report ==
+report: out/release-demo/release-demo.json
+PASS release demo report written
+RESULT: PASS (18 checks)
