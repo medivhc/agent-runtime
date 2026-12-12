@@ -147,6 +147,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
+- 沙箱产品验收记录：[`docs/sandbox-acceptance.md`](docs/sandbox-acceptance.md)
+- 性能回归基准：[`docs/benchmarks.md`](docs/benchmarks.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
 - 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
 - 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
