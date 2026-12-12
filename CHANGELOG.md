@@ -25,9 +25,24 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   for submit/cancel scheduling. The SSE hub subscriber buffer now matches the
   256-event replay window so a reconnect burst inside the window is not
   dropped while replay is being written.
+- P20 contract iteration: the SSE event sequence, cancellation output boundary
+  and idempotency conflict response are now pinned by contract tests.
+  `TestContractSSETextEventSequence` / `TestContractSSEToolEventSequence`
+  assert queued→running→delta*→finished ordering, consecutive ids and paired
+  tool events. `TestContractCancelStopsLateProviderOutput` /
+  `TestContractCancelQueuedTurnProducesNoOutput` assert no output after cancel.
+  `TestContractIdempotencyReplayAndConflict`,
+  `TestContractIdempotentTurnConflictDoesNotEnqueue` and
+  `TestContractIdempotencyConcurrentConflictResponse` assert byte-for-byte
+  replay, the `idempotency_conflict` envelope, no winner-id leakage and no
+  duplicate enqueue.
 
 ### Fixed
 
+- Cancellation is now an engine-enforced output boundary: the streaming yield
+  callback checks the turn context before publishing `message.delta`, so a
+  provider that ignores cancellation can no longer emit text after
+  `POST /cancel` has returned.
 - An idempotency singleflight follower no longer receives an empty `200` when
   the leader's request is cancelled (client timeout/disconnect). Live followers
   retry and either run the handler or replay the completed response.

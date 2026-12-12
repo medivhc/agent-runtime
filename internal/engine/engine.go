@@ -605,6 +605,13 @@ func (e *Engine) runLoop(ctx context.Context, s *session.Session, t *session.Tur
 		callID := e.beginProviderCall(ctx, s, t, req)
 		started := time.Now()
 		resp, err := e.deps.Provider.ChatStream(ctx, req, func(ev provider.StreamEvent) error {
+			// Cancellation is a hard output boundary: once the turn context is
+			// cancelled, a provider that ignores it (or races the cancel) must
+			// not be able to publish more text. Return the cancellation to the
+			// provider and drop the event.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if ev.Type == provider.StreamTextDelta && ev.TextDelta != "" {
 				partial.WriteString(ev.TextDelta)
 				e.emit(s.ID, "message.delta", map[string]any{

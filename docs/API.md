@@ -171,6 +171,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 - 若单飞的 leader 请求被客户端断开或超时，其取消结果不会返回给仍在等待的 follower：
   连接仍存活的 follower 会重试并成为新的 leader（或复用已完成的响应），不会收到空
   响应。
+- 冲突响应固定为统一错误体 `{"error":{"code":"idempotency_conflict","message":...,"retryable":false}}`，
+  不会包含首次成功响应的 body 或资源 id；同 key 复用在不同 method/path 上也视为冲突。
 
 ### 3.2 分页
 
@@ -483,6 +485,9 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 - 会话回到 `idle`（MVP 的 cancel **不会**把会话置为 `cancelled`）。
 - 响应 `200`：`{"cancelled_turns":N}`；`N` 同时包含 running turn（0 或 1）与 queued turn。
 - 服务端会短暂等待 running worker 落盘终态（上限 5s）再返回，便于客户端立即读取 turns。
+- 取消是输出的硬边界：`POST /cancel` 返回后不再为该 turn 推送 `message.delta`。即使
+  provider 忽略自己的 context 并在取消后继续 yield，引擎也会丢弃该增量；queued turn
+  从未运行，因此不会产生 running/delta/assistant 消息。
 - **404** `session_not_found`。
 
 ### 4.11 `POST /v1/sessions/{id}/complete`
@@ -593,6 +598,13 @@ go test ./internal/api -run Contract -v
 | `TestContractToolLoopEndToEnd` | §10.3 | write_file→read_file 工具循环、文件落盘、消息顺序、usage、审计链 |
 | `TestContractStreamingTurn` | §8.2/§10.3 | SSE delta 拼接、assistant 落库、usage 汇总 |
 | `TestContractCancelPropagatesToProvider` | §9.2 | cancel 传播、部分 assistant 文本落库、turn=cancelled |
+| `TestContractSSETextEventSequence` | §4.9 | 文本 turn 事件顺序固定为 queued→running→delta*→finished，事件 id 连续，终态后无该 turn 事件 |
+| `TestContractSSEToolEventSequence` | §4.9/§10.3 | 工具事件顺序：running 先于 delta；每个 `tool.started` 后必有同 id 的 `tool.finished`；`turn.finished` 最后 |
+| `TestContractCancelStopsLateProviderOutput` | §4.10 | provider 忽略取消仍尝试输出时，取消后不出现 `message.delta`；部分文本/落库与终态一致 |
+| `TestContractCancelQueuedTurnProducesNoOutput` | §4.10 | running+queued 同时取消；queued turn 无 running/delta/assistant 消息；汇总 `cancelled_turns` 覆盖两者 |
+| `TestContractIdempotencyReplayAndConflict` | §3.1 | 同 key 同请求字节级重放；不同 body/跨端点 409 统一错误体；不泄漏 winner id |
+| `TestContractIdempotentTurnConflictDoesNotEnqueue` | §3.1 | turn 冲突返回 409 且不重复入队；同请求重放 202 |
+| `TestContractIdempotencyConcurrentConflictResponse` | §3.1 | 并发不同 body 同 key：恰好 1 个 201，其余 409 且错误体一致 |
 | `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
 
 ---
