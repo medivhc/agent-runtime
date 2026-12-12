@@ -5,7 +5,8 @@
 >
 > - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
 > - 端到端联调：[`internal/api/e2e_contract_test.go`](../internal/api/e2e_contract_test.go)、[`docs/e2e.md`](./e2e.md)
-> - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)
+> - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)。
+> - 快速上手与错误处理示例：[`docs/quickstart.md`](quickstart.md)。
 >
 > DESIGN §8.2 的 13 个端点、鉴权、严格 JSON、统一错误体（含 404/405）、幂等、审计与 SSE
 > 已实现，`AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract` 全绿。
@@ -64,7 +65,7 @@ MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理�
   - 第一行可以是裸 token，代表 `default` 客户端（兼容旧版本 `cat api-token`）。
   - 其他行使用 `client_id:token`，一个客户端可有多个 token（滚动轮换）。
   - 以 `#` 开头的行和空行会被忽略。
-- 所有 `/v1/*` 端点都要求 Bearer token。缺失/错误 token 返回 `401 unauthorized`；
+- 所有 `/v1/*` 端点都要求 Bearer token。缺失/错误 token 返回 `401 unauthorized`，并带 `WWW-Authenticate: Bearer realm="agent-runtime"`；
   文件权限错误、包含重复 token 或格式错误时**失败关闭**（全部请求 401），不会回退到旧 token。
 - 服务在每次请求时按 mtime/size 检查 token 文件，修改后无需重启即可生效。
 - 比较使用常量时间比较；token 不写入日志、审计 detail 或错误消息。审计只记录
@@ -299,7 +300,9 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
   "model": "gpt-5.6-terra",
   "workspace": "/home/me/ws/project",
   "client_id": "default",
-  "created_at": "2026-12-11T15:00:00.123456789Z"
+  "metadata": {"source": "nexus", "task_id": "t-123"},
+  "created_at": "2026-12-11T15:00:00.123456789Z",
+  "updated_at": "2026-12-11T15:00:00.123456789Z"
 }
 ```
 

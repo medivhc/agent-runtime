@@ -140,6 +140,20 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST` | `sandbox.command_allowlist`（逗号分隔） |
 | `AGENT_RUNTIME_SANDBOX_ENV_ALLOWLIST` | `sandbox.env_allowlist`（逗号分隔） |
 
+示例：
+
+```bash
+export AGENT_RUNTIME_PROVIDER_BASE_URL="https://api.openai.com/v1"
+export AGENT_RUNTIME_PROVIDER_API_KEY_ENV="OPENAI_API_KEY"
+export OPENAI_API_KEY="sk-..."
+export AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST="ls,/bin/cat"
+export AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS=4
+go run ./cmd/agent-runtime serve
+```
+
+> 注意：`OPENAI_API_KEY` 本身不是 agent-runtime 的配置项，它只是
+> `provider.api_key.env` 指向的变量。两者不要混淆。
+
 ## 3.1 API token 文件
 
 `<data_dir>/api-token` 必须是 `0600` 的普通文件（拒绝符号链接和更宽的权限）。格式：
