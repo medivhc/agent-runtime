@@ -695,6 +695,13 @@ TRIALS=5 OUT=/tmp/opencode/p18-bench bench/regression/run.sh
 
 ## 11. 变更记录
 
+- **P19（2026-12-13）**：GA hardening 的负载回归。新增混合 body 的幂等并发
+  （create 32 并发、turn 16 并发）、10 会话并发取消（running + queued）、流式
+  120 事件突发期间断线重连，以及 engine 层 submit/cancel 竞态测试。修复三处真实
+  问题：leader 请求被取消后 follower 收到空 200；queued SSE 事件可能晚于 running
+  事件；cancel 快照可能漏掉刚 claim 尚未注册的 running turn。SSE 订阅者缓冲从 32
+  提升到回放窗口 256，重连回放期间窗口内突发不再丢失。本轮不重复采集时间型基准，
+  复用 §10 的 v0.8.0 数字。
 - **P18（2026-12-12）**：在 v0.8.0 `4e02fb6` 上以 `TRIALS=5` 复测 create-64 与
   stream-1/8/32；create 相对 v0.4.0 的审计写入回归仍在，流式场景在共享主机噪声内。
   同时补齐 trace 关联（请求 span 传入异步 turn worker）与失败路径的确定性覆盖，

@@ -273,6 +273,14 @@ func (e *Engine) Submit(ctx context.Context, sessionID, input string, opts Submi
 		Outcome:   "ok",
 		Target:    turn.ID,
 	})
+	// Publish the queued event before waking the dispatcher. The worker emits
+	// turn.started(status=running) as soon as it claims the turn; emitting the
+	// queued event first keeps the SSE sequence ordered under load.
+	e.emit(sessionID, "turn.started", map[string]any{
+		"turn_id": turn.ID,
+		"status":  "queued",
+		"at":      e.now().Format(time.RFC3339Nano),
+	})
 	e.notify()
 	return SubmitResult{TurnID: turn.ID, Queued: true, QueuePosition: pos}, nil
 }
@@ -325,13 +333,29 @@ func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (total in
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		if len(running) == 0 && n == 0 {
+		// Keep looping while a worker still exists for this session. A worker
+		// can be between ClaimNextTurn and register (its runningTurn is not
+		// visible yet); treating "no running and no queued" as done would let
+		// that turn escape cancellation and block the worker. beginCancel
+		// prevents new workers, so the loop terminates once the old one exits.
+		busy := e.workerBusy(sessionID)
+		if len(running) == 0 && n == 0 && !busy {
 			break
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
-		waitTimeout(ctx, running, time.Until(deadline))
+		if len(running) > 0 {
+			waitTimeout(ctx, running, time.Until(deadline))
+		} else {
+			// Give a worker that just claimed a turn a chance to register it.
+			timer := time.NewTimer(2 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+			case <-timer.C:
+			}
+			timer.Stop()
+		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
@@ -1020,14 +1044,18 @@ func (e *Engine) endCancel(sessionID string) {
 	e.notify()
 }
 
+func (e *Engine) workerBusy(sessionID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, busy := e.workers[sessionID]
+	return busy
+}
+
 func (e *Engine) waitWorkerGone(ctx context.Context, sessionID string, deadline time.Time) {
 	ticker := time.NewTicker(2 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		e.mu.Lock()
-		_, busy := e.workers[sessionID]
-		e.mu.Unlock()
-		if !busy || ctx.Err() != nil || time.Now().After(deadline) {
+		if !e.workerBusy(sessionID) || ctx.Err() != nil || time.Now().After(deadline) {
 			return
 		}
 		select {

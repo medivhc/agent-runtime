@@ -18,9 +18,26 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   catalog now documents `engine.client_backpressure`,
   `engine.turn.finish_failed`, `span.start`/`span.end` and the
   `process.start.commit` field.
+- P19 load regressions for GA hardening: 32 concurrent mixed-body idempotent
+  creates and 16 mixed-body turn submits (one side effect, stable 409s),
+  concurrent cancellation across 10 sessions with running and queued turns,
+  an SSE reconnect during a 120-event streaming burst, and engine-level tests
+  for submit/cancel scheduling. The SSE hub subscriber buffer now matches the
+  256-event replay window so a reconnect burst inside the window is not
+  dropped while replay is being written.
 
 ### Fixed
 
+- An idempotency singleflight follower no longer receives an empty `200` when
+  the leader's request is cancelled (client timeout/disconnect). Live followers
+  retry and either run the handler or replay the completed response.
+- `turn.started(status=queued)` is now published by `engine.Submit` before the
+  dispatcher wakes, so the worker's `status=running` event cannot overtake it
+  under load.
+- `engine.Cancel` keeps observing the session worker until it exits instead of
+  stopping at the first empty running/queued snapshot. A turn claimed between
+  `ClaimNextTurn` and `runningTurn` registration is cancelled and counted
+  instead of blocking the worker until the 5s finish deadline.
 - `docs/tracing.md` implied every downstream event always shared one trace id;
   it now states how the request → turn hand-off works and where it stops
   (restart/recovery).
