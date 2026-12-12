@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/medivhc/agent-runtime/internal/api"
 	"github.com/medivhc/agent-runtime/internal/audit"
@@ -22,6 +23,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/id"
 	"github.com/medivhc/agent-runtime/internal/provider"
 	"github.com/medivhc/agent-runtime/internal/provider/openai"
+	"github.com/medivhc/agent-runtime/internal/sandbox"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
 	"github.com/medivhc/agent-runtime/internal/tools"
@@ -64,6 +66,8 @@ func run(args []string) error {
 		return runReplay(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
+	case "__sandbox-exec":
+		return sandbox.RunHelperFromArgs(args[1:])
 	case "version", "-version", "--version":
 		fmt.Println(version)
 		return nil
@@ -137,11 +141,35 @@ func runServe(args []string) error {
 	}); err != nil {
 		return fmt.Errorf("serve: register tools: %w", err)
 	}
+	runner, err := buildSandbox(cfg)
+	if err != nil {
+		return err
+	}
+	if runner != nil && len(cfg.Sandbox.CommandAllowlist) > 0 {
+		if err := tools.RegisterCommandTool(registry, tools.CommandOptions{
+			Runner:         runner,
+			Allowlist:      cfg.Sandbox.CommandAllowlist,
+			EnvAllowlist:   cfg.Sandbox.EnvAllowlist,
+			MaxOutputBytes: cfg.Sandbox.MaxOutputBytes,
+			Timeout:        cfg.Sandbox.MaxTimeout,
+			Limits: sandbox.Limits{
+				MemoryBytes:    cfg.Sandbox.MemoryBytes,
+				CPUSeconds:     cfg.Sandbox.CPUSeconds,
+				MaxProcesses:   cfg.Sandbox.MaxProcesses,
+				MaxOpenFiles:   cfg.Sandbox.MaxOpenFiles,
+				MaxFileBytes:   cfg.Sandbox.MaxFileBytes,
+				MaxOutputBytes: cfg.Sandbox.MaxOutputBytes,
+			},
+		}); err != nil {
+			return fmt.Errorf("serve: register run_command: %w", err)
+		}
+	}
 
 	eng, err := engine.New(engine.Deps{
 		Sessions: sessions,
 		Provider: prov,
 		Tools:    registry,
+		Sandbox:  runner,
 		Audit:    logger,
 		Clock:    clk,
 		Config: engine.Config{
@@ -182,6 +210,31 @@ func runServe(args []string) error {
 	fmt.Fprintf(os.Stderr, "agent-runtime: listening on %s; token file %s\n",
 		ln.Addr(), config.TokenPath(dataDir))
 	return server.Serve(ctx, ln)
+}
+
+func buildSandbox(cfg *config.Config) (sandbox.Runner, error) {
+	if !cfg.Sandbox.Enabled {
+		return nil, nil
+	}
+	caps := sandbox.DetectCapabilities()
+	if cfg.Sandbox.Landlock == "require" && !caps.Landlock {
+		return nil, errors.New("sandbox: landlock is required by config but unavailable on this host")
+	}
+	helper, err := os.Executable()
+	if err != nil {
+		helper = ""
+	}
+	policy := sandbox.Policy{
+		CommandAllow: cfg.Sandbox.CommandAllowlist,
+		EnvAllow:     cfg.Sandbox.EnvAllowlist,
+		Landlock:     cfg.Sandbox.Landlock,
+	}
+	return sandbox.NewProcessRunner(policy, sandbox.Options{
+		HelperPath:     helper,
+		MaxOutputBytes: cfg.Sandbox.MaxOutputBytes,
+		GracePeriod:    2 * time.Second,
+		DefaultTimeout: cfg.Sandbox.MaxTimeout,
+	}), nil
 }
 
 func buildProvider(cfg *config.Config) (provider.Provider, error) {
@@ -259,6 +312,42 @@ func runDoctor(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	_ = cfgPath
-	return errs.ErrNotImplemented
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	dataDir := config.ExpandHome(cfg.DataDir)
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return fmt.Errorf("doctor: data dir: %w", err)
+	}
+	f, err := os.CreateTemp(dataDir, ".doctor-*")
+	if err != nil {
+		return fmt.Errorf("doctor: data dir is not writable: %w", err)
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+
+	caps := sandbox.DetectCapabilities()
+	pathLabel := *cfgPath
+	if pathLabel == "" {
+		pathLabel = "(defaults)"
+	}
+	fmt.Printf("config:        ok (%s)\n", pathLabel)
+	fmt.Printf("listen:        %s\n", cfg.Listen)
+	fmt.Printf("data_dir:      %s (writable)\n", dataDir)
+	fmt.Printf("workspace:     %s\n", cfg.WorkspaceRoot)
+	fmt.Printf("provider:      type=%s base_url=%q model=%q\n", cfg.Provider.Type, cfg.Provider.BaseURL, cfg.Provider.Model)
+	fmt.Printf("sandbox:       enabled=%t %s\n", cfg.Sandbox.Enabled, caps)
+	fmt.Printf("allowlist:     %v\n", cfg.Sandbox.CommandAllowlist)
+	if cfg.Sandbox.Enabled && len(cfg.Sandbox.CommandAllowlist) == 0 {
+		fmt.Println("warning:       run_command is disabled (empty command allowlist)")
+	}
+	if cfg.Sandbox.Landlock == "auto" && !caps.Landlock {
+		fmt.Println("warning:       landlock requested but unavailable; continuing without it")
+	}
+	if cfg.Sandbox.Landlock == "require" && !caps.Landlock {
+		return errors.New("doctor: sandbox.landlock=require but landlock is unavailable")
+	}
+	return nil
 }

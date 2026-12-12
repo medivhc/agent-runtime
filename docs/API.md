@@ -534,7 +534,7 @@ go test ./internal/api -run Contract -v
 **W-13 已补齐：**
 
 8. `message.delta` / `tool.started` / `tool.finished` / 正常完成时的 `turn.finished`。
-9. running turn 的取消传播（provider HTTP context；沙箱进程组在命令工具落地后接入）。
+9. running turn 的取消传播（provider HTTP context；沙箱进程组沿用同一 context）。
 
 **P3 已补齐：**
 
@@ -544,7 +544,14 @@ go test ./internal/api -run Contract -v
     `tool.finish` / `idempotency.replay`，取消与失败路径同样落审计。
 13. 取消/失败时已流出的 assistant 文本落库，避免 SSE 与历史消息不一致。
 
+**W-15 已补齐：**
+
+14. `run_command` 工具与进程级沙箱：argv allowlist、workspace 路径约束、独立进程组、
+    超时杀组、输出上限、环境变量过滤、Linux rlimit/Landlock。
+15. 未配置 `sandbox.command_allowlist` 时不注册 `run_command`；策略拒绝以 `denied`
+    审计 outcome 呈现，不会启动进程。
+16. `agent-runtime doctor` 检查数据目录、provider 配置、沙箱能力和 allowlist 状态。
+
 **仍待补齐（不阻塞契约）：**
 
-14. `Last-Event-ID` 断点续传（当前不实现，断线用 `messages?after_seq=` 补齐）。
-15. 命令行工具与沙箱进程组取消（工具落地后沿用同一 turn context）。
+17. `Last-Event-ID` 断点续传（当前不实现，断线用 `messages?after_seq=` 补齐）。

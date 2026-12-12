@@ -8,6 +8,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/agent-runtime-demo.XXXXXX")"
 AGENT_PORT="${DEMO_AGENT_PORT:-7419}"
 MOCK_PORT="${DEMO_MOCK_PORT:-7420}"
+SCENARIO="${DEMO_SCENARIO:-write}"
+if [ "${DEMO_SANDBOX:-0}" = "1" ]; then
+  SCENARIO="sandbox"
+fi
 WORKSPACE="$WORK/workspace"
 DATA="$WORK/data"
 BIN="$WORK/bin"
@@ -54,6 +58,11 @@ echo "building binaries..."
   go build -o "$BIN/demo-client" ./examples/demo/client
 )
 
+COMMAND_ALLOWLIST='[]'
+if [ "$SCENARIO" = "sandbox" ]; then
+  COMMAND_ALLOWLIST='["ls"]'
+fi
+
 cat >"$WORK/config.json" <<JSON
 {
   "listen": "127.0.0.1:${AGENT_PORT}",
@@ -70,13 +79,22 @@ cat >"$WORK/config.json" <<JSON
   },
   "limits": {
     "max_concurrent_sessions": 4
+  },
+  "sandbox": {
+    "enabled": true,
+    "max_timeout": "10s",
+    "max_output_bytes": 65536,
+    "max_open_files": 128,
+    "landlock": "auto",
+    "command_allowlist": ${COMMAND_ALLOWLIST},
+    "env_allowlist": ["PATH"]
   }
 }
 JSON
 
 echo "starting mock provider on 127.0.0.1:${MOCK_PORT}..."
 "$BIN/mock-openai" -addr "127.0.0.1:${MOCK_PORT}" \
-  -fail-first "${DEMO_FAIL_FIRST:-0}" >"$WORK/mock.log" 2>&1 &
+  -fail-first "${DEMO_FAIL_FIRST:-0}" -scenario "$SCENARIO" >"$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
 for _ in $(seq 1 100); do
   if curl -fsS "http://127.0.0.1:${MOCK_PORT}/healthz" >/dev/null 2>&1; then
@@ -113,12 +131,16 @@ fi
 TOKEN="$(cat "$TOKEN_FILE")"
 
 echo
-echo "=== agent-runtime demo ==="
+echo "=== agent-runtime demo ($SCENARIO) ==="
+DEFAULT_INPUT="请调用 write_file 在工作区写入 hello.txt，然后告诉我结果。"
+if [ "$SCENARIO" = "sandbox" ]; then
+  DEFAULT_INPUT="先写入 hello.txt，然后运行 ls 查看目录，再尝试删除文件并总结。"
+fi
 "$BIN/demo-client" \
   -base "http://127.0.0.1:${AGENT_PORT}" \
   -token "$TOKEN" \
   -workspace "$WORKSPACE" \
-  -input "${DEMO_INPUT:-请调用 write_file 在工作区写入 hello.txt，然后告诉我结果。}"
+  -input "${DEMO_INPUT:-$DEFAULT_INPUT}"
 
 echo
 echo "--- workspace artifact ---"

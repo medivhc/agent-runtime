@@ -60,6 +60,46 @@ Provider 超时、重试次数和指数退避均可通过配置文件或
 `AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用补全的语义见
 [`docs/streaming.md`](docs/streaming.md)。
 
+## 工具沙箱与 `run_command`
+
+`run_command` 默认关闭。配置非空 allowlist 后才会注册：
+
+```json
+{
+  "sandbox": {
+    "enabled": true,
+    "max_timeout": "30s",
+    "max_output_bytes": 1048576,
+    "command_allowlist": ["ls", "/bin/cat"],
+    "env_allowlist": ["PATH", "LANG"],
+    "landlock": "auto"
+  }
+}
+```
+
+或使用环境变量：
+
+```bash
+export AGENT_RUNTIME_SANDBOX_ENABLED=true
+export AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST="ls,/bin/cat"
+```
+
+命令以 argv 数组执行，不经过 shell；工作区外的路径、符号链接逃逸、未授权命令都会
+被拒绝。Linux 上另有独立进程组、rlimit、清理后的环境变量和 Landlock 文件视图。
+能力与限制见 [`docs/sandbox.md`](docs/sandbox.md)。
+
+检查本机能力：
+
+```bash
+go run ./cmd/agent-runtime doctor
+```
+
+离线演示允许和拒绝两条路径：
+
+```bash
+DEMO_SANDBOX=1 bash examples/demo/run.sh
+```
+
 ## 工作包
 
 见 docs/coordinator/00-overview.md 与 issues。
@@ -69,6 +109,7 @@ Provider 超时、重试次数和指数退避均可通过配置文件或
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
+- 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
 - 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
 - 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
