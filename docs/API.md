@@ -181,9 +181,12 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 内部错误 | `500` |
 | Provider/依赖暂时不可用 | `503`（`retryable=true`） |
 
-### 3.4 错误码（建议）
+### 3.4 错误码
 
-DESIGN 只固定了 `session_not_found` 这一例；下表其余为本文建议，W-15 定稿。
+DESIGN 只固定了 `session_not_found` 这一例；下表为最终实现。每个码都有显式契约测试：
+HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_errors_test.go)，
+无法稳定从线上触发的 `internal_error` / `unavailable` / `turn_not_found` 见
+[`internal/api/fail_test.go`](../internal/api/fail_test.go)。
 
 | `code` | HTTP | 说明 |
 |---|---|---|

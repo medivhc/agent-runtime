@@ -19,7 +19,6 @@ import (
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
 	"github.com/medivhc/agent-runtime/internal/engine"
-	"github.com/medivhc/agent-runtime/internal/errs"
 	"github.com/medivhc/agent-runtime/internal/id"
 	"github.com/medivhc/agent-runtime/internal/provider"
 	"github.com/medivhc/agent-runtime/internal/provider/openai"
@@ -283,71 +282,4 @@ func isLoopbackListen(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-func runOnce(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	workspace := fs.String("workspace", ".", "workspace directory")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	_ = workspace
-	return errs.ErrNotImplemented
-}
-
-func runReplay(args []string) error {
-	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
-	sessionID := fs.String("session", "", "session id")
-	out := fs.String("out", "", "output transcript path")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	_, _ = sessionID, out
-	return errs.ErrNotImplemented
-}
-
-func runDoctor(args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	cfgPath := fs.String("config", "", "path to config.json")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	cfg, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
-	}
-	dataDir := config.ExpandHome(cfg.DataDir)
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fmt.Errorf("doctor: data dir: %w", err)
-	}
-	f, err := os.CreateTemp(dataDir, ".doctor-*")
-	if err != nil {
-		return fmt.Errorf("doctor: data dir is not writable: %w", err)
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-
-	caps := sandbox.DetectCapabilities()
-	pathLabel := *cfgPath
-	if pathLabel == "" {
-		pathLabel = "(defaults)"
-	}
-	fmt.Printf("config:        ok (%s)\n", pathLabel)
-	fmt.Printf("listen:        %s\n", cfg.Listen)
-	fmt.Printf("data_dir:      %s (writable)\n", dataDir)
-	fmt.Printf("workspace:     %s\n", cfg.WorkspaceRoot)
-	fmt.Printf("provider:      type=%s base_url=%q model=%q\n", cfg.Provider.Type, cfg.Provider.BaseURL, cfg.Provider.Model)
-	fmt.Printf("sandbox:       enabled=%t %s\n", cfg.Sandbox.Enabled, caps)
-	fmt.Printf("allowlist:     %v\n", cfg.Sandbox.CommandAllowlist)
-	if cfg.Sandbox.Enabled && len(cfg.Sandbox.CommandAllowlist) == 0 {
-		fmt.Println("warning:       run_command is disabled (empty command allowlist)")
-	}
-	if cfg.Sandbox.Landlock == "auto" && !caps.Landlock {
-		fmt.Println("warning:       landlock requested but unavailable; continuing without it")
-	}
-	if cfg.Sandbox.Landlock == "require" && !caps.Landlock {
-		return errors.New("doctor: sandbox.landlock=require but landlock is unavailable")
-	}
-	return nil
 }

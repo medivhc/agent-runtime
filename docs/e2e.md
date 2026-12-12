@@ -37,11 +37,11 @@ httptest.Server
 ## 2. 运行方式
 
 ```bash
-# 全部契约 + e2e（in-process）
-go test ./internal/api -run Contract -v
+# 全部契约 + 错误码 + e2e（in-process）
+go test ./internal/api -run 'Contract|Fail' -v
 
-# 门禁模式：任一失败即失败
-AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -v
+# 门禁模式：任一失败即失败（无 skip 分支）
+AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run 'Contract|Fail' -v
 
 # 只跑工具循环 e2e
 go test ./internal/api -run TestContractToolLoopEndToEnd -v
@@ -104,13 +104,36 @@ provider 推送首个 delta 后阻塞，测试随后调用 `POST /v1/sessions/{i
 - SSE 收到该 turn 的 `turn.finished(status=cancelled)`
 - 审计记录 `session.cancel` / `turn.finish(outcome=cancelled)`
 
-## 6. 与生产 smoke 的关系
+## 6. 生命周期 demo：cancel + crash/recover（`examples/lifecycle`）
+
+进程内用例之外，[`examples/lifecycle/run.sh`](../examples/lifecycle/run.sh) 用**真实进程 +
+真实 HTTP API + 真实 SQLite** 跑完整生命周期，用来验证跨进程的恢复语义：
+
+| 阶段 | 动作 | 断言 |
+|---|---|---|
+| 1 | 创建会话，提交 turn，mock 返回 `write_file` | turn `completed`，文件落盘 |
+| 2 | 提交 turn，运行中 `POST /cancel` | turn `cancelled`，无工具副作用 |
+| 3 | 提交 turn，运行中 `kill -9` 进程，重启 | turn `interrupted`，session `idle` |
+| 4 | 在原会话再提交 turn | turn `completed`，复用同一会话 |
+
+运行：
+
+```bash
+bash examples/lifecycle/run.sh
+# 可调端口与延迟窗
+LIFECYCLE_AGENT_PORT=17419 LIFECYCLE_MOCK_PORT=17420 LIFECYCLE_DELAY=2s \
+  bash examples/lifecycle/run.sh
+```
+
+它补上了进程内 harness 覆盖不到的部分：崩溃恢复事务、跨进程 turn 状态、重启后 token 复用。
+
+## 7. 与生产 smoke 的关系
 
 进程内 e2e 不能替代真实 provider 的 smoke。发布前仍建议：
 
 ```bash
 # 1. 启动服务（真实 SQLite / token / loopback）
-agent-runtime serve --config ~/.agent-runtime/config.toml
+agent-runtime serve --config ~/.agent-runtime/config.json
 
 # 2. 健康检查
 curl -s -H "Authorization: Bearer $(cat ~/.agent-runtime/api-token)" \
