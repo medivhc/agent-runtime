@@ -1,10 +1,12 @@
-# agent-runtime 性能回归基准（P8 / P11）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13）
 
-> 日期：2026-12-12 · 分支：P8 `p8-bench-regression`，P11 `p11-sandbox-bench`
-> 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11），均为 v0.7.0
+> 日期：2026-12-12 · 分支：P8 `p8-bench-regression`，P11 `p11-sandbox-bench`，
+> P13 `p13-perf-profile`
+> 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
-> 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等。
-> **本文只做测量与记录，不修改运行时/存储实现。**
+> 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
+> P13 剖析 create 路径并做一处微优化。
+> **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
@@ -483,12 +485,147 @@ P50 仍随并发数缓慢上升，但不再是 P12 的按 key 串行等待：han
 
 ---
 
-## 9. 变更记录
+## 9. P13：create 路径 CPU/内存剖析（2026-12-12）
+
+> 分支 `p13-perf-profile` · 分析基线 `origin/main` `51a4435`（v0.7.0），
+> 已 rebase 到 `93bb465`（差异只在幂等实现与文档，未触及审计代码）
+> **只做剖析与一处低风险微优化；不改 HTTP 语义、不改数据库 schema。**
+
+### 9.1 方法
+
+引入三个 Go benchmark，直接复用生产代码栈（真实 `store` + `session.Manager` +
+`audit.Logger`，API 层走 `httptest`）：
+
+| benchmark | 覆盖路径 |
+|---|---|
+| `BenchmarkManagerCreate` | `id.New` → metadata marshal → `sessions` INSERT |
+| `BenchmarkLoggerEmit` | 规范化 JSON + redaction → 链头读取 → `audit_events` INSERT |
+| `BenchmarkAPICreateSession` | HTTP 解码 → 鉴权 → middleware → manager → 2 条审计 → 响应编码 |
+| `BenchmarkAPICreateSessionIdempotent` | 同上，另加唯一 `Idempotency-Key` 的 Get/Put |
+| `BenchmarkAPICreateSessionParallel` | 并发调用方下的同一路径（暴露 SQLite 单连接排队） |
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+go test -run '^$' -bench . -benchmem ./internal/audit ./internal/session ./internal/api
+go test -run '^$' -bench '^BenchmarkAPICreateSession$' -benchtime=2s \
+  -cpuprofile=/tmp/p13-api-cpu.out -memprofile=/tmp/p13-api-mem.out ./internal/api
+go tool pprof -top -nodecount=25 /tmp/p13-api-cpu.out
+```
+
+环境同 §2（共享开发机、`go1.23.1`、`modernc.org/sqlite`、单写连接）。所有数字都是
+**同一份代码、同一台主机、同一天**的前后对照；基线/优化版本各跑 3 次取中位数，
+另用逐轮交替（stash / pop）消除时间漂移。
+
+### 9.2 CPU 热点
+
+`BenchmarkAPICreateSession` 的 CPU profile（3.57 s 采样）：
+
+| flat% | cum% | 节点 |
+|---:|---:|---|
+| 19.6% | 19.6% | `internal/runtime/syscall.Syscall6` |
+| 3.9% | 3.9% | `sync.(*Mutex).Lock` |
+| 2.8% | — | `modernc.org/sqlite/lib._walChecksumBytes` |
+| 3.4% | **27.2%** | `modernc.org/sqlite/lib._sqlite3VdbeExec` |
+| 2.5% | — | `modernc.org/libc.Xmemcpy` |
+
+结论与 P11 §7.2 一致：**create 的时间几乎全在 SQLite 写入**（纯 Go 实现把 WAL
+校验、页拷贝、文件 syscall 都算在进程内），HTTP/JSON 层不是瓶颈。
+
+单次 create 的写事务序列（`cap-mode=ga`、无幂等 key）是：
+
+1. `sessions` 1 条 INSERT；
+2. `api.request` 审计：**1 次 `LastAuditEvent` SELECT + 1 条 INSERT**；
+3. `session.create` 审计：**1 次 `LastAuditEvent` SELECT + 1 条 INSERT**。
+
+在 `SetMaxOpenConns(1)` 下，每个 SELECT 都和 INSERT 一样占用唯一的写连接。哈希链的
+头信息本质上只取决于本进程最后一次 `Emit`，所以每次 `Emit` 都回查数据库是冗余的。
+
+### 9.3 改动
+
+`internal/audit/audit.go`：`LoggerImpl` 缓存链头。
+
+- 首次 `Emit` 仍从 `LastAuditEvent` 读取链头（覆盖进程重启、已有审计库）；
+- 成功追加后把新 hash 写入缓存；
+- 追加失败时丢弃缓存，下次重新读取，避免在“可能已提交”的模糊状态下继续接链。
+
+```go
+prev := l.lastHash
+if !l.lastLoaded { prev = /* LastAuditEvent, 首次加载 */ }
+...
+if err := l.store.AppendAuditEvent(...); err != nil {
+    l.lastLoaded = false
+    return err
+}
+l.lastHash = hash
+```
+
+**不变量**：每个 SQLite 数据库只有一个审计写入者（一个进程、一个 `LoggerImpl`）。
+这本来就是既有约束——原来的 `LastAuditEvent` → `AppendAuditEvent` 也不是原子的，
+两个进程同时写同一库同样会把链写岔。当前部署模型（每个 data dir 一个
+`agent-runtime serve`）满足该约束。
+
+### 9.4 微基准（前后对照）
+
+`internal/audit`，`-benchtime=10000x -count=3`，括号内为 3 次范围：
+
+| benchmark | before（`51a4435`） | after | 变化 |
+|---|---:|---:|---:|
+| `BenchmarkLoggerEmit` | 445 µs/op（446–807） | 422 µs/op（418–593） | 延迟在噪声内 |
+|  | 5,136 B/op · 141 allocs/op | **2,613 B/op · 50 allocs/op** | **-49% 字节 · -64% 分配** |
+
+`internal/api`，`-benchtime=800x`，逐轮交替各 2 次：
+
+| benchmark | before | after | 变化 |
+|---|---:|---:|---:|
+| `BenchmarkAPICreateSession` | 1.37 / 3.63 ms | 1.22 / 1.23 ms | 延迟噪声大，方向向下 |
+|  | 27.3 KB · 495 allocs | **21.1–21.9 KB · 308 allocs** | **-21% 字节 · -38% 分配** |
+| `BenchmarkAPICreateSessionParallel` | 1.27–1.31 ms · 31.7 KB · 503 allocs | 1.22–2.32 ms · 25.2–27.5 KB · **315 allocs** | 延迟受 WAL checkpoint 影响呈双峰 |
+
+分配下降是稳定可复现的信号（去掉两次 SELECT 的结果集扫描与 `AuditEventRow`
+构造）；延迟提升在这台共享主机上无法与噪声区分。
+
+### 9.5 端到端（HTTP）对照
+
+同一 `bench/regression/run.sh`、`TRIALS=3`、改动前后各跑一次（create-64，16 并发）：
+
+| 指标 | before | after |
+|---|---:|---:|
+| create P50 | 3.69 ms | 3.78 ms |
+| create P95 | 51.22 ms | 50.99 ms |
+| throughput P50 | 986.9 creates/s | 957.8 creates/s |
+
+**端到端没有可测变化**（±3%，在 §2 的噪声范围内）。这与 §7.2 的结论一致：create
+的长尾由“每请求 1 次 session INSERT + 2 次审计 INSERT 在单连接上串行”决定，链头
+SELECT 只占其中很小一部分。stream-1/8/32 的数字同样落在 P8/P11 的历史区间内，
+本次改动不触及流式路径。
+
+因此本项**不宣称修复了 P11 记录的 create 回归**。要把 create 拉回 v0.4.0 水平，
+需要减少写事务数量（例如审计批量提交/异步落盘）或把审计放到独立连接，两者都会
+改变一致性语义，应作为独立工作项评估。
+
+### 9.6 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+go test -run '^$' -bench . -benchmem ./internal/audit ./internal/session ./internal/api
+TRIALS=3 OUT=/tmp/opencode/p13-bench bench/regression/run.sh
+```
+
+benchmark 文件：`internal/audit/bench_test.go`、`internal/session/bench_test.go`、
+`internal/api/bench_test.go`。
+
+---
+
+## 10. 变更记录
 
 - **P17（2026-12-12）**：用进程内单飞 + `idempotency_keys` pending 预留替换 P12 的
   `keyGate`，删除按 key 的进程内串行等待；新增跨 SQLite 连接/跨 server 并发测试、
   同 key 不同 body 32 并发集成测试，10 轮复测重复数仍为 0，同 key P50 从
   1.58/4.92/10.08 ms 降到 1.05/3.39/5.51 ms（8/32/64 并发），见 §8.1。
+- **P13（2026-12-12）**：新增 create 路径 Go benchmark（audit/session/API，串行与并发），
+  用 pprof 确认瓶颈在 SQLite 写入；`internal/audit` 缓存哈希链头，去掉每次 `Emit`
+  的 `LastAuditEvent` 查询，单次 `Emit` 分配 141 → 50、API create 分配 495 → 308；
+  端到端 HTTP 指标无可测变化，明确记录该边界。
 - **P12（2026-12-12）**：修复并发同 key create 的 check-then-act 重复落库；
   新增 `keyGate`、确定性复现测试与 32 并发集成测试，10 轮复测重复数归零。
 - **P11（2026-12-12）**：`bench/regression` 增加 `idem` 模式与 `bench/idempotency` 套件，

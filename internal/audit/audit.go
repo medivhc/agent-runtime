@@ -69,6 +69,14 @@ type LoggerImpl struct {
 	store    *store.Store
 	redactor Redactor
 	mu       sync.Mutex
+
+	// lastHash caches the chain head so each Emit does not need a separate
+	// LastAuditEvent query. The supported deployment uses one logger (and one
+	// server process) per SQLite database; an external writer would invalidate
+	// this assumption. The first Emit after construction still loads the head
+	// from the store, so restarts and pre-existing chains are handled.
+	lastHash   string
+	lastLoaded bool
 }
 
 // NewLogger builds the audit logger.
@@ -131,19 +139,24 @@ func (l *LoggerImpl) Emit(ctx context.Context, ev Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	prev := genesisHash
-	last, err := l.store.LastAuditEvent(ctx)
-	switch {
-	case err == nil:
-		prev = last.Hash
-	case errors.Is(err, store.ErrNotFound):
-		// genesis
-	default:
-		return err
+	prev := l.lastHash
+	if !l.lastLoaded {
+		prev = genesisHash
+		last, err := l.store.LastAuditEvent(ctx)
+		switch {
+		case err == nil:
+			prev = last.Hash
+		case errors.Is(err, store.ErrNotFound):
+			// genesis
+		default:
+			return err
+		}
+		l.lastHash = prev
+		l.lastLoaded = true
 	}
 
 	hash := chainHash(prev, payload)
-	return l.store.AppendAuditEvent(ctx, store.AuditEventRow{
+	if err := l.store.AppendAuditEvent(ctx, store.AuditEventRow{
 		EventID:    eventID,
 		TS:         store.FormatTime(ev.Time),
 		SessionID:  ev.SessionID,
@@ -156,7 +169,14 @@ func (l *LoggerImpl) Emit(ctx context.Context, ev Event) error {
 		DetailJSON: string(detail),
 		PrevHash:   prev,
 		Hash:       hash,
-	})
+	}); err != nil {
+		// The append may have committed before the error surfaced, so drop the
+		// cached head and reload it on the next Emit.
+		l.lastLoaded = false
+		return err
+	}
+	l.lastHash = hash
+	return nil
 }
 
 // List returns audit events matching the filter.
