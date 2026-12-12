@@ -31,6 +31,20 @@ All values are emitted with the active span's `trace`/`span` ids; spans are
 propagated through `context.Context`, so nested work (session -> tool ->
 provider) shares one trace id.
 
+Every HTTP request starts an `api.request` span. Its trace id is returned in the
+`X-Trace-Id` response header (omitted when tracing is disabled) and merged into
+each API audit record's `detail.trace_id`, so a response, its audit history and
+the NDJSON events can be joined by one id.
+
+### HTTP API
+
+| Event | Fields |
+| --- | --- |
+| `api.request` | `method`, `path`, `status`, `dur`, `client` |
+| `api.panic` | `method`, `path`, `panic` |
+
+4xx requests are emitted at `warn`, 5xx and panics at `error`.
+
 ### Session / turn lifecycle
 
 | Event | Fields |
@@ -76,6 +90,7 @@ provider) shares one trace id.
 | `engine.worker.start` / `engine.worker.stop` | `session`, `active` / `turns` |
 | `engine.backpressure` | `session`, `active`, `max`（debug） |
 | `engine.turn.start` | `session`, `turn` |
+| `engine.cancel` | `session`, `reason`, `turns`, `running`, `queued`, `dur`, `error` |
 
 ## Tests
 
@@ -84,6 +99,8 @@ temporary directory, run the real code path, flush, and assert the NDJSON
 contains the expected events with a non-zero trace id:
 
 - `internal/tracing/tracing_test.go` — sink, span propagation, env config, no-op mode
+- `internal/api/trace_integration_test.go` — HTTP request trace propagation, `X-Trace-Id`,
+  session create/cancel, tool error and audit `detail.trace_id` join
 - `internal/session/trace_test.go` — session/turn lifecycle
 - `internal/tools/trace_test.go` — tool success + denial, handler context propagation
 - `internal/provider/openai/trace_test.go` — non-streaming and streaming provider calls
