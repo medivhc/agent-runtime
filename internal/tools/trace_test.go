@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 )
 
 type traceEvent struct {
+	Level string         `json:"level"`
 	Trace string         `json:"trace"`
 	Event string         `json:"event"`
 	KV    map[string]any `json:"kv"`
@@ -122,5 +124,63 @@ func TestInvokeEmitsTraceEvents(t *testing.T) {
 	denied, _ := traceEventByName(events, "tool.denied")
 	if denied.KV["outcome"] != OutcomeDenied || denied.KV["call"] != "call_denied" {
 		t.Fatalf("tool.denied kv = %+v", denied.KV)
+	}
+}
+
+func TestInvokeFailureOutcomesEmitTrace(t *testing.T) {
+	dir := t.TempDir()
+	if err := tracing.Init(tracing.Config{Enabled: true, Dir: dir, MinLevel: tracing.LevelTrace}); err != nil {
+		t.Fatalf("tracing.Init: %v", err)
+	}
+	t.Cleanup(func() { _ = tracing.Close() })
+
+	r := newTestRegistry(t)
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("fail", `{"type":"object"}`),
+		call: func(context.Context, Call) (Result, error) {
+			return Result{}, errors.New("execution failed")
+		},
+	})
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("cancel", `{"type":"object"}`),
+		call: func(context.Context, Call) (Result, error) {
+			return Result{
+				Content: "cancelled",
+				IsError: true,
+				Meta:    map[string]string{MetaOutcome: OutcomeCancelled, MetaErrorCode: "cancelled"},
+			}, nil
+		},
+	})
+
+	ctx, span := tracing.Start(context.Background(), "test.tool.failures")
+	wantTrace := tracing.SpanTraceID(span)
+	res := r.Invoke(ctx, Call{ID: "call_fail", Name: "fail", Arguments: json.RawMessage(`{}`)}, InvokeOptions{})
+	if ResultOutcome(res) != OutcomeError {
+		t.Fatalf("fail outcome = %q, want %q", ResultOutcome(res), OutcomeError)
+	}
+	res = r.Invoke(ctx, Call{ID: "call_cancel", Name: "cancel", Arguments: json.RawMessage(`{}`)}, InvokeOptions{})
+	if ResultOutcome(res) != OutcomeCancelled {
+		t.Fatalf("cancel outcome = %q, want %q", ResultOutcome(res), OutcomeCancelled)
+	}
+	tracing.End(ctx, span)
+	if err := tracing.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	events := readTraceFile(t, dir)
+
+	for _, name := range []string{"tool.call", "tool.error", "tool.cancelled"} {
+		ev, ok := traceEventByName(events, name)
+		if !ok {
+			t.Fatalf("missing event %q in %+v", name, events)
+		}
+		if ev.Trace != wantTrace {
+			t.Fatalf("%s trace = %q, want %q", name, ev.Trace, wantTrace)
+		}
+	}
+	if got, _ := traceEventByName(events, "tool.error"); got.KV["outcome"] != OutcomeError || got.Level != "error" {
+		t.Fatalf("tool.error = %+v", got)
+	}
+	if got, _ := traceEventByName(events, "tool.cancelled"); got.KV["outcome"] != OutcomeCancelled || got.Level != "warn" {
+		t.Fatalf("tool.cancelled = %+v", got)
 	}
 }

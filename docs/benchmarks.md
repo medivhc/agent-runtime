@@ -1,13 +1,14 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18）
 
 > 日期：2026-12-12 · 分支：P8 `p8-bench-regression`，P11 `p11-sandbox-bench`，
-> P13 `p13-perf-profile`
-> 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0
+> P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`
+> 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
+> P18 被测版本为 v0.8.0 `4e02fb6`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
-> P13 剖析 create 路径并做一处微优化。
+> P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）。**
-> P11 的数据见 §7；P8 的 TTFT 数据保持不变。
+> P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -616,8 +617,88 @@ benchmark 文件：`internal/audit/bench_test.go`、`internal/session/bench_test
 
 ---
 
-## 10. 变更记录
+## 10. P18：v0.8.0 发布后 5 轮复测（2026-12-12）
 
+> 分支 `p18-obs-bench-iter`（从 `origin/main` `4e02fb6` 新建）· 被测代码为 v0.8.0
+> `4e02fb6` 加上 P18 的 trace 关联改动 · 对照 baseline 仍为 v0.4.0 `d1559c0` ·
+> `TRIALS=5`，baseline/current 逐轮交替。
+> 压测中 tracing 未启用；新增的 trace 关联逻辑在 `tracing.Enabled()==false` 时直接
+> 返回，不改变热路径行为。
+
+### 10.1 结果
+
+同一份 `bench/regression/run.sh`，5 轮中位数：
+
+| 场景 | 指标 | baseline v0.4.0 | current v0.8.0 | 变化 |
+|---|---|---:|---:|---:|
+| create-64 | create P50 | 14.26 ms | 17.97 ms | +26.0% |
+| create-64 | create P95 | 20.51 ms | 61.41 ms | +199.5% |
+| create-64 | 吞吐 P50 | 1106.1 creates/s | 564.8 creates/s | -48.9% |
+| stream-1 | TTFT P50 / P95 | 18.24 / 18.24 ms | 19.65 / 19.65 ms | +7.7% |
+| stream-1 | turn P50 / P95 | 63.36 / 63.36 ms | 66.39 / 66.39 ms | +4.8% |
+| stream-1 | 吞吐 P50 | 15.8 turns/s | 15.0 turns/s | -4.6% |
+| stream-8 | TTFT P50 / P95 | 43.50 / 48.90 ms | 52.02 / 54.46 ms | +19.6% / +11.4% |
+| stream-8 | turn P50 / P95 | 97.67 / 101.46 ms | 107.99 / 112.29 ms | +10.6% / +10.7% |
+| stream-8 | 吞吐 P50 | 78.5 turns/s | 70.7 turns/s | -9.8% |
+| stream-32 | TTFT P50 / P95 | 182.81 / 205.70 ms | 146.96 / 182.08 ms | -19.6% / -11.5% |
+| stream-32 | turn P50 / P95 | 231.02 / 258.53 ms | 241.34 / 271.48 ms | +4.5% / +5.0% |
+| stream-32 | 吞吐 P50 | 123.1 turns/s | 116.7 turns/s | -5.1% |
+
+P7 shipped default（单客户端、全局 8、每客户端 4 sessions / 16 requests），current 5 轮中位数：
+
+| 指标 | 值 |
+|---|---:|
+| TTFT P50 / P95 | 79.89 / 121.53 ms |
+| turn P50 / P95 | 132.00 / 172.71 ms |
+| 吞吐 P50 | 46.2 turns/s |
+| errors | 0 |
+
+轮间范围（每轮先算分位数，再对 5 轮取中位数）：
+
+| 场景 | 指标 | baseline 5 轮范围 | current 5 轮范围 |
+|---|---|---:|---:|
+| create-64 | create P50 | 3.74–16.01 ms | 16.04–19.20 ms |
+| create-64 | create P95 | 4.91–21.09 ms | 55.10–62.25 ms |
+| create-64 | 吞吐 P50 | 1080.5–3923.8 creates/s | 533.0–618.8 creates/s |
+| stream-1 | TTFT P50 | 12.13–18.93 ms | 18.52–20.06 ms |
+| stream-8 | TTFT P50 | 41.74–46.49 ms | 42.23–56.07 ms |
+| stream-8 | 吞吐 P50 | 75.1–81.3 turns/s | 66.8–77.2 turns/s |
+| stream-32 | TTFT P50 | 51.45–200.39 ms | 106.10–177.41 ms |
+| stream-32 | 吞吐 P50 | 117.3–152.3 turns/s | 99.8–155.5 turns/s |
+
+### 10.2 结论
+
+- **create 相对 v0.4.0 的回归仍在**：current 每次 create 都写 `api.request` 与
+  `session.create` 两条哈希链审计，而 v0.4.0 的 create handler 不写审计；SQLite 单写
+  连接下 P95 被推到约 61 ms，吞吐约为 baseline 的一半。相对 P8/P11/P13 的历史区间
+  （P95 约 50–66 ms、吞吐约 560–1060 creates/s）没有新的恶化。
+- **stream-1 与 stream-32 在噪声内**：stream-1 TTFT +7.7%（约 1.4 ms），stream-32
+  TTFT 反而下降约 20%、吞吐 -5.1%；与 §2 所述共享主机 20–50% 的分钟级波动相比，
+  不能判定为发布引入的回归。
+- **stream-8 的 TTFT 中位数偏高约 8.5 ms（+19.6%）**，但 P95 只 +11.4%，且 baseline/current
+  的轮间范围有重叠（baseline 41.7–46.5 ms，current 42.2–56.1 ms）。这与此前 P13 的
+  判断一致：8 并发处于调度与 SQLite 写入的混合区间，单次复测不足以区分噪声与真实变化。
+- 本轮**不宣称修复 create 回归**；若要拉回 v0.4.0 水平，需要减少写事务或异步审计，
+  属于独立工作项（同 §9.5）。
+
+### 10.3 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+TRIALS=5 OUT=/tmp/opencode/p18-bench bench/regression/run.sh
+```
+
+原始每轮 JSON/log 与 `summary.md` 位于 `OUT`；文档表格由 `summary.md` 与各轮
+`metrics_median` 交叉核对得出。
+
+---
+
+## 11. 变更记录
+
+- **P18（2026-12-12）**：在 v0.8.0 `4e02fb6` 上以 `TRIALS=5` 复测 create-64 与
+  stream-1/8/32；create 相对 v0.4.0 的审计写入回归仍在，流式场景在共享主机噪声内。
+  同时补齐 trace 关联（请求 span 传入异步 turn worker）与失败路径的确定性覆盖，
+  详见 `CHANGELOG.md` 与 `docs/tracing.md`。
 - **P17（2026-12-12）**：用进程内单飞 + `idempotency_keys` pending 预留替换 P12 的
   `keyGate`，删除按 key 的进程内串行等待；新增跨 SQLite 连接/跨 server 并发测试、
   同 key 不同 body 32 并发集成测试，10 轮复测重复数仍为 0，同 key P50 从

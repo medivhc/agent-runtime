@@ -212,7 +212,19 @@ func TestTracekitIntegrationKeyEvents(t *testing.T) {
 		t.Fatal("create session response is missing X-Trace-Id")
 	}
 
-	turnID := env.submitTurn(t, created.ID, "trigger an error")
+	turnStatus, submitHeaders, submitBody := env.requestJSON(
+		http.MethodPost, "/v1/sessions/"+created.ID+"/turns",
+		map[string]any{"input": "trigger an error"}, nil)
+	if turnStatus != http.StatusAccepted {
+		t.Fatalf("submit turn: status = %d; body=%s", turnStatus, truncate(submitBody))
+	}
+	var submitted turnResponse
+	decodeJSON(t, submitBody, &submitted)
+	turnID := submitted.TurnID
+	submitTrace := submitHeaders.Get("X-Trace-Id")
+	if submitTrace == "" {
+		t.Fatal("submit turn response is missing X-Trace-Id")
+	}
 	env.waitTurnStatus(t, created.ID, turnID, "completed", 5*time.Second)
 
 	status, errorHeaders, _ := env.request(http.MethodGet, "/v1/sessions/ses_trace_missing", nil, nil)
@@ -254,11 +266,17 @@ func TestTracekitIntegrationKeyEvents(t *testing.T) {
 		t.Fatalf("api.request trace = %q, want %q", apiCreate.Trace, createTrace)
 	}
 
-	// Category 2: tool execution, including the error outcome.
+	// Category 2: tool execution, including the error outcome. The engine
+	// worker runs asynchronously, but it must reuse the submitting request's
+	// trace so a client can follow the turn from POST /turns into tool and
+	// provider work.
 	toolCall := requireAPITraceEvent(t, events, "tool.call")
 	toolError := requireAPITraceEvent(t, events, "tool.error")
 	if toolCall.Trace != toolError.Trace {
 		t.Fatalf("tool.call trace = %q, tool.error trace = %q", toolCall.Trace, toolError.Trace)
+	}
+	if toolCall.Trace != submitTrace {
+		t.Fatalf("tool.call trace = %q, want submit request trace %q", toolCall.Trace, submitTrace)
 	}
 	if toolCall.KV["tool"] != "trace_error" || toolCall.KV["call"] != "call_trace_error" {
 		t.Fatalf("tool.call kv = %+v", toolCall.KV)
@@ -269,6 +287,9 @@ func TestTracekitIntegrationKeyEvents(t *testing.T) {
 	turnStart := requireAPITraceEvent(t, events, "engine.turn.start")
 	if turnStart.Trace != toolCall.Trace {
 		t.Fatalf("engine.turn.start trace = %q, tool.call trace = %q", turnStart.Trace, toolCall.Trace)
+	}
+	if turnStart.Trace != submitTrace {
+		t.Fatalf("engine.turn.start trace = %q, want submit request trace %q", turnStart.Trace, submitTrace)
 	}
 	if turnStart.KV["session"] != created.ID {
 		t.Fatalf("engine.turn.start kv = %+v", turnStart.KV)

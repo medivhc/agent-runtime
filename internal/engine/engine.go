@@ -29,6 +29,11 @@ const (
 	defaultDispatchInterval   = 100 * time.Millisecond
 	defaultMaxConcurrent      = 8
 	finishTimeout             = 5 * time.Second
+	// maxCarriedTraces bounds the process-local map that carries the submitting
+	// request's trace context from Submit to the session worker. Entries are
+	// deleted when the turn is claimed; the cap only protects read-only or
+	// runaway producers that enqueue without a worker.
+	maxCarriedTraces = 4096
 )
 
 // Deps are the engine's collaborators.
@@ -85,6 +90,13 @@ type Engine struct {
 	staleCancels   map[string]int
 	wake           chan struct{}
 	slots          chan struct{}
+
+	// traceCtx carries the request span of a submitted turn into the async
+	// session worker. tracekit spans are propagated through context, and the
+	// HTTP request ends before the worker runs, so the context must be kept by
+	// value until ClaimNextTurn hands the turn to runTurn.
+	traceMu  sync.Mutex
+	traceCtx map[string]context.Context
 }
 
 // New builds an engine.
@@ -104,6 +116,7 @@ func New(d Deps) (*Engine, error) {
 		staleCancels:   make(map[string]int),
 		wake:           make(chan struct{}, 1),
 		slots:          make(chan struct{}, limit),
+		traceCtx:       make(map[string]context.Context),
 	}, nil
 }
 
@@ -113,6 +126,38 @@ func (e *Engine) SetEventSink(sink EventSink) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.sink = sink
+}
+
+// carryTrace remembers the submitting request's trace context for a queued
+// turn. context.WithoutCancel keeps the span values but detaches the request
+// deadline, so a client disconnect does not abort a turn that was accepted.
+// When tracing is disabled this is a no-op.
+func (e *Engine) carryTrace(turnID string, ctx context.Context) {
+	if turnID == "" || ctx == nil || !tracing.Enabled() || tracing.TraceID(ctx) == "" {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	e.traceMu.Lock()
+	defer e.traceMu.Unlock()
+	if e.traceCtx == nil {
+		e.traceCtx = make(map[string]context.Context)
+	}
+	if len(e.traceCtx) >= maxCarriedTraces {
+		for id := range e.traceCtx {
+			delete(e.traceCtx, id)
+			break
+		}
+	}
+	e.traceCtx[turnID] = ctx
+}
+
+// takeTrace returns and forgets the trace context captured for a turn.
+func (e *Engine) takeTrace(turnID string) context.Context {
+	e.traceMu.Lock()
+	defer e.traceMu.Unlock()
+	ctx := e.traceCtx[turnID]
+	delete(e.traceCtx, turnID)
+	return ctx
 }
 
 // Start performs crash recovery and runs queued turns until ctx is cancelled.
@@ -213,6 +258,9 @@ func (e *Engine) Submit(ctx context.Context, sessionID, input string, opts Submi
 	if err != nil {
 		return SubmitResult{}, err
 	}
+	// Capture the request span before any slower work so the session worker
+	// can pick it up as soon as the queued turn is visible.
+	e.carryTrace(turn.ID, ctx)
 	pos, err := e.deps.Sessions.QueuePosition(ctx, sessionID, turn.ID)
 	if err != nil {
 		pos = 0
@@ -426,6 +474,13 @@ func (e *Engine) runSession(ctx context.Context, sessionID string, gen uint64) (
 		if err != nil || turn == nil {
 			return turns
 		}
+		// The turn may have been submitted by an HTTP request that has already
+		// returned. Reuse its span so engine/tool/provider events join the
+		// submitting request instead of starting a detached engine trace.
+		turnCtx := ctx
+		if carried := e.takeTrace(turn.ID); carried != nil {
+			turnCtx = carried
+		}
 		if e.stale(sessionID, gen) {
 			// Cancel raced with ClaimNextTurn: the turn is running but was
 			// not in the cancel snapshot. Persist it as cancelled before the
@@ -434,7 +489,7 @@ func (e *Engine) runSession(ctx context.Context, sessionID string, gen uint64) (
 			e.finish(ctx, turn, session.TurnCancelled, domain.FinishError, "cancelled", "cancelled")
 			return turns + 1
 		}
-		e.runTurn(ctx, turn)
+		e.runTurn(turnCtx, turn)
 		turns++
 	}
 	return turns
