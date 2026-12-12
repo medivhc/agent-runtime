@@ -33,10 +33,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # go.mod uses `replace medivhc/tracekit => ../tracekit`.
-      - name: Checkout tracekit
-        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
-
       - name: Build
         run: go build ./...
 
@@ -76,9 +72,6 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Checkout tracekit
-        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
-
       - name: Build
         run: go build ./...
 
@@ -105,9 +98,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-
-      - name: Checkout tracekit
-        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
 
       - name: Reject cgo in the dependency graph
         run: |

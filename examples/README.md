@@ -20,8 +20,7 @@
 - `jq`（仅 curl 示例需要）
 - 默认端口 `7519`（agent-runtime）和 `7520`（mock provider）；冲突时设置
   `STACK_AGENT_PORT` / `STACK_MOCK_PORT`
-- 仓库需要与 `tracekit` 位于同一父目录（`go.mod` 使用
-  `replace medivhc/tracekit => ../tracekit`）
+- 可用的 Go 模块代理；tracekit 固定为 `v0.2.0`，不需要同级 checkout
 
 所有示例都支持：
 

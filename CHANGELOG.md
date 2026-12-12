@@ -9,6 +9,12 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P24 standalone build: tracekit is pinned to `v0.2.0` and resolved from the
+  tagged GitHub module
+  (`replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0`) instead of
+  a sibling `../tracekit` checkout. A fresh clone now passes
+  `go build ./...`, `go vet ./...` and `go test ./...` without extra setup; CI
+  no longer pre-clones tracekit.
 - Async trace correlation: the engine carries a submitted turn's request span
   into the session worker, so `engine.turn.start`, `turn.finish`, `tool.*` and
   `provider.*` events share the `X-Trace-Id` returned by `POST /turns`. The

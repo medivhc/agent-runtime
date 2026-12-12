@@ -21,9 +21,17 @@ AGENT_TRACE_DIR=/var/log/agent-runtime ./agent-runtime serve
 go run medivhc/tracekit/cmd/tracekit query --dir /var/log/agent-runtime --event 'tool.*'
 ```
 
-The dependency is currently resolved with `replace medivhc/tracekit => ../tracekit`
-because tracekit has no tagged release yet. Move it to a normal versioned
-requirement once a tag exists.
+The dependency is pinned to `tracekit v0.2.0`. Because tracekit's module path
+(`medivhc/tracekit`) has no domain, `go.mod` redirects it to the tagged GitHub
+module:
+
+```text
+replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0
+```
+
+A standalone clone therefore builds without a sibling `../tracekit` checkout or
+any extra setup. Bump the replacement version together with `go.sum` when
+upgrading tracekit.
 
 ## Event catalog
 
