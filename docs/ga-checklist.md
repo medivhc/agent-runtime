@@ -1,0 +1,87 @@
+# GA 发布检查清单（P7）
+
+本清单是 `p7-ga-hardening` 阶段的准入门槛。所有项必须在候选 commit 上执行并留下
+结果（CI 日志、验收报告或发布记录）。任何一项失败都不应打 GA 标签。
+
+## 1. 代码与依赖
+
+- [ ] `git status` 干净，分支基于最新 `main`，且 `main` 未被直接修改
+- [ ] `go build ./...`
+- [ ] `go vet ./...`
+- [ ] `gofmt -l` 无输出（`make fmt`）
+- [ ] `go test ./... -count=1`
+- [ ] `go test -race ./... -count=1`（至少覆盖 `internal/api`、`internal/engine`）
+- [ ] `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -count=1`
+- [ ] 依赖审计：`go mod verify`、`go mod tidy` 后无 diff
+- [ ] 无新增 `TODO` / `FIXME` 阻塞项；已知限制写入文档
+
+## 2. 鉴权与多客户端
+
+- [ ] 首次启动生成 `<data_dir>/api-token`，权限为 `0600`
+- [ ] 单行裸 token 向后兼容（`default` 客户端）
+- [ ] `client_id:token` 多客户端可同时鉴权，`client_id` 写入会话
+- [ ] token 文件热加载：`token rotate` 后无需重启，旧 token 在 `-keep` 窗口内仍有效
+- [ ] 权限过宽、符号链接、重复 token、空文件时失败关闭（全部 401）
+- [ ] `agent-runtime token list` 不输出明文 token
+- [ ] 审计只记录 `client_id` 与状态，不记录 Authorization / token / body
+- [ ] `Last-Event-ID` 与 SSE 请求同样要求鉴权
+
+## 3. 并发与配额
+
+- [ ] 全局 `limits.max_concurrent_sessions` 超限时会话排队而非丢弃
+- [ ] `limits.max_concurrent_sessions_per_client` 独立生效，一个客户端不影响其他客户端
+- [ ] `limits.max_concurrent_requests_per_client` 返回 `429 client_quota_exceeded`，
+      带 `Retry-After` 与可重试错误体
+- [ ] SSE 断开/取消后 HTTP 配额立即释放
+- [ ] 排队 turn 在 worker 释放后自动继续，最终状态为 `completed`/`failed`
+- [ ] 取消 running + queued turn 不会泄漏 worker、配额槽或 SQLite 锁
+- [ ] 压测：多客户端并发提交，观察无死锁、无重复执行、无事件乱序
+
+## 4. SSE 断点续传边界
+
+- [ ] 无 `Last-Event-ID`：只订阅实时事件
+- [ ] `Last-Event-ID` 等于最新 id：不重复回放
+- [ ] 窗口内断线：按 id 升序、恰好一次回放，文本无缺口/重复
+- [ ] 窗口外断线：返回 `X-SSE-Replay-Truncated: true`，客户端改用 `/messages?after_seq=`
+- [ ] 未来 id / 未知会话：标记截断，不静默卡住
+- [ ] 负数、非整数 id：`400 invalid_request`
+- [ ] 回放与实时注册在同一临界区，重连期间发布的事件不丢失
+- [ ] 慢客户端不会阻塞 turn；被丢弃事件可通过重连回放或消息接口补齐
+
+## 5. 数据与恢复
+
+- [ ] 从 0.6 数据库升级：`0002_client_quota.sql` 幂等执行，旧会话归入 `default`
+- [ ] 启动恢复幂等：重复执行不会重复 turn / 重复审计
+- [ ] 进程崩溃后 running turn 标记为 interrupted，重启可续跑
+- [ ] 工作区路径约束、沙箱 allowlist、rlimit 与 Landlock 行为符合文档
+- [ ] 备份/恢复演练：复制 `agent.db` 后 `doctor` 与 `replay` 正常
+
+## 6. 验收与发布产物
+
+- [ ] `make quickstart`
+- [ ] `make acceptance`（serve → API → SSE 断线重连 → audit，报告无失败项）
+- [ ] `make release` 生成所有目标平台归档、`SHA256SUMS`、`release.json`
+- [ ] 解压每个归档，运行 `agent-runtime version` 与 `agent-runtime doctor`
+- [ ] `GET /v1/version` 的 version/commit/build_date/schema_version 与产物一致
+- [ ] `VERSION` 与 `CHANGELOG.md` 已更新，日期正确
+- [ ] README、`docs/API.md`、`docs/config.md`、`docs/release.md` 与实现一致
+- [ ] 发布说明列出破坏性变更、升级步骤与回滚步骤
+
+## 7. 运行与安全
+
+- [ ] 默认只监听 loopback；远程监听需要显式 `--allow-remote`
+- [ ] 反向代理/隧道场景强制 TLS，文档给出配置示例
+- [ ] 日志、审计、错误消息不含 token、API key、请求体或工具输出中的秘密
+- [ ] 429/401/5xx 不泄露客户端列表或内部路径
+- [ ] 资源上限（body、context、tool result、sandbox）均有回归测试
+
+## 8. 签字
+
+| 角色 | 姓名 | 日期 | 结果 |
+|---|---|---|---|
+| 实现 | | | |
+| 评审 | | | |
+| 发布 | | | |
+
+发布记录附：候选 commit、`make check` 日志、验收报告路径、`release.json` 路径、
+`SHA256SUMS` 摘要。

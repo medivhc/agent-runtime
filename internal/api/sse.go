@@ -67,9 +67,15 @@ func (h *eventHub) subscribe(sessionID string, afterID int64) (<-chan sseEvent, 
 	)
 	if afterID > 0 {
 		hist := h.history[sessionID]
-		if hist == nil {
+		switch {
+		case hist == nil:
 			truncated = true
-		} else {
+		case afterID > hist.nextID:
+			// A future ID means the client is ahead of this process (for
+			// example after a database restore or a different session).
+			// Signal a resync instead of silently waiting for that ID.
+			truncated = true
+		default:
 			if len(hist.events) > 0 && hist.events[0].ID > afterID+1 {
 				truncated = true
 			}

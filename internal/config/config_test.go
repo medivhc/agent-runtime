@@ -22,7 +22,12 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 			"timeout":     "30s",
 			"max_retries": 2,
 		},
-		"limits": map[string]any{"max_request_body_bytes": 2048, "max_concurrent_sessions": 3},
+		"limits": map[string]any{
+			"max_request_body_bytes":             2048,
+			"max_concurrent_sessions":            3,
+			"max_concurrent_sessions_per_client": 2,
+			"max_concurrent_requests_per_client": 7,
+		},
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
@@ -45,6 +50,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.Limits.MaxConcurrentSessions != 3 {
 		t.Fatalf("max concurrent sessions = %d, want 3", cfg.Limits.MaxConcurrentSessions)
 	}
+	if cfg.Limits.MaxConcurrentSessionsPerClient != 2 || cfg.Limits.MaxConcurrentRequestsPerClient != 7 {
+		t.Fatalf("per-client limits = %+v", cfg.Limits)
+	}
 	if cfg.Sandbox.MemoryBytes != 512<<20 {
 		t.Fatalf("default sandbox not applied: %+v", cfg.Sandbox)
 	}
@@ -52,6 +60,8 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("AGENT_RUNTIME_LISTEN", "127.0.0.1:9999")
 	t.Setenv("AGENT_RUNTIME_PROVIDER_MODEL", "env-model")
 	t.Setenv("AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS", "5")
+	t.Setenv("AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS_PER_CLIENT", "1")
+	t.Setenv("AGENT_RUNTIME_MAX_CONCURRENT_REQUESTS_PER_CLIENT", "9")
 	cfg, err = Load(path)
 	if err != nil {
 		t.Fatalf("Load with env: %v", err)
@@ -61,6 +71,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	if cfg.Limits.MaxConcurrentSessions != 5 {
 		t.Fatalf("max concurrent sessions = %d, want env override 5", cfg.Limits.MaxConcurrentSessions)
+	}
+	if cfg.Limits.MaxConcurrentSessionsPerClient != 1 || cfg.Limits.MaxConcurrentRequestsPerClient != 9 {
+		t.Fatalf("per-client env overrides = %+v", cfg.Limits)
 	}
 }
 
@@ -74,6 +87,8 @@ func TestLoadRejectsUnknownAndBadValues(t *testing.T) {
 		{"bad landlock", `{"listen":"127.0.0.1:1","sandbox":{"landlock":"maybe"}}`},
 		{"bad api key source", `{"listen":"127.0.0.1:1","provider":{"api_key":{"source":"file"}}}`},
 		{"bad concurrency", `{"listen":"127.0.0.1:1","limits":{"max_concurrent_sessions":0}}`},
+		{"bad client concurrency", `{"listen":"127.0.0.1:1","limits":{"max_concurrent_sessions_per_client":-1}}`},
+		{"bad client requests", `{"listen":"127.0.0.1:1","limits":{"max_concurrent_requests_per_client":-1}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -53,6 +53,9 @@ type Config struct {
 	// MaxConcurrentSessions caps how many session workers may run at once.
 	// Excess sessions stay queued in SQLite and are retried by the dispatcher.
 	MaxConcurrentSessions int
+	// MaxConcurrentSessionsPerClient caps one client's share of workers. A
+	// non-positive value disables the per-client cap.
+	MaxConcurrentSessionsPerClient int
 }
 
 // EventSink receives live turn events for the HTTP SSE hub. Implementations
@@ -71,15 +74,17 @@ type runningTurn struct {
 type Engine struct {
 	deps Deps
 
-	mu           sync.Mutex
-	sink         EventSink
-	workers      map[string]struct{}
-	active       map[string]map[string]*runningTurn
-	generations  map[string]uint64
-	cancelling   map[string]int
-	staleCancels map[string]int
-	wake         chan struct{}
-	slots        chan struct{}
+	mu             sync.Mutex
+	sink           EventSink
+	workers        map[string]struct{}
+	activeByClient map[string]int
+	perClient      int
+	active         map[string]map[string]*runningTurn
+	generations    map[string]uint64
+	cancelling     map[string]int
+	staleCancels   map[string]int
+	wake           chan struct{}
+	slots          chan struct{}
 }
 
 // New builds an engine.
@@ -89,14 +94,16 @@ func New(d Deps) (*Engine, error) {
 		limit = defaultMaxConcurrent
 	}
 	return &Engine{
-		deps:         d,
-		workers:      make(map[string]struct{}),
-		active:       make(map[string]map[string]*runningTurn),
-		generations:  make(map[string]uint64),
-		cancelling:   make(map[string]int),
-		staleCancels: make(map[string]int),
-		wake:         make(chan struct{}, 1),
-		slots:        make(chan struct{}, limit),
+		deps:           d,
+		workers:        make(map[string]struct{}),
+		activeByClient: make(map[string]int),
+		perClient:      d.Config.MaxConcurrentSessionsPerClient,
+		active:         make(map[string]map[string]*runningTurn),
+		generations:    make(map[string]uint64),
+		cancelling:     make(map[string]int),
+		staleCancels:   make(map[string]int),
+		wake:           make(chan struct{}, 1),
+		slots:          make(chan struct{}, limit),
 	}, nil
 }
 
@@ -319,6 +326,15 @@ func (e *Engine) scan(ctx context.Context) {
 }
 
 func (e *Engine) startWorker(ctx context.Context, sessionID string) {
+	sess, err := e.deps.Sessions.Get(ctx, sessionID)
+	if err != nil {
+		return
+	}
+	clientID := sess.ClientID
+	if clientID == "" {
+		clientID = session.DefaultClientID
+	}
+
 	e.mu.Lock()
 	if e.cancelling[sessionID] > 0 {
 		e.mu.Unlock()
@@ -326,6 +342,17 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 	}
 	if _, busy := e.workers[sessionID]; busy {
 		e.mu.Unlock()
+		return
+	}
+	if e.perClient > 0 && e.activeByClient[clientID] >= e.perClient {
+		active := e.activeByClient[clientID]
+		e.mu.Unlock()
+		tracing.Event(ctx, tracing.LevelDebug, "engine.client_backpressure",
+			tracing.Str("session", sessionID),
+			tracing.Str("client", clientID),
+			tracing.Int("active", int64(active)),
+			tracing.Int("max", int64(e.perClient)),
+		)
 		return
 	}
 	select {
@@ -340,11 +367,13 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 		return
 	}
 	e.workers[sessionID] = struct{}{}
+	e.activeByClient[clientID]++
 	gen := e.generations[sessionID]
 	e.mu.Unlock()
 
 	tracing.Event(ctx, tracing.LevelInfo, "engine.worker.start",
 		tracing.Str("session", sessionID),
+		tracing.Str("client", clientID),
 		tracing.Int("active", int64(len(e.slots))),
 	)
 	go func() {
@@ -352,9 +381,15 @@ func (e *Engine) startWorker(ctx context.Context, sessionID string) {
 		<-e.slots
 		e.mu.Lock()
 		delete(e.workers, sessionID)
+		if e.activeByClient[clientID] <= 1 {
+			delete(e.activeByClient, clientID)
+		} else {
+			e.activeByClient[clientID]--
+		}
 		e.mu.Unlock()
 		tracing.Event(ctx, tracing.LevelInfo, "engine.worker.stop",
 			tracing.Str("session", sessionID),
+			tracing.Str("client", clientID),
 			tracing.Int("turns", int64(turns)),
 		)
 		// A slot just opened up: let the dispatcher pick the next session

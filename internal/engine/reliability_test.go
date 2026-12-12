@@ -13,6 +13,7 @@ import (
 
 	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/engine"
+	"github.com/medivhc/agent-runtime/internal/session"
 )
 
 func TestRecoveryIsIdempotent(t *testing.T) {
@@ -160,6 +161,60 @@ func TestRecoveredSessionAcceptsNewTurn(t *testing.T) {
 	}
 	if msgs[4].TurnID != res.TurnID {
 		t.Fatalf("final assistant turn = %q, want %q", msgs[4].TurnID, res.TurnID)
+	}
+}
+
+func (e *engineTestEnv) createSessionForClient(t *testing.T, clientID string) *session.Session {
+	t.Helper()
+	s, err := e.sessions.Create(context.Background(), session.CreateOptions{
+		Provider:  "openai",
+		Model:     "gpt-test",
+		Workspace: e.dir,
+		ClientID:  clientID,
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	return s
+}
+
+func TestPerClientConcurrencyQuota(t *testing.T) {
+	env := newEngineTestEnv(t)
+	ctx := context.Background()
+
+	type work struct{ sessionID, turnID string }
+	var turns []work
+	// Two sessions for client a and one for client b.
+	for _, client := range []string{"a", "a", "b"} {
+		sess := env.createSessionForClient(t, client)
+		turn, err := env.sessions.EnqueueTurn(ctx, sess.ID, "work")
+		if err != nil {
+			t.Fatalf("enqueue: %v", err)
+		}
+		turns = append(turns, work{sessionID: sess.ID, turnID: turn.ID})
+	}
+
+	prov := newGateProvider()
+	eng := env.newEngine(t, prov, engine.Config{
+		MaxConcurrentSessions:          4,
+		MaxConcurrentSessionsPerClient: 1,
+	})
+	env.start(t, eng)
+
+	// One worker per client may start; the second session for client a must
+	// stay queued even though the global cap has free slots.
+	waitStarted(t, prov.started, 2)
+	expectNoStart(t, prov.started, 300*time.Millisecond)
+	if _, max := prov.stats(); max != 2 {
+		t.Fatalf("max concurrent model calls = %d, want 2 (one per client)", max)
+	}
+
+	close(prov.release)
+	for _, w := range turns {
+		waitForTurn(t, env.sessions, w.sessionID, w.turnID, "completed")
+	}
+	if calls, max := prov.stats(); calls != 3 || max != 2 {
+		t.Fatalf("provider calls/max = %d/%d, want 3/2", calls, max)
 	}
 }
 

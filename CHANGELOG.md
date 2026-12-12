@@ -5,6 +5,40 @@ All notable changes to agent-runtime are documented here. The format follows
 [semantic versioning](https://semver.org/). Release metadata (version, commit,
 build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
+## [0.7.0] - 2026-12-12
+
+### Added
+
+- Multi-client API tokens: `<data_dir>/api-token` accepts bare tokens (the
+  `default` client) and `client_id:token` lines, is re-read on change without a
+  restart, and fails closed on permission/format errors. `agent-runtime token
+  list|add|rotate|remove` manages credentials and rotation overlap.
+- Per-client concurrency quotas: `limits.max_concurrent_requests_per_client`
+  returns `429 client_quota_exceeded` with `Retry-After`, and
+  `limits.max_concurrent_sessions_per_client` keeps excess session workers
+  queued in SQLite instead of dropping turns.
+- Sessions now persist the authenticated `client_id`
+  (`0002_client_quota.sql`); existing rows are attributed to `default`.
+- Session audit details include `client_id`, and API responses expose the
+  server-derived `client_id`.
+- GA release checklist (`docs/ga-checklist.md`) covering auth, quotas, SSE
+  resume boundaries, recovery, artifacts and sign-off.
+- Contract tests for multi-client identity, request quotas, SSE resume
+  boundaries (future/negative/malformed IDs, replay windows) and per-client
+  session scheduling.
+
+### Changed
+
+- `Last-Event-ID` replay treats IDs ahead of the current process as truncated
+  so clients resync from `/messages` instead of waiting forever.
+- `docs/API.md`, `docs/config.md`, `docs/release.md`, `README.md` and
+  `config.example.json` document the new auth, quota and release behavior.
+
+### Compatibility
+
+- Upgrading from 0.6 applies one additive migration; the single-line token file
+  keeps working, and requests without a client identity map to `default`.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

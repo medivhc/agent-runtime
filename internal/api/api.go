@@ -11,10 +11,13 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
+	"github.com/medivhc/agent-runtime/internal/auth"
 	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
@@ -30,17 +33,21 @@ type Audit interface {
 
 // Deps are the API's collaborators.
 type Deps struct {
-	Engine        *engine.Engine
-	Sessions      *session.Manager
-	Audit         Audit
-	Idempotency   IdempotencyStore
-	Token         string
-	MaxBody       int64
-	Version       string
-	Commit        string
-	BuildDate     string
-	SchemaVersion int
-	Now           func() time.Time
+	Engine      *engine.Engine
+	Sessions    *session.Manager
+	Audit       Audit
+	Idempotency IdempotencyStore
+	// Token is the legacy single-token credential. Auth, when set, supports
+	// multiple client identities and hot rotation.
+	Token                string
+	Auth                 *auth.Manager
+	MaxRequestsPerClient int
+	MaxBody              int64
+	Version              string
+	Commit               string
+	BuildDate            string
+	SchemaVersion        int
+	Now                  func() time.Time
 }
 
 // Server is the HTTP API server.
@@ -48,6 +55,9 @@ type Server struct {
 	deps   Deps
 	mux    *http.ServeMux
 	events *eventHub
+
+	quotaMu      sync.Mutex
+	clientActive map[string]int
 }
 
 // New builds the API server and registers the DESIGN §8.2 routes.
@@ -58,7 +68,12 @@ func New(d Deps) *Server {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	s := &Server{deps: d, mux: http.NewServeMux(), events: newEventHub()}
+	s := &Server{
+		deps:         d,
+		mux:          http.NewServeMux(),
+		events:       newEventHub(),
+		clientActive: make(map[string]int),
+	}
 	if d.Engine != nil {
 		d.Engine.SetEventSink(s.events)
 	}
@@ -159,9 +174,40 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return err
 }
 
-// route applies the common middleware chain.
+// route applies the common middleware chain. requestMeta is created outside
+// authenticate so the audit middleware can still record unauthenticated
+// requests while authenticated requests carry a client identity.
 func (s *Server) route(h http.HandlerFunc) http.HandlerFunc {
-	return s.recoverPanic(s.auditRequest(s.authenticate(s.limitBody(h))))
+	return s.recoverPanic(s.withRequestMeta(
+		s.auditRequest(s.authenticate(s.limitClient(s.limitBody(h)))),
+	))
+}
+
+type requestMeta struct {
+	clientID string
+}
+
+type requestMetaKey struct{}
+
+func (s *Server) withRequestMeta(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		meta := &requestMeta{}
+		next(w, r.WithContext(context.WithValue(r.Context(), requestMetaKey{}, meta)))
+	}
+}
+
+func requestMetaFrom(ctx context.Context) *requestMeta {
+	meta, _ := ctx.Value(requestMetaKey{}).(*requestMeta)
+	return meta
+}
+
+// ClientID returns the authenticated client for a request, or the default
+// identity when authentication is disabled in tests.
+func ClientID(r *http.Request) string {
+	if meta := requestMetaFrom(r.Context()); meta != nil && meta.clientID != "" {
+		return meta.clientID
+	}
+	return session.DefaultClientID
 }
 
 func (s *Server) recoverPanic(next http.HandlerFunc) http.HandlerFunc {
@@ -181,14 +227,63 @@ func (s *Server) authenticate(next http.HandlerFunc) http.HandlerFunc {
 		const prefix = "Bearer "
 		token := ""
 		if strings.HasPrefix(header, prefix) {
-			token = strings.TrimPrefix(header, prefix)
+			token = strings.TrimSpace(strings.TrimPrefix(header, prefix))
 		}
-		if s.deps.Token == "" ||
-			subtle.ConstantTimeCompare([]byte(token), []byte(s.deps.Token)) != 1 {
+
+		clientID := ""
+		ok := false
+		if s.deps.Auth != nil {
+			clientID, ok = s.deps.Auth.Authenticate(token)
+		} else if token != "" && s.deps.Token != "" &&
+			subtle.ConstantTimeCompare([]byte(token), []byte(s.deps.Token)) == 1 {
+			clientID, ok = session.DefaultClientID, true
+		}
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="agent-runtime"`)
 			s.writeError(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", false)
 			return
 		}
+		if meta := requestMetaFrom(r.Context()); meta != nil {
+			meta.clientID = clientID
+		}
+		next(w, r)
+	}
+}
+
+// limitClient applies the per-client in-flight request quota. It runs after
+// authentication so the identity cannot be spoofed with a header. SSE streams
+// hold a slot for the lifetime of the connection.
+func (s *Server) limitClient(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := s.deps.MaxRequestsPerClient
+		if limit <= 0 {
+			next(w, r)
+			return
+		}
+		clientID := ClientID(r)
+
+		s.quotaMu.Lock()
+		if s.clientActive[clientID] >= limit {
+			active := s.clientActive[clientID]
+			s.quotaMu.Unlock()
+			w.Header().Set("Retry-After", "1")
+			w.Header().Set("X-Client-Limit", strconv.Itoa(limit))
+			s.writeError(w, http.StatusTooManyRequests, "client_quota_exceeded",
+				fmt.Sprintf("client %q has %d in-flight requests (limit %d)", clientID, active, limit), true)
+			return
+		}
+		s.clientActive[clientID]++
+		s.quotaMu.Unlock()
+
+		defer func() {
+			s.quotaMu.Lock()
+			if s.clientActive[clientID] <= 1 {
+				delete(s.clientActive, clientID)
+			} else {
+				s.clientActive[clientID]--
+			}
+			s.quotaMu.Unlock()
+		}()
 		next(w, r)
 	}
 }
@@ -245,14 +340,18 @@ func (s *Server) auditRequest(next http.HandlerFunc) http.HandlerFunc {
 		if status >= 400 {
 			outcome = "error"
 		}
-		detail, _ := json.Marshal(map[string]any{"status": status})
+		detail := map[string]any{"status": status}
+		if meta := requestMetaFrom(r.Context()); meta != nil && meta.clientID != "" {
+			detail["client_id"] = meta.clientID
+		}
+		detailJSON, _ := json.Marshal(detail)
 		_ = s.deps.Audit.Emit(context.WithoutCancel(r.Context()), audit.Event{
 			Time:    s.now(),
 			Actor:   "api",
 			Action:  "api.request",
 			Outcome: outcome,
 			Target:  r.Method + " " + r.URL.Path,
-			Detail:  detail,
+			Detail:  detailJSON,
 		})
 	}
 }

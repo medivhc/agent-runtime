@@ -297,6 +297,7 @@ type SessionRow struct {
 	Model           string
 	SystemPrompt    string
 	Workspace       string
+	ClientID        string
 	ParentSessionID string
 	MetadataJSON    string
 	CreatedAt       string

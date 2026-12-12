@@ -12,10 +12,11 @@ import (
 func (s *Store) InsertSession(ctx context.Context, r SessionRow) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO sessions (
-			id, title, status, provider, model, system_prompt, workspace,
+			id, title, status, provider, model, system_prompt, workspace, client_id,
 			parent_session_id, metadata_json, created_at, updated_at, completed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
-		r.ID, r.Title, r.Status, r.Provider, r.Model, r.SystemPrompt, r.Workspace,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(NULLIF(?, ''), 'default'),
+			NULLIF(?, ''), ?, ?, ?, ?)`,
+		r.ID, r.Title, r.Status, r.Provider, r.Model, r.SystemPrompt, r.Workspace, r.ClientID,
 		r.ParentSessionID, r.MetadataJSON, r.CreatedAt, r.UpdatedAt, r.CompletedAt,
 	)
 	if err != nil {
@@ -33,10 +34,10 @@ func (s *Store) GetSession(ctx context.Context, id string) (SessionRow, error) {
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, title, status, provider, model, system_prompt, workspace,
-		       parent_session_id, metadata_json, created_at, updated_at, completed_at
+		       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
 		FROM sessions WHERE id = ?`, id).Scan(
 		&r.ID, &r.Title, &r.Status, &r.Provider, &r.Model, &r.SystemPrompt, &r.Workspace,
-		&parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
+		&r.ClientID, &parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRow{}, ErrNotFound
@@ -66,7 +67,7 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 	if after == "" {
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT id, title, status, provider, model, system_prompt, workspace,
-			       parent_session_id, metadata_json, created_at, updated_at, completed_at
+			       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
 			FROM sessions
 			ORDER BY updated_at DESC, id DESC
 			LIMIT ?`, limit)
@@ -76,7 +77,7 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 		}
 		rows, err = s.db.QueryContext(ctx, `
 			SELECT id, title, status, provider, model, system_prompt, workspace,
-			       parent_session_id, metadata_json, created_at, updated_at, completed_at
+			       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
 			FROM sessions
 			WHERE (updated_at, id) < (SELECT updated_at, id FROM sessions WHERE id = ?)
 			ORDER BY updated_at DESC, id DESC
@@ -96,7 +97,7 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 		)
 		if err := rows.Scan(
 			&r.ID, &r.Title, &r.Status, &r.Provider, &r.Model, &r.SystemPrompt, &r.Workspace,
-			&parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
+			&r.ClientID, &parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan session: %w", err)
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/medivhc/agent-runtime/internal/api"
 	"github.com/medivhc/agent-runtime/internal/audit"
+	"github.com/medivhc/agent-runtime/internal/auth"
 	"github.com/medivhc/agent-runtime/internal/buildinfo"
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
@@ -44,7 +45,7 @@ func run(args []string) error {
 	}
 
 	switch args[0] {
-	case "serve", "run", "replay", "doctor":
+	case "serve", "run", "replay", "doctor", "token":
 		if err := tracing.Init(tracing.FromEnv()); err != nil {
 			return err
 		}
@@ -65,6 +66,8 @@ func run(args []string) error {
 		return runReplay(args[1:])
 	case "doctor":
 		return runDoctor(args[1:])
+	case "token":
+		return runToken(args[1:])
 	case "__sandbox-exec":
 		return sandbox.RunHelperFromArgs(args[1:])
 	case "version", "-version", "--version":
@@ -80,12 +83,13 @@ func run(args []string) error {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|version> [flags]
+	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|token|version> [flags]
 
   serve    run the HTTP API and engine
   run      run one task in a workspace
   replay   replay a stored session transcript
   doctor   check database, vault and sandbox capabilities
+  token    list, add, rotate or remove API tokens
 `)
 }
 
@@ -119,7 +123,10 @@ func runServe(args []string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
-	token, err := config.EnsureAPIToken(dataDir)
+	if _, err := config.EnsureAPIToken(dataDir); err != nil {
+		return err
+	}
+	tokens, err := auth.Load(config.TokenPath(dataDir))
 	if err != nil {
 		return err
 	}
@@ -172,11 +179,12 @@ func runServe(args []string) error {
 		Audit:    logger,
 		Clock:    clk,
 		Config: engine.Config{
-			MaxTurnsPerSession:    cfg.Limits.MaxTurnsPerSession,
-			MaxConcurrentSessions: cfg.Limits.MaxConcurrentSessions,
-			MaxContextBytes:       cfg.Limits.MaxContextBytes,
-			MaxToolResultBytes:    int(cfg.Limits.MaxToolResultBytes),
-			DefaultToolTimeout:    cfg.Sandbox.MaxTimeout,
+			MaxTurnsPerSession:             cfg.Limits.MaxTurnsPerSession,
+			MaxConcurrentSessions:          cfg.Limits.MaxConcurrentSessions,
+			MaxConcurrentSessionsPerClient: cfg.Limits.MaxConcurrentSessionsPerClient,
+			MaxContextBytes:                cfg.Limits.MaxContextBytes,
+			MaxToolResultBytes:             int(cfg.Limits.MaxToolResultBytes),
+			DefaultToolTimeout:             cfg.Sandbox.MaxTimeout,
 		},
 	})
 	if err != nil {
@@ -185,16 +193,17 @@ func runServe(args []string) error {
 	schemaVersion, _ := st.SchemaVersion(ctx)
 
 	server := api.New(api.Deps{
-		Engine:        eng,
-		Sessions:      sessions,
-		Audit:         logger,
-		Idempotency:   api.NewIdempotencyStore(st),
-		Token:         token,
-		MaxBody:       cfg.Limits.MaxRequestBody,
-		Version:       buildinfo.Version,
-		Commit:        buildinfo.Commit,
-		BuildDate:     buildinfo.BuildDate,
-		SchemaVersion: schemaVersion,
+		Engine:               eng,
+		Sessions:             sessions,
+		Audit:                logger,
+		Idempotency:          api.NewIdempotencyStore(st),
+		Auth:                 tokens,
+		MaxRequestsPerClient: cfg.Limits.MaxConcurrentRequestsPerClient,
+		MaxBody:              cfg.Limits.MaxRequestBody,
+		Version:              buildinfo.Version,
+		Commit:               buildinfo.Commit,
+		BuildDate:            buildinfo.BuildDate,
+		SchemaVersion:        schemaVersion,
 	})
 
 	go func() {

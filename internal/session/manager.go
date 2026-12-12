@@ -91,6 +91,10 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (s *Session, e
 	if metadata == nil {
 		metadata = map[string]any{}
 	}
+	clientID := strings.TrimSpace(opts.ClientID)
+	if clientID == "" {
+		clientID = DefaultClientID
+	}
 	s = &Session{
 		ID:            sessionID,
 		Title:         opts.Title,
@@ -99,6 +103,7 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (s *Session, e
 		Model:         opts.Model,
 		SystemPrompt:  opts.SystemPrompt,
 		Workspace:     opts.Workspace,
+		ClientID:      clientID,
 		ParentSession: opts.ParentID,
 		Metadata:      metadata,
 		CreatedAt:     now,

@@ -64,8 +64,8 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 		`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("read migration version: %v", err)
 	}
-	if version != 1 {
-		t.Fatalf("migration version = %d, want 1", version)
+	if version != 2 {
+		t.Fatalf("migration version = %d, want 2", version)
 	}
 
 	if err := st.Migrate(ctx); err != nil {
@@ -76,8 +76,8 @@ func TestMigrateCreatesSchemaAndIsIdempotent(t *testing.T) {
 		`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("schema_migrations rows = %d, want 1", count)
+	if count != 2 {
+		t.Fatalf("schema_migrations rows = %d, want 2", count)
 	}
 }
 
