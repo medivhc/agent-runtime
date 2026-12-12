@@ -23,6 +23,12 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   server-derived `client_id`.
 - GA release checklist (`docs/ga-checklist.md`) covering auth, quotas, SSE
   resume boundaries, recovery, artifacts and sign-off.
+- Reproducible GA release demo (`examples/release-demo/run.sh` /
+  `make release-demo`) with a checked-in expected output; it exercises build
+  metadata, multi-client tokens, rotation, an end-to-end turn over HTTP/SSE,
+  per-client quotas, usage and audit verification.
+- Release notes (`RELEASE_NOTES.md`) and an upgrade/rollback guide
+  (`docs/upgrade.md`) covering the 0.6 → 0.7 migration and token-file changes.
 - Contract tests for multi-client identity, request quotas, SSE resume
   boundaries (future/negative/malformed IDs, replay windows) and per-client
   session scheduling.

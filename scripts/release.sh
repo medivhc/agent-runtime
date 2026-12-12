@@ -59,7 +59,7 @@ for target in $TARGETS; do
       go build -trimpath -ldflags "$LDFLAGS" -o "$dir/$exe" ./cmd/agent-runtime
   )
 
-  cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/VERSION" "$ROOT/config.example.json" "$dir/"
+  cp "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$ROOT/RELEASE_NOTES.md" "$ROOT/VERSION" "$ROOT/config.example.json" "$dir/"
   mkdir -p "$dir/docs"
   cp -R "$ROOT/docs/." "$dir/docs/"
 

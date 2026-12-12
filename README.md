@@ -33,10 +33,13 @@ go build -o agent-runtime ./cmd/agent-runtime
 # 3. 一键验收：serve -> API -> SSE（含断线重连）-> audit，生成验收报告
 bash examples/acceptance/run.sh
 
-# 4. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
+# 4. v0.7.0 发布演示：多客户端 token、热轮换、每客户端配额、端到端 turn
+bash examples/release-demo/run.sh --check
+
+# 5. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
 bash examples/lifecycle/run.sh
 
-# 5. 看一次简单 demo（SSE 流式 + write_file + 审计）
+# 6. 看一次简单 demo（SSE 流式 + write_file + 审计）
 bash examples/demo/run.sh
 ```
 
@@ -45,10 +48,13 @@ bash examples/demo/run.sh
 HTTP/SSE 和 SQLite 跑 `serve → API → SSE → audit`，并在流中途断开连接后用
 `Last-Event-ID` 重连，默认把 JSON/Markdown 验收报告写到
 `out/acceptance/`（见 [`examples/acceptance/README.md`](examples/acceptance/README.md)）。
+`examples/release-demo/run.sh` 聚焦 v0.7.0 GA 能力，并把输出与
+[`expected-output.txt`](examples/release-demo/expected-output.txt) 对比（见
+[`examples/release-demo/README.md`](examples/release-demo/README.md)）。
 `examples/lifecycle/run.sh` 演示取消与崩溃恢复，10 秒左右跑完（见
 [`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
 `examples/demo/run.sh` 演示流式与工具调用（见
-[`examples/demo/README.md`](examples/demo/README.md)）。三者都在本地启动确定性的
+[`examples/demo/README.md`](examples/demo/README.md)）。这些示例都在本地启动确定性的
 OpenAI 兼容 mock provider，不需要联网或密钥。
 
 ## 接入真实模型
@@ -76,9 +82,11 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
 
 版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
-跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；发布流程与验收清单
-见 [`docs/release.md`](docs/release.md)，GA 准入门槛见
-[`docs/ga-checklist.md`](docs/ga-checklist.md)。
+跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；v0.7.0 发布说明见
+[`RELEASE_NOTES.md`](RELEASE_NOTES.md)，发布流程与验收清单见
+[`docs/release.md`](docs/release.md)，GA 准入门槛见
+[`docs/ga-checklist.md`](docs/ga-checklist.md)，升级/回滚见
+[`docs/upgrade.md`](docs/upgrade.md)。
 
 ## 工具沙箱与 `run_command`
 
@@ -128,8 +136,11 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
 - 配置与 CLI：[`docs/config.md`](docs/config.md)
+- v0.7.0 发布说明：[`RELEASE_NOTES.md`](RELEASE_NOTES.md)
+- 升级与回滚：[`docs/upgrade.md`](docs/upgrade.md)
 - 发布工程与验收：[`docs/release.md`](docs/release.md)
 - 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
+- 发布演示（v0.7.0）：[`examples/release-demo/README.md`](examples/release-demo/README.md)
 - 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
