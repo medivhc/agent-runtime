@@ -231,11 +231,11 @@ agent-runtime token remove -client ops
 ### `version`
 
 打印构建元数据（版本、commit、构建时间）。发布构建由 `make build` 注入，本地
-`go build` 显示 `0.7.0-dev`。
+`go build` 显示 `0.8.0-dev`。
 
 ```bash
 agent-runtime version
-# 0.7.0 (abc1234) built 2026-12-12T01:23:45Z
+# 0.8.0 (abc1234) built 2026-12-12T01:23:45Z
 ```
 
 ## 5. 五分钟上手

@@ -1,34 +1,35 @@
 # 发布工程（P6/P7）
 
-本文说明 agent-runtime 的版本号、构建元数据、发布产物与验收流程。v0.7.0 的
+本文说明 agent-runtime 的版本号、构建元数据、发布产物与验收流程。v0.8.0 的
 发布说明见 [`RELEASE_NOTES.md`](../RELEASE_NOTES.md)，升级与回滚步骤见
-[`docs/upgrade.md`](./upgrade.md)。
+[`docs/upgrade.md`](./upgrade.md)。平台安装矩阵见
+[`docs/PLATFORMS.md`](./PLATFORMS.md)。
 
 ## 1. 版本与元数据
 
 | 位置 | 作用 |
 |---|---|
-| [`VERSION`](../VERSION) | 当前发布版本（语义化版本），例如 `0.7.0` |
+| [`VERSION`](../VERSION) | 当前发布版本（语义化版本），本版本为 `0.8.0` |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 按 Keep a Changelog 维护的变更记录 |
 | [`internal/buildinfo`](../internal/buildinfo/buildinfo.go) | 版本、commit、构建时间变量；由 `-ldflags -X` 注入 |
 
-`go build ./cmd/agent-runtime` 的默认版本是 `0.7.0-dev`，便于本地开发。
+`go build ./cmd/agent-runtime` 的默认版本是 `0.8.0-dev`，便于本地开发。
 发布构建通过 `Makefile` / `scripts/release.sh` 注入真实值：
 
 ```bash
 make build
 ./bin/agent-runtime version
-# 0.7.0 (abc1234) built 2026-12-12T01:23:45Z
+# 0.8.0 (abc1234) built 2026-12-12T01:23:45Z
 ```
 
 `serve` 的 `GET /v1/version` 返回同一组元数据：
 
 ```json
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "commit": "abc1234",
   "build_date": "2026-12-12T01:23:45Z",
-  "schema_version": 2
+  "schema_version": 3
 }
 ```
 
@@ -55,12 +56,19 @@ RELEASE_TARGETS="linux/amd64 darwin/arm64" make release
 
 ```text
 dist/
-  agent-runtime_0.7.0_linux_amd64.tar.gz
-  agent-runtime_0.7.0_linux_arm64.tar.gz
+  agent-runtime_0.8.0_linux_amd64.tar.gz
+  agent-runtime_0.8.0_linux_arm64.tar.gz
+  agent-runtime_0.8.0_windows_amd64.tar.gz   # 内含 agent-runtime.exe
+  agent-runtime_0.8.0_windows_arm64.tar.gz   # 内含 agent-runtime.exe
   ...
   SHA256SUMS
   release.json
 ```
+
+平台与归档的对应关系、安装方式和差异见
+[`docs/PLATFORMS.md`](./PLATFORMS.md)。Android/Termux 使用 `linux/arm64`
+归档；`android/arm64` 只在 CI 中编译（供 NDK/gomobile 评估），不作为独立
+发布归档。Windows 归档内的可执行文件名为 `agent-runtime.exe`。
 
 `release.json` 记录版本、commit、构建时间以及每个目标的归档文件名和
 SHA-256。归档内包含二进制、`README.md`、`CHANGELOG.md`、`RELEASE_NOTES.md`、
@@ -72,7 +80,7 @@ SHA-256。归档内包含二进制、`README.md`、`CHANGELOG.md`、`RELEASE_NOT
 make check
 make quickstart       # 用临时 data_dir 验证 README 安装路径
 make acceptance       # serve → API → SSE（含断线重连）→ audit，生成报告
-make release-demo     # v0.7.0 GA 演示，并与 expected-output.txt 对比
+make release-demo     # v0.8.0 演示，并与 expected-output.txt 对比
 ```
 
 ## 4. 一键验收报告
@@ -101,12 +109,12 @@ out/acceptance/acceptance-report.md
 [`docs/product-acceptance.md`](./product-acceptance.md)；性能基线见
 [`docs/benchmarks.md`](./benchmarks.md)。
 
-## 4.1 发布演示（v0.7.0 GA）
+## 4.1 发布演示（v0.8.0）
 
 `make release-demo` 调用
 [`examples/release-demo/run.sh`](../examples/release-demo/run.sh)，在临时目录里
 完成多客户端 token、热轮换、每客户端请求配额、真实 turn、SSE、SQLite、usage 与
-审计链验证，并把 stdout 与
+审计链验证，并核对 `schema_version=3`，把 stdout 与
 [`expected-output.txt`](../examples/release-demo/expected-output.txt) 逐行对比。
 成功时最后一行固定为：
 
@@ -129,8 +137,8 @@ out/release-demo/release-demo.md
 4. `make release`
 5. 归档 `dist/*.tar.gz`、`SHA256SUMS`、`release.json`
 6. 在目标机器上解压后运行 `agent-runtime version` 与 `agent-runtime doctor`
-7. 在候选 commit 上打注释标签（例如 v0.7.0）并推送：
-   `git tag -a v0.7.0 -m "agent-runtime v0.7.0" && git push origin v0.7.0`
+7. 在候选 commit 上打注释标签（本版本 v0.8.0）并推送：
+   `git tag -a v0.8.0 -m "agent-runtime v0.8.0" && git push origin v0.8.0`
 8. 按 [`docs/ga-checklist.md`](./ga-checklist.md) 完成签字，把候选 commit、
    验收报告、`release.json`、`SHA256SUMS` 与标签一起归档
 

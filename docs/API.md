@@ -265,10 +265,10 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 ```json
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "commit": "f352f8f",
   "build_date": "2026-12-12T01:23:45Z",
-  "schema_version": 2
+  "schema_version": 3
 }
 ```
 

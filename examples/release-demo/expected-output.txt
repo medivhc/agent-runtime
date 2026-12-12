@@ -1,4 +1,4 @@
-agent-runtime release demo v0.7.0
+agent-runtime release demo v0.8.0
 
 == build release binary and mock provider ==
 PASS version subcommand
@@ -7,7 +7,7 @@ PASS version subcommand
 PASS server healthy
 PASS default token file 0600
 PASS unauthenticated request rejected (401)
-PASS version endpoint (schema_version=2)
+PASS version endpoint (schema_version=3)
 
 == multi-client auth ==
 PASS multi-client token accepted (client_id=ci)

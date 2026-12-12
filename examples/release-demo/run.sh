@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Reproducible v0.7.0 release demo.
+# Reproducible v0.8.0 release demo.
 #
 # Builds a release binary with injected metadata, starts the deterministic mock
-# provider and a real `agent-runtime serve`, then exercises the GA surface:
+# provider and a real `agent-runtime serve`, then exercises the release surface:
 #
-#   1. build metadata (`version`, `GET /v1/version`, schema_version=2)
+#   1. build metadata (`version`, `GET /v1/version`, schema_version=3)
 #   2. token file permissions and unauthenticated rejection
 #   3. multi-client tokens (`default` + `ci`) and session attribution
 #   4. a real turn over HTTP + SSE with the write_file tool
@@ -211,9 +211,9 @@ pass "unauthenticated request rejected (401)"
 
 curl -fsS -H "$(auth_default)" "$BASE/v1/version" >"$WORK/version.json"
 jq -e --arg v "$VERSION" \
-  '.version == $v and .schema_version == 2 and (.commit | length > 0) and (.build_date | length > 0)' \
+  '.version == $v and .schema_version == 3 and (.commit | length > 0) and (.build_date | length > 0)' \
   "$WORK/version.json" >/dev/null || fail "version endpoint mismatch"
-pass "version endpoint (schema_version=2)"
+pass "version endpoint (schema_version=3)"
 
 stage "multi-client auth"
 CI_TOKEN="$("$BIN/agent-runtime" token add --config "$CONFIG" -client ci | tail -n1)"
@@ -337,7 +337,7 @@ jq -n \
   --arg result "$RESULT_LINE" \
   --argjson checks "$CHECKS_JSON" \
   '{version: $version, commit: $commit, build_date: $build_date,
-    schema_version: 2, session_id: $session_id, turn_id: $turn_id,
+    schema_version: 3, session_id: $session_id, turn_id: $turn_id,
     checks: $checks, passed: ($checks | length), result: $result}' \
   >"$OUT/release-demo.json"
 
@@ -346,7 +346,7 @@ jq -n \
   echo
   echo "- commit: \`${COMMIT}\`"
   echo "- build date: \`${BUILD_DATE}\`"
-  echo "- schema version: 2"
+  echo "- schema version: 3"
   echo "- session: \`${SID}\`"
   echo "- turn: \`${TID}\`"
   echo

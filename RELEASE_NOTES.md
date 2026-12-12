@@ -1,4 +1,159 @@
-# agent-runtime v0.7.0 — GA Release
+# agent-runtime v0.8.0 — Cross-Platform Release
+
+**Release date:** 2026-12-12
+**Tag:** `v0.8.0`
+**Base:** `main` with W-40, P14 and P17 merged
+**Schema version:** 3
+
+This release closes out the W-40 cross-platform work together with the P14
+observability and P17 idempotency changes. agent-runtime now ships a documented
+Linux/Windows/Android support matrix, request-scoped trace correlation, and
+cross-process-safe idempotency on top of the v0.7.0 GA service surface.
+
+## Highlights
+
+### Windows and Android support (W-40)
+
+- Windows runs the same single binary with no cgo: `CGO_ENABLED=0` builds for
+  `windows/amd64` and `windows/arm64`, plus `android/arm64` for NDK/gomobile
+  embedding and `linux/arm64` for Termux.
+- The Windows process sandbox uses a Job Object for process-tree containment,
+  memory, CPU and active-process limits. Commands run under a
+  `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` token and are assigned to the
+  Job while suspended, so children cannot escape before containment.
+- `agent-runtime service install|uninstall|start|stop|status|run` manages the
+  binary through the Windows SCM; `scripts/install-windows-service.ps1` wraps
+  the equivalent `sc.exe` flow.
+- Windows-aware PATH/PATHEXT resolution, `USERPROFILE`/`TEMP`/`TMP` isolation,
+  case-insensitive path and environment comparisons, and a `file:///C:/...`
+  SQLite DSN.
+- Android is delivered as the `linux/arm64` archive for Termux. The
+  `GOOS=android GOARCH=arm64` build is compiled in CI for the gomobile draft;
+  no NDK or cgo is required by the core.
+- The support matrix, install paths, platform differences and smoke checks are
+  documented in [`docs/PLATFORMS.md`](docs/PLATFORMS.md) and
+  [`docs/android.md`](docs/android.md).
+
+### Request traces (P14)
+
+- Every HTTP request emits an `api.request` tracekit span; responses carry
+  `X-Trace-Id` and API audit records include `detail.trace_id`.
+- Recovered panics emit `api.panic`, and cancellation emits `engine.cancel` with
+  cancelled/running/queued counts.
+- An end-to-end trace integration test covers session creation, a tool error,
+  cancellation and a 404 through the real HTTP API/engine/tool stack.
+
+### Idempotency (P17)
+
+- Concurrent identical requests are coalesced by an in-process singleflight
+  keyed by key + method + path + body hash.
+- A SQLite `pending` reservation in `idempotency_keys` is the cross-process
+  correctness point: only one handler executes, followers wait and replay the
+  winner's response, and a different body for the same key returns
+  `409 idempotency_conflict`.
+- The change replaces the P12 per-key lock and improves same-key P50 latency at
+  8/32/64 concurrency (see [`docs/benchmarks.md`](docs/benchmarks.md) §8.1).
+
+## Compatibility and breaking changes
+
+There are **no intentional API breaking changes**. Behavior changes worth
+noting:
+
+- The SQLite schema advances from 2 to 3 via the additive
+  `0003_idempotency_state.sql` migration (`idempotency_keys.state`). Existing
+  rows default to `complete`.
+- Same-key concurrent requests may be answered by a follower replaying the
+  winner's response; the response envelope is unchanged.
+- Windows has no `MaxOpenFiles` / `MaxFileBytes` Job Object equivalent; rely on
+  a narrow `command_allowlist` or container isolation when those limits matter.
+- Android Termux inherits Linux rlimit/Landlock behavior only when the kernel
+  and Termux permissions allow it; `landlock=auto` degrades automatically.
+
+## Upgrade
+
+The full procedure, including backup and verification steps, is in
+[`docs/upgrade.md`](docs/upgrade.md). Short version from 0.7.x:
+
+```bash
+# 1. stop the old process and back up the data directory
+cp -a ~/.agent-runtime ~/.agent-runtime.backup-0.7.0
+
+# 2. unpack the new archive and verify it
+sha256sum -c SHA256SUMS --ignore-missing
+./agent-runtime version        # 0.8.0
+./agent-runtime doctor
+
+# 3. start the new server; 0003_idempotency_state.sql runs automatically
+./agent-runtime serve --config config.json
+
+# 4. verify version and schema
+curl -H "Authorization: Bearer $(head -n1 ~/.agent-runtime/api-token)" \
+  http://127.0.0.1:7419/v1/version
+# version=0.8.0, schema_version=3
+```
+
+Upgrading directly from 0.6.x also applies `0002_client_quota.sql`; existing
+sessions are attributed to the `default` client.
+
+## Rollback
+
+If 0.8.0 does not pass your environment checks, stop the process and restore the
+pre-upgrade snapshot together with the previous binary:
+
+```bash
+# stop the running server (Ctrl-C, systemd, SCM or your process supervisor)
+rm -rf ~/.agent-runtime
+cp -a ~/.agent-runtime.backup-0.7.0 ~/.agent-runtime
+./agent-runtime-0.7.0 serve --config config.json
+```
+
+The 0.8 migration is additive, so an older binary can usually read a schema-3
+database, but restoring the snapshot is the supported rollback path.
+
+## Verification
+
+Run on the release commit:
+
+```bash
+make check            # gofmt + go vet + go test ./...
+make contract         # AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./...
+make cross            # windows/amd64, windows/arm64, android/arm64, linux/arm64
+make quickstart       # clean data_dir install path
+make acceptance       # serve -> API -> SSE reconnect -> audit
+make release-demo     # reproducible demo; --check diffs expected output
+make release          # cross-platform archives + SHA256SUMS + release.json
+```
+
+Expected release demo result:
+
+```text
+RESULT: PASS (18 checks)
+```
+
+## Known limitations
+
+- Loopback-only by default; remote exposure requires `--allow-remote` plus an
+  external TLS terminator or tunnel.
+- The vault/credential-proxy packages exist but are not wired into `serve` yet.
+- `limits.max_turns_per_session` is parsed but not enforced.
+- `run_command` remains opt-in through the sandbox command allowlist.
+- gomobile bindings are still a draft; Android delivery is the Termux binary.
+- A pending idempotency reservation left by a crashed process blocks retries for
+  that key until its 24-hour TTL expires; reuse a new key if immediate retry is
+  required.
+
+## Artifacts
+
+`make release` produces `dist/agent-runtime_0.8.0_<os>_<arch>.tar.gz`,
+`dist/SHA256SUMS` and `dist/release.json`. Each archive contains the binary,
+`README.md`, `CHANGELOG.md`, `VERSION`, `config.example.json`, this file and the
+`docs/` directory. Android/Termux uses the `linux/arm64` archive; the
+`android/arm64` target is built and test-compiled in CI but is not shipped as a
+standalone archive.
+
+---
+
+# agent-runtime v0.7.0 — GA Release (archive)
 
 **Release date:** 2026-12-12
 **Tag:** `v0.7.0`

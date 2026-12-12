@@ -7,6 +7,8 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Added
 
 - Request-scoped tracekit spans: every HTTP request emits `api.request`, panics
@@ -33,6 +35,42 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 - [`docs/PLATFORMS.md`](docs/PLATFORMS.md) (three-platform install matrix and
   differences) and [`docs/android.md`](docs/android.md) (Termux delivery plus a
   gomobile binding draft).
+- P17 idempotency hardening: identical concurrent requests are coalesced by an
+  in-process singleflight keyed by key + method + path + body hash, and a
+  SQLite `pending` reservation in `idempotency_keys` makes the first handler
+  the only executor across processes. Followers wait and replay the winner's
+  response, and the same key with a different body returns
+  `409 idempotency_conflict`.
+- `0003_idempotency_state.sql`: an additive `state` column on
+  `idempotency_keys`; existing rows are treated as completed responses.
+- Concurrency coverage for same-key same-body, same-key different-body, and two
+  independent stores sharing one SQLite file, plus store reservation lifecycle
+  tests. P17 benchmark results are recorded in
+  [`docs/benchmarks.md`](docs/benchmarks.md) §8.1.
+
+### Changed
+
+- Idempotency no longer serializes requests per key with the P12 `keyGate`.
+  Expired reservations are replaced atomically with `INSERT ... ON CONFLICT DO
+  UPDATE ... WHERE`, and a 5xx handler response releases only its own pending
+  reservation so a retry can run.
+- The SQLite schema advances from version 2 to version 3 because of the
+  additive `0003_idempotency_state.sql` migration.
+
+### Fixed
+
+- `examples/release-demo` asserts `schema_version=3` after the P17 migration and
+  its checked-in expected output tracks `0.8.0`, restoring the release smoke
+  gate. Release, upgrade and platform docs plus archive version examples were
+  aligned to `0.8.0`.
+
+### Compatibility
+
+- Upgrading from 0.7 applies one additive migration; existing idempotency rows
+  become `complete` with no data rewrite.
+- The public HTTP API is unchanged. Concurrent same-key requests may now be
+  served by a follower replaying the winner's response instead of waiting on a
+  per-key lock.
 
 ## [0.7.0] - 2026-12-12
 

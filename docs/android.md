@@ -1,7 +1,7 @@
-# Android 与 gomobile 绑定评估（W-40）
+# Android 与 gomobile 绑定评估（W-40，v0.8.0）
 
 本文补充 [`PLATFORMS.md`](./PLATFORMS.md) 的 Android 部分：Termux 单二进制交付
-已经可用；gomobile 绑定只做接口评估，尚未进入发布物。
+已经可用（当前发布 `0.8.0`）；gomobile 绑定只做接口评估，尚未进入发布物。
 
 ## 1. Termux 交付（已支持）
 
@@ -9,8 +9,8 @@ Termux 是标准 Linux 用户态，直接使用 `linux/arm64` 归档：
 
 ```bash
 pkg install tar
-curl -LO https://github.com/medivhc/agent-runtime/releases/download/v0.7.0/agent-runtime_0.7.0_linux_arm64.tar.gz
-tar xzf agent-runtime_0.7.0_linux_arm64.tar.gz
+curl -LO https://github.com/medivhc/agent-runtime/releases/download/v0.8.0/agent-runtime_0.8.0_linux_arm64.tar.gz
+tar xzf agent-runtime_0.8.0_linux_arm64.tar.gz
 ./agent-runtime doctor
 ```
 

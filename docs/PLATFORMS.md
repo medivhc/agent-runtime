@@ -1,22 +1,40 @@
-# 平台支持（W-40）
+# 平台支持（W-40，v0.8.0）
 
 本文记录 agent-runtime 在 Linux、Windows 与 Android 上的安装方式、平台差异和
-安全边界。总体设计见 [`DESIGN.md`](./DESIGN.md)，沙箱实现细节见
-[`sandbox.md`](./sandbox.md)，配置字段见 [`config.md`](./config.md)。
+安全边界。当前发布版本为 `0.8.0`，数据库 schema 为 `3`。总体设计见
+[`DESIGN.md`](./DESIGN.md)，沙箱实现细节见 [`sandbox.md`](./sandbox.md)，配置
+字段见 [`config.md`](./config.md)，发布工程见 [`release.md`](./release.md)。
 
 ## 1. 支持矩阵
 
-| 平台 | 架构 | 运行方式 | 进程隔离 | 状态 |
-|---|---|---|---|---|
-| Linux | amd64 / arm64 | 单二进制、systemd | 进程组 + rlimit + Landlock | 一级交付 |
-| Windows | amd64 / arm64 | 单二进制、SCM 服务 | Job Object + 受限令牌 | 一级交付 |
-| Android | arm64 | Termux 单二进制 | 继承 Linux/Termux 能力 | 一级交付 |
-| Android | arm64 | gomobile 绑定（嵌入 app） | 由宿主 app 决定 | 评估中，见 [`android.md`](./android.md) |
-| macOS | amd64 / arm64 | 单二进制 | 进程组（无 rlimit/Landlock） | 构建支持 |
+| 平台 | 架构 | 发布归档 / 构建目标 | 运行方式 | 进程隔离 | 状态 |
+|---|---|---|---|---|---|
+| Linux | amd64 / arm64 | `agent-runtime_0.8.0_linux_{amd64,arm64}.tar.gz` | 单二进制、systemd | 进程组 + rlimit + Landlock | 一级交付 |
+| Windows | amd64 / arm64 | `agent-runtime_0.8.0_windows_{amd64,arm64}.tar.gz`（`.exe`） | 单二进制、SCM 服务 | Job Object + 受限令牌 | 一级交付 |
+| Android | arm64 | `agent-runtime_0.8.0_linux_arm64.tar.gz`（Termux） | Termux 单二进制 | 继承 Linux/Termux 能力 | 一级交付 |
+| Android | arm64 | `GOOS=android GOARCH=arm64`（不单独归档） | gomobile 绑定（嵌入 app） | 由宿主 app 决定 | 评估中，见 [`android.md`](./android.md) |
+| macOS | amd64 / arm64 | `agent-runtime_0.8.0_darwin_{amd64,arm64}.tar.gz` | 单二进制 | 进程组（无 rlimit/Landlock） | 构建支持 |
 
 `GOOS=windows`、`GOOS=android`（arm64）与 Linux 一样参与 CI 交叉编译矩阵；
 核心模块始终使用 `CGO_ENABLED=0`（SQLite 使用纯 Go 的 modernc.org/sqlite），
 因此单个二进制即可部署，不需要 C 工具链或 NDK。
+
+### 1.1 归档与元数据核对
+
+发布产物由 `make release` 生成，默认目标见 [`release.md`](./release.md) §3：
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+./agent-runtime version     # 0.8.0 (<commit>) built <UTC timestamp>
+./agent-runtime doctor
+curl -H "Authorization: Bearer $(head -n1 ~/.agent-runtime/api-token)" \
+  http://127.0.0.1:7419/v1/version
+# {"version":"0.8.0", ..., "schema_version":3}
+```
+
+Android/Termux 使用 `linux_arm64` 归档；`android/arm64` 只在 CI 中编译和
+交叉编译测试二进制，不作为独立归档发布。Windows 归档解压后的可执行文件为
+`agent-runtime.exe`。
 
 ## 2. 构建与 CI
 
@@ -173,8 +191,8 @@ Linux helper，因此 rlimit / Landlock 由宿主进程决定；需要内核限�
 
 ```bash
 pkg install tar curl
-curl -LO https://github.com/medivhc/agent-runtime/releases/download/v0.7.0/agent-runtime_0.7.0_linux_arm64.tar.gz
-tar xzf agent-runtime_0.7.0_linux_arm64.tar.gz
+curl -LO https://github.com/medivhc/agent-runtime/releases/download/v0.8.0/agent-runtime_0.8.0_linux_arm64.tar.gz
+tar xzf agent-runtime_0.8.0_linux_arm64.tar.gz
 ./agent-runtime doctor
 ./agent-runtime serve --config config.json
 ```
@@ -208,7 +226,30 @@ tar xzf agent-runtime_0.7.0_linux_arm64.tar.gz
 POSIX 权限断言在 Windows 上自动跳过；symlink 测试在 Windows 无权限创建链接时
 跳过，而不是失败。
 
-## 8. 已知限制
+## 8. 发布冒烟核对
+
+发布前在每个平台至少完成下表检查。Linux 上可先用 `make check && make cross`
+统一验证 build/vet/test/交叉编译，再运行平台相关命令。
+
+| 平台 | 冒烟命令 | 期望 |
+|---|---|---|
+| 通用（Linux CI） | `make check` | gofmt、vet、`go test ./...` 全绿 |
+| 通用（Linux CI） | `make cross` | windows amd64/arm64、android arm64、linux arm64 编译通过 |
+| Linux | `make quickstart` | 构建、`version`、`doctor`、token `0600` 通过 |
+| Linux | `make release-demo` | 最后一行 `RESULT: PASS (18 checks)` |
+| Linux | `make acceptance` | 报告无 FAIL，SSE 断线重连与审计链通过 |
+| Linux | `make release` | 生成 `dist/agent-runtime_0.8.0_*`、`SHA256SUMS`、`release.json` |
+| Windows | `.\agent-runtime.exe version` / `doctor` | 版本 `0.8.0`；`job_object=true`、`restricted_token=true` |
+| Windows | `Invoke-RestMethod http://127.0.0.1:7419/v1/version` | `schema_version=3`，`version=0.8.0` |
+| Windows | `.\agent-runtime.exe service install -config <abs config>` | 服务可安装、启动、查询状态、停止、卸载 |
+| Android/Termux | `./agent-runtime version` / `doctor` | 版本 `0.8.0`；能力标志按内核自动降级 |
+| Android/Termux | `./agent-runtime serve --config config.json` + `/v1/healthz` | 200，监听 `127.0.0.1:7419` |
+| Android 交叉 | `CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...` | 通过，无 cgo |
+
+`release-demo` 会显式断言 `schema_version=3`；升级 p17 之后若脚本仍断言 schema 2，
+会在 `version endpoint` 一步失败，这是发布收口时需要核对的已知回归点。
+
+## 9. 已知限制
 
 1. Windows 的 `MaxOpenFiles` / `MaxFileBytes` 没有等价内核限额。
 2. Job Object 的内存上限按进程计、CPU 上限按 Job 用户时间计，与 Linux 的

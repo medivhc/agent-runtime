@@ -70,6 +70,8 @@ go run ./cmd/agent-runtime serve --config ./config.json
 ```
 
 等价的最小配置：
+
+```json
 {
   "listen": "127.0.0.1:7419",
   "data_dir": "~/.agent-runtime",
@@ -84,8 +86,9 @@ go run ./cmd/agent-runtime serve --config ./config.json
     "retry_max_backoff": "8s"
   }
 }
-JSON
+```
 
+```bash
 go run ./cmd/agent-runtime serve --config ./config.json
 ```
 
@@ -106,7 +109,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/version"
 ```
 
 ```json
-{"version":"dev","commit":"dev","schema_version":1}
+{"version":"0.8.0-dev","commit":"unknown","build_date":"unknown","schema_version":3}
 ```
 
 > `healthz` 和 `version` 也要求 Bearer token。缺少 token 会得到
