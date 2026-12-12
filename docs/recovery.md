@@ -65,9 +65,12 @@ dispatcher（单 goroutine，100ms tick + wake 通知）
 
 ### 配置
 
-```toml
-[limits]
-max_concurrent_sessions = 8   # 同时运行的会话 worker 上限
+```json
+{
+  "limits": {
+    "max_concurrent_sessions": 8
+  }
+}
 ```
 
 环境变量：`AGENT_RUNTIME_MAX_CONCURRENT_SESSIONS`。必须大于 0。

@@ -95,12 +95,14 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 `hello.txt` 仍然存在。demo 使用的配置：
 
 ```json
-"sandbox": {
-  "enabled": true,
-  "command_allowlist": ["ls"],
-  "env_allowlist": ["PATH"],
-  "max_timeout": "10s",
-  "max_output_bytes": 65536
+{
+  "sandbox": {
+    "enabled": true,
+    "command_allowlist": ["ls"],
+    "env_allowlist": ["PATH"],
+    "max_timeout": "10s",
+    "max_output_bytes": 65536
+  }
 }
 ```
 

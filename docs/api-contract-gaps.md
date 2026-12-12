@@ -51,7 +51,8 @@
   `turn.finished` 实时推送；提交的 turn 不再永久停在 queued。
 - running turn 的取消传播：`POST /cancel` 取消 provider HTTP context，并等待 worker
   落盘 `cancelled`；未完成的 tool call 补 `{"error":"cancelled"}` 合成结果。
-- 沙箱进程组取消：命令执行工具尚未落地，`Runner` 接入后沿用同一 turn context。
+- 沙箱进程组取消：W-15 已落地 `run_command`，其进程组沿用同一 turn context；参见
+  [`docs/sandbox.md`](sandbox.md)。
 
 **P3 已补齐（集成联调/错误处理/审计）：**
 
