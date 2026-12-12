@@ -5,6 +5,17 @@ All notable changes to agent-runtime are documented here. The format follows
 [semantic versioning](https://semver.org/). Release metadata (version, commit,
 build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
+## [Unreleased]
+
+### Added
+
+- Request-scoped tracekit spans: every HTTP request emits `api.request`, panics
+  emit `api.panic`, and API responses carry `X-Trace-Id`. API audit records
+  include `detail.trace_id`, so audit history joins NDJSON trace segments.
+- `engine.cancel` trace event with cancelled/running/queued counts and duration.
+- End-to-end trace integration test covering session creation, tool error,
+  cancellation and API error correlation (`internal/api/trace_integration_test.go`).
+
 ## [0.7.0] - 2026-12-12
 
 ### Added

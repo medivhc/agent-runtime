@@ -232,10 +232,12 @@ func (e *Engine) Submit(ctx context.Context, sessionID, input string, opts Submi
 // Cancel cancels the running turn (if any) and all queued turns of a session.
 // It waits briefly for the running worker to persist its terminal state, then
 // returns the number of turns that were cancelled.
-func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, error) {
+func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (total int, err error) {
 	if e.deps.Sessions == nil {
 		return 0, errors.New("engine: nil session manager")
 	}
+	ctx, span := tracing.Start(ctx, "engine.cancel")
+	start := time.Now()
 	// Invalidate the currently running worker *and* block the dispatcher
 	// from starting a new one for this session. Together these close the
 	// race where a queued turn is claimed just as Cancel snapshots state:
@@ -248,6 +250,23 @@ func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, err
 	seenRunning := make(map[string]struct{})
 	queued := 0
 	var firstErr error
+	defer func() {
+		level := tracing.LevelInfo
+		fields := []tracing.Field{
+			tracing.Str("session", sessionID),
+			tracing.Str("reason", reason),
+			tracing.Int("turns", int64(total)),
+			tracing.Int("running", int64(len(seenRunning))),
+			tracing.Int("queued", int64(queued)),
+			tracing.Dur("dur", time.Since(start)),
+		}
+		if firstErr != nil {
+			level = tracing.LevelError
+			fields = append(fields, tracing.Err(firstErr))
+		}
+		tracing.Event(ctx, level, "engine.cancel", fields...)
+		tracing.End(ctx, span)
+	}()
 	for {
 		running := e.cancelRunning(sessionID)
 		for _, rt := range running {
@@ -276,7 +295,7 @@ func (e *Engine) Cancel(ctx context.Context, sessionID, reason string) (int, err
 	// stale cancel.
 	e.waitWorkerGone(ctx, sessionID, deadline)
 
-	total := queued + len(seenRunning) + e.takeStaleCancels(sessionID)
+	total = queued + len(seenRunning) + e.takeStaleCancels(sessionID)
 	e.audit(ctx, audit.Event{
 		SessionID: sessionID,
 		Actor:     "engine",

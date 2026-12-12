@@ -21,6 +21,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 const defaultMaxBody = 1 << 20
@@ -182,9 +183,25 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // authenticate so the audit middleware can still record unauthenticated
 // requests while authenticated requests carry a client identity.
 func (s *Server) route(h http.HandlerFunc) http.HandlerFunc {
-	return s.recoverPanic(s.withRequestMeta(
+	return s.traceRequest(s.recoverPanic(s.withRequestMeta(
 		s.auditRequest(s.authenticate(s.limitClient(s.limitBody(h)))),
-	))
+	)))
+}
+
+// traceRequest starts one span per HTTP request and propagates it through the
+// request context. Every downstream event (API, session, engine, tool and
+// provider) therefore shares the same trace id, and clients can correlate a
+// response with its trace using the X-Trace-Id header. When tracing is
+// disabled the span is zero and the header is omitted.
+func (s *Server) traceRequest(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, span := tracing.Start(r.Context(), "api.request")
+		if id := tracing.SpanTraceID(span); id != "" {
+			w.Header().Set("X-Trace-Id", id)
+		}
+		defer tracing.End(ctx, span)
+		next(w, r.WithContext(ctx))
+	}
 }
 
 type requestMeta struct {
@@ -218,6 +235,11 @@ func (s *Server) recoverPanic(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
+				tracing.Event(r.Context(), tracing.LevelError, "api.panic",
+					tracing.Str("method", r.Method),
+					tracing.Str("path", r.URL.Path),
+					tracing.Str("panic", fmt.Sprint(v)),
+				)
 				s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
 			}
 		}()
@@ -331,22 +353,48 @@ func (r *statusRecorder) Flush() {
 
 func (s *Server) auditRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
 		next(rec, r)
-		if s.deps.Audit == nil {
-			return
-		}
 		status := rec.status
 		if status == 0 {
 			status = http.StatusOK
 		}
+		clientID := ""
+		if meta := requestMetaFrom(r.Context()); meta != nil {
+			clientID = meta.clientID
+		}
+		traceID := tracing.TraceID(r.Context())
+		level := tracing.LevelInfo
 		outcome := "ok"
-		if status >= 400 {
+		switch {
+		case status >= 500:
+			level = tracing.LevelError
+			outcome = "error"
+		case status >= 400:
+			level = tracing.LevelWarn
 			outcome = "error"
 		}
+		fields := []tracing.Field{
+			tracing.Str("method", r.Method),
+			tracing.Str("path", r.URL.Path),
+			tracing.Int("status", int64(status)),
+			tracing.Dur("dur", time.Since(start)),
+		}
+		if clientID != "" {
+			fields = append(fields, tracing.Str("client", clientID))
+		}
+		tracing.Event(r.Context(), level, "api.request", fields...)
+
+		if s.deps.Audit == nil {
+			return
+		}
 		detail := map[string]any{"status": status}
-		if meta := requestMetaFrom(r.Context()); meta != nil && meta.clientID != "" {
-			detail["client_id"] = meta.clientID
+		if clientID != "" {
+			detail["client_id"] = clientID
+		}
+		if traceID != "" {
+			detail["trace_id"] = traceID
 		}
 		detailJSON, _ := json.Marshal(detail)
 		_ = s.deps.Audit.Emit(context.WithoutCancel(r.Context()), audit.Event{
@@ -376,7 +424,30 @@ func (s *Server) audit(r *http.Request, ev audit.Event) {
 	if ev.Time.IsZero() {
 		ev.Time = s.now()
 	}
+	if id := tracing.TraceID(r.Context()); id != "" {
+		ev.Detail = detailWithTraceID(ev.Detail, id)
+	}
 	_ = s.deps.Audit.Emit(context.WithoutCancel(r.Context()), ev)
+}
+
+// detailWithTraceID merges trace_id into a JSON object detail without dropping
+// the action-specific fields. Non-object details are wrapped so the link to the
+// trace is never lost.
+func detailWithTraceID(detail json.RawMessage, traceID string) json.RawMessage {
+	fields := map[string]any{}
+	if len(detail) > 0 {
+		if err := json.Unmarshal(detail, &fields); err != nil || fields == nil {
+			fields = map[string]any{"detail": string(detail)}
+		}
+	}
+	if _, ok := fields["trace_id"]; !ok {
+		fields["trace_id"] = traceID
+	}
+	merged, err := json.Marshal(fields)
+	if err != nil {
+		return detail
+	}
+	return merged
 }
 
 func jsonDetail(v any) json.RawMessage {
