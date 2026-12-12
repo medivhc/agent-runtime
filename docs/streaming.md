@@ -34,9 +34,11 @@ GET /events (SSE)                           ├─ 每 100ms 扫描 queued sessi
   保证。多个 session 并行，受 `limits.max_concurrent_sessions`（默认 8）全局背压限制。
 - worker 只由 `engine.Start` 启动。未配置 provider 时引擎保持“只恢复、不执行”模式，
   提交的 turn 会留在队列中，避免误调用模型。
-- SSE 只做实时推送，不做历史回放；客户端断线后用 messages 补齐（与 DESIGN 一致）。
+- SSE 事件带 per-session 单调 `id:`。客户端断线后可带 `Last-Event-ID` 重连，hub 会
+  回放最近 256 个事件；超出窗口（响应头 `X-SSE-Replay-Truncated: true`）或进程重启后，
+  用 `GET /messages?after_seq=` 从持久化消息补齐（与 DESIGN 一致）。
 - 事件通过 `engine.EventSink` 交给 API 的 `eventHub`。hub 对每个订阅者使用有界缓冲，
-  慢客户端丢事件而不是阻塞 turn。
+  慢客户端丢事件而不是阻塞 turn；丢失的事件仍可从 replay 窗口补回。
 - 每次模型调用在 `provider_calls` 留一条记录（请求/响应快照经 `BasicRedactor` 脱敏），
   `GET /v1/sessions/{id}` 的 `usage` 由这些记录聚合。
 
@@ -56,29 +58,53 @@ GET /events (SSE)                           ├─ 每 100ms 扫描 queued sessi
 ### 事件顺序示例
 
 ```text
+id: 1
 event: turn.started
 data: {"turn_id":"turn_x","status":"queued","at":"..."}
 
+id: 2
 event: turn.started
 data: {"turn_id":"turn_x","status":"running","at":"..."}
 
+id: 3
 event: message.delta
 data: {"turn_id":"turn_x","text":"正在检查","at":"..."}
 
+id: 4
 event: message.delta
 data: {"turn_id":"turn_x","text":"配置","at":"..."}
 
+id: 5
 event: tool.started
 data: {"turn_id":"turn_x","tool_call_id":"call_1","name":"read_file","at":"..."}
 
+id: 6
 event: tool.finished
 data: {"turn_id":"turn_x","tool_call_id":"call_1","name":"read_file","status":"succeeded","duration_ms":3,"at":"..."}
 
+id: 7
 event: turn.finished
 data: {"turn_id":"turn_x","status":"completed","finish_reason":"stop","at":"..."}
 ```
 
 心跳仍为注释行（`: keepalive`），客户端应忽略。
+
+断线重连示例：
+
+```bash
+# 第一次连接读到 id: 4 后网络中断
+curl -N -H "Authorization: Bearer $TOKEN" \
+  -H 'Last-Event-ID: 4' \
+  "$BASE/v1/sessions/$SID/events"
+# 依次收到 id: 5、6、7（窗口内不重不漏）
+```
+
+`after_event_id` 查询参数是给无法设置请求头的 curl 客户端的等价写法：
+
+```bash
+curl -N -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/sessions/$SID/events?after_event_id=4"
+```
 
 ## 3. 取消传播
 
@@ -155,6 +181,8 @@ agent-runtime serve
 | 测试 | 断言 |
 |---|---|
 | `TestContractStreamingTurn` | 订阅 SSE → 提交 turn → 拼接 `message.delta` 得到完整文本；`turn.finished=completed/stop`；assistant 消息落库；session usage 汇总；session 回 `idle` |
+| `TestContractSSEReconnectAfterBreak` | 读到首个 delta 后断开连接；turn 继续完成；用 `Last-Event-ID` 重连，校验事件 id 连续、文本无缺口、`turn.finished` 可回放、落盘 assistant 一致 |
+| `TestContractSSERejectsInvalidLastEventID` | 非法 `Last-Event-ID` 返回 400 + 统一错误体 |
 | `TestContractCancelPropagatesToProvider` | provider 在首个 delta 后阻塞；`POST /cancel` 返回 `cancelled_turns>=1`；provider 观察到 ctx 取消；部分 assistant 文本落库；turn 落盘 `cancelled`；session 回 `idle`；SSE 收到该 turn 的 `turn.finished` |
 | `TestContractTurnFailureSurfacesErrorCode` | provider 返回 `rate_limit` → turn `failed`、`error_code=rate_limit`、SSE 一致 |
 | `TestContractToolLoopEndToEnd` | write_file → read_file → 最终答复；文件内容、消息顺序、tool 结果、usage、审计链全部断言 |

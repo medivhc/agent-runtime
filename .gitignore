@@ -1,6 +1,7 @@
 # Local build artifacts and runtime traces
 /out/
 /bin/
+/dist/
 *.test
 *.out
 

@@ -7,8 +7,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -90,15 +92,25 @@ func (p *recordingProvider) markCanceled() {
 }
 
 type sseMessage struct {
+	ID    int64
 	Event string
 	Data  map[string]any
 }
 
 type sseStream struct {
-	msgs chan sseMessage
+	msgs   chan sseMessage
+	cancel context.CancelFunc
+	body   io.Closer
 }
 
 func openSSE(t *testing.T, env *contractEnv, sessionID string) *sseStream {
+	t.Helper()
+	return openSSEAfter(t, env, sessionID, 0)
+}
+
+// openSSEAfter (re)connects with Last-Event-ID so tests can resume a broken
+// stream. A zero afterID opens a fresh live-only subscription.
+func openSSEAfter(t *testing.T, env *contractEnv, sessionID string, afterID int64) *sseStream {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -109,6 +121,9 @@ func openSSE(t *testing.T, env *contractEnv, sessionID string) *sseStream {
 	}
 	req.Header.Set("Authorization", "Bearer "+env.token)
 	req.Header.Set("Accept", "text/event-stream")
+	if afterID > 0 {
+		req.Header.Set("Last-Event-ID", fmt.Sprintf("%d", afterID))
+	}
 
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
@@ -119,11 +134,19 @@ func openSSE(t *testing.T, env *contractEnv, sessionID string) *sseStream {
 		_ = resp.Body.Close()
 		t.Fatalf("SSE status = %d, want 200; body=%s", resp.StatusCode, truncate(b))
 	}
-	t.Cleanup(func() { _ = resp.Body.Close() })
+	stream := &sseStream{msgs: make(chan sseMessage, 64), cancel: cancel, body: resp.Body}
+	t.Cleanup(stream.close)
 
-	stream := &sseStream{msgs: make(chan sseMessage, 64)}
 	go stream.read(resp.Body)
 	return stream
+}
+
+// close abruptly breaks the connection, simulating a network fault.
+func (s *sseStream) close() {
+	s.cancel()
+	if s.body != nil {
+		_ = s.body.Close()
+	}
 }
 
 func (s *sseStream) read(body io.Reader) {
@@ -131,6 +154,7 @@ func (s *sseStream) read(body io.Reader) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	var (
+		id    int64
 		event string
 		data  []string
 	)
@@ -141,11 +165,16 @@ func (s *sseStream) read(body io.Reader) {
 			if event != "" {
 				var payload map[string]any
 				_ = json.Unmarshal([]byte(strings.Join(data, "\n")), &payload)
-				s.msgs <- sseMessage{Event: event, Data: payload}
+				s.msgs <- sseMessage{ID: id, Event: event, Data: payload}
 			}
-			event, data = "", nil
+			id, event, data = 0, "", nil
 		case strings.HasPrefix(line, ":"):
 			// heartbeat / comment
+		case strings.HasPrefix(line, "id:"):
+			parsed, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "id:")), 10, 64)
+			if err == nil {
+				id = parsed
+			}
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
@@ -271,6 +300,109 @@ func TestContractStreamingTurn(t *testing.T) {
 	if sess.Usage == nil || sess.Usage.TotalTokens != 5 {
 		t.Fatalf("session usage = %+v, want total_tokens=5", sess.Usage)
 	}
+}
+
+// TestContractSSEReconnectAfterBreak injects a client-side stream fault: it
+// reads the first delta, drops the connection while the turn keeps running,
+// then reconnects with Last-Event-ID. Every event after the break must be
+// replayed exactly once, in order, so the client can reconstruct the full
+// stream without falling back to messages.
+func TestContractSSEReconnectAfterBreak(t *testing.T) {
+	prov := newRecordingProvider("alpha", "beta", "gamma")
+	prov.delay = 20 * time.Millisecond
+	env := newStreamContractEnv(t, prov)
+	s := env.createSession(t)
+
+	stream := openSSE(t, env, s.ID)
+	turnID := env.submitTurn(t, s.ID, "stream and reconnect")
+
+	var first sseMessage
+	for {
+		msg := stream.next(t)
+		if id, _ := msg.Data["turn_id"].(string); id != turnID {
+			continue
+		}
+		if msg.Event == "message.delta" {
+			first = msg
+			break
+		}
+	}
+	if first.ID == 0 {
+		t.Fatal("first message.delta has no SSE id")
+	}
+	firstText, _ := first.Data["text"].(string)
+	if firstText == "" {
+		t.Fatalf("first delta is empty: %+v", first)
+	}
+
+	// Simulate a broken connection. The turn is not cancelled; close only the
+	// HTTP response body, which tears down this SSE subscription.
+	stream.close()
+
+	// Let the turn finish while the client is offline, guaranteeing the
+	// reconnect has to replay events (including turn.finished) from the hub.
+	env.waitTurnStatus(t, s.ID, turnID, "completed", 5*time.Second)
+
+	resumed := openSSEAfter(t, env, s.ID, first.ID)
+	var deltas strings.Builder
+	deltas.WriteString(firstText)
+	lastID := first.ID
+	replayed := 0
+	for {
+		msg := resumed.next(t)
+		if id, _ := msg.Data["turn_id"].(string); id != "" && id != turnID {
+			continue
+		}
+		if msg.ID == 0 {
+			t.Fatalf("replayed event has no SSE id: %+v", msg)
+		}
+		if msg.ID <= lastID {
+			t.Fatalf("event id %d did not advance past %d", msg.ID, lastID)
+		}
+		if msg.ID != lastID+1 {
+			t.Fatalf("replay gap: got id %d after %d", msg.ID, lastID)
+		}
+		lastID = msg.ID
+		replayed++
+		if msg.Event == "message.delta" {
+			text, _ := msg.Data["text"].(string)
+			deltas.WriteString(text)
+		}
+		if msg.Event == "turn.finished" {
+			if got, _ := msg.Data["status"].(string); got != "completed" {
+				t.Fatalf("resumed turn.finished status = %q, want completed", got)
+			}
+			break
+		}
+	}
+	if got := deltas.String(); got != "alphabetagamma" {
+		t.Fatalf("reconstructed deltas = %q, want %q", got, "alphabetagamma")
+	}
+	if replayed < 2 {
+		t.Fatalf("replayed events = %d, want at least the remaining deltas and turn.finished", replayed)
+	}
+
+	var assistant string
+	for _, m := range env.listMessages(t, s.ID) {
+		if m["role"] == "assistant" && m["turn_id"] == turnID {
+			assistant, _ = m["content"].(string)
+		}
+	}
+	if assistant != "alphabetagamma" {
+		t.Fatalf("persisted assistant = %q, want %q", assistant, "alphabetagamma")
+	}
+}
+
+func TestContractSSERejectsInvalidLastEventID(t *testing.T) {
+	env := newStreamContractEnv(t, newRecordingProvider("ok"))
+	s := env.createSession(t)
+
+	status, _, body := env.request(http.MethodGet, "/v1/sessions/"+s.ID+"/events", nil,
+		map[string]string{"Last-Event-ID": "not-a-number"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", status, truncate(body))
+	}
+	assertErrorEnvelope(t, body)
 }
 
 func TestContractCancelPropagatesToProvider(t *testing.T) {

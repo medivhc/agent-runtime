@@ -97,6 +97,7 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"version":        s.deps.Version,
 		"commit":         s.deps.Commit,
+		"build_date":     s.deps.BuildDate,
 		"schema_version": s.deps.SchemaVersion,
 	})
 }

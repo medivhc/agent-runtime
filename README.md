@@ -23,23 +23,32 @@
 ## 五分钟上手（无需 API key）
 
 ```bash
-# 1. 构建
+# 1. 构建（发布构建用 make build，会注入 VERSION/commit/build_date）
 go build -o agent-runtime ./cmd/agent-runtime
+./agent-runtime version
 
 # 2. 检查环境：配置、SQLite schema、API token、工作区、provider、沙箱
 ./agent-runtime doctor
 
-# 3. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
+# 3. 一键验收：serve -> API -> SSE（含断线重连）-> audit，生成验收报告
+bash examples/acceptance/run.sh
+
+# 4. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
 bash examples/lifecycle/run.sh
 
-# 4. 看一次简单 demo（SSE 流式 + write_file + 审计）
+# 5. 看一次简单 demo（SSE 流式 + write_file + 审计）
 bash examples/demo/run.sh
 ```
 
-`examples/lifecycle/run.sh` 用真实 HTTP API + SQLite + engine 演示取消与崩溃恢复，
-10 秒左右跑完（见 [`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
+`scripts/quickstart.sh`（或 `make quickstart`）会用临时 data_dir 重复上面第 1–2 步，
+确保 README 的安装路径在干净环境里可用。`examples/acceptance/run.sh` 用真实二进制、
+HTTP/SSE 和 SQLite 跑 `serve → API → SSE → audit`，并在流中途断开连接后用
+`Last-Event-ID` 重连，默认把 JSON/Markdown 验收报告写到
+`out/acceptance/`（见 [`examples/acceptance/README.md`](examples/acceptance/README.md)）。
+`examples/lifecycle/run.sh` 演示取消与崩溃恢复，10 秒左右跑完（见
+[`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
 `examples/demo/run.sh` 演示流式与工具调用（见
-[`examples/demo/README.md`](examples/demo/README.md)）。两者都在本地启动确定性的
+[`examples/demo/README.md`](examples/demo/README.md)）。三者都在本地启动确定性的
 OpenAI 兼容 mock provider，不需要联网或密钥。
 
 ## 接入真实模型
@@ -65,6 +74,10 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 样例是 [`config.example.json`](config.example.json)。Provider 超时、重试次数和指数退避
 均可通过配置文件或 `AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用
 补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
+
+版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
+跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；发布流程与验收清单
+见 [`docs/release.md`](docs/release.md)。
 
 ## 工具沙箱与 `run_command`
 
@@ -114,6 +127,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
 - 配置与 CLI：[`docs/config.md`](docs/config.md)
+- 发布工程与验收：[`docs/release.md`](docs/release.md)
+- 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
 - 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)

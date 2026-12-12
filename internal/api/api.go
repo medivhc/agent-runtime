@@ -38,6 +38,7 @@ type Deps struct {
 	MaxBody       int64
 	Version       string
 	Commit        string
+	BuildDate     string
 	SchemaVersion int
 	Now           func() time.Time
 }

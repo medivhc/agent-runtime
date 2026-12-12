@@ -220,13 +220,14 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.6.0",
   "commit": "f352f8f",
+  "build_date": "2026-12-12T01:23:45Z",
   "schema_version": 1
 }
 ```
 
-字段名 **建议** 固定为上述三项；`schema_version` 为整数迁移版本。
+字段名固定为上述四项（`build_date` 为 P6 新增）；`schema_version` 为整数迁移版本。
 
 ### 4.3 `POST /v1/sessions`
 
@@ -346,8 +347,10 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 ### 4.9 `GET /v1/sessions/{id}/events`（SSE）
 
-实时事件流；**只做实时推送，不做历史回放**。断线后使用
-`GET /messages?after_seq=` 补齐。
+实时事件流。每个事件带 per-session 单调 `id:`；客户端断线后可带
+`Last-Event-ID`（或 `?after_event_id=`）重连，服务端回放最近 256 个事件。
+超出回放窗口时响应头为 `X-SSE-Replay-Truncated: true`，此时用
+`GET /messages?after_seq=` 从持久化消息补齐。
 
 响应头：
 
@@ -355,23 +358,29 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 Content-Type: text/event-stream
 Cache-Control: no-cache
 Connection: keep-alive
+X-SSE-Replay-Truncated: false（仅截断时为 true）
 ```
 
 事件（DESIGN §8.2）：
 
 ```text
+id: 1
 event: turn.started
 data: {"turn_id":"turn_...","at":"..."}
 
+id: 2
 event: message.delta
 data: {"turn_id":"turn_...","text":"正在检查"}
 
+id: 3
 event: tool.started
 data: {"tool_call_id":"call_...","name":"read_file"}
 
+id: 4
 event: tool.finished
 data: {"tool_call_id":"call_...","status":"succeeded","duration_ms":12}
 
+id: 5
 event: turn.finished
 data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 ```
@@ -397,7 +406,10 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
   `GET /v1/sessions/{id}` 的 `usage` 中聚合 tokens 与 cost。
 
 - 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
-- **建议** 当前不实现 `Last-Event-ID` 断点续传；以 `messages` 补齐为准。
+- **断点续传**：支持标准 `Last-Event-ID` 请求头；`?after_event_id=N` 为其等价形式。
+  服务端保留每会话最近 256 个事件，回放 id 严格大于 N 且保持原 id。窗口不足时
+  返回 `X-SSE-Replay-Truncated: true`，客户端应以 `messages?after_seq=` 重建。
+- 非法 `Last-Event-ID` 返回 **400** `bad_request`。
 - **404** `session_not_found`（订阅前校验会话）。
 
 ### 4.10 `POST /v1/sessions/{id}/cancel`
@@ -508,12 +520,14 @@ go test ./internal/api -run Contract -v
 | `TestContractAuthRequired` | §8.1 | 所有端点缺 token/错 token → 401 + 错误体 |
 | `TestContractRoutes` | §8.2 | 只读端点路由矩阵、404/405 行为、`session_not_found` |
 | `TestContractJSONFallbacks` | §8.2 | 未知路由/方法不匹配返回统一 JSON 错误体 + `Allow` |
-| `TestContractHealthAndVersion` | §8.2 | 200、JSON、version/commit/schema_version |
+| `TestContractHealthAndVersion` | §8.2 | 200、JSON、version/commit/build_date/schema_version |
 | `TestContractSessionCreateGetList` | §8.2 | 201、ID 前缀、时间格式、严格解码 |
 | `TestContractTurnSubmitAndIdempotency` | §8.1/§8.2/§10.3 | 202、queue_position、同 key 幂等、不同 body 409 |
 | `TestContractCancelAndComplete` | §8.3 | cancel→idle、complete 终态 |
 | `TestContractAudit` | §4.7/§8.2 | 审计列表、`/audit/verify` 的 `ok` |
 | `TestContractSSE` | §8.2 | `text/event-stream`、首事件名合法 |
+| `TestContractSSEReconnectAfterBreak` | §4.9 | 断线后 `Last-Event-ID` 回放、事件 id 连续、文本无缺口 |
+| `TestContractSSERejectsInvalidLastEventID` | §4.9 | 非法续传 id → 400 + 统一错误体 |
 | `TestContractErrorEnvelopeAndLimits` | §4.9/§10.3 | 400/413、统一错误体 |
 | `TestContractToolLoopEndToEnd` | §10.3 | write_file→read_file 工具循环、文件落盘、消息顺序、usage、审计链 |
 | `TestContractStreamingTurn` | §8.2/§10.3 | SSE delta 拼接、assistant 落库、usage 汇总 |
@@ -555,6 +569,7 @@ go test ./internal/api -run Contract -v
     审计 outcome 呈现，不会启动进程。
 16. `agent-runtime doctor` 检查数据目录、provider 配置、沙箱能力和 allowlist 状态。
 
-**仍待补齐（不阻塞契约）：**
+**P6 已补齐：**
 
-17. `Last-Event-ID` 断点续传（当前不实现，断线用 `messages?after_seq=` 补齐）。
+17. `Last-Event-ID` 断点续传：每会话保留最近 256 个事件，重连无缺口回放；
+    超出窗口以 `X-SSE-Replay-Truncated` 标记并回退到 `messages?after_seq=`。

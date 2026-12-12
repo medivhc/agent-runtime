@@ -83,9 +83,12 @@ max_concurrent_sessions = 8   # 同时运行的会话 worker 上限
 | 测试 | 覆盖 |
 |---|---|
 | `TestStartupRecoveryInterruptsRunningTurnAndRepairsToolCalls` | running → interrupted、session→idle、合成工具结果、`turn.interrupted` 审计、provider 不被调用 |
+| `TestRecoveryIsIdempotent` | 连续执行两次恢复：第二次 0 中断、0 修复，合成 tool 结果只出现一次 |
+| `TestRecoveredSessionAcceptsNewTurn` | 恢复后原会话可提交新 turn；中断 turn 不重放；历史消息与新回复按顺序保留 |
 | `TestStartupResumesQueuedTurns` | 重启前 queued 的 turn 在启动后继续执行并落消息 |
 | `TestConcurrentSessionsRunInParallel` | 两个会话同时运行，最大并发 = 2 |
 | `TestConcurrencyLimitAppliesBackpressure` | 上限 1 时第二个会话等待 slot，不会超发；释放后完成 |
+| `TestConcurrencyCapHoldsAcrossManySessions` | 6 个会话、上限 2：并发峰值严格不超过 2，所有 turn 最终完成 |
 | `TestSameSessionTurnsAreSerialized` | 同一会话两个 turn 顺序执行，最大并发 = 1，消息分组正确 |
 | `TestEngineRecoveryAndWorkersEmitTrace` | tracekit 收到 `engine.recover` / worker / turn 事件且带 trace id |
 

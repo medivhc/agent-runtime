@@ -4,11 +4,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
+// sseHistoryLimit is the per-session replay window. It is deliberately small:
+// live events are best-effort, and clients that fall further behind should use
+// GET /messages?after_seq= to rebuild state from durable rows.
+const sseHistoryLimit = 256
+
 type sseEvent struct {
+	// ID is a per-session monotonic sequence. It is emitted as the SSE `id:`
+	// field and accepted back via Last-Event-ID.
+	ID    int64
 	Event string
 	Data  any
 }
@@ -18,24 +28,60 @@ type sseSubscriber struct {
 	ch        chan sseEvent
 }
 
+type sessionEvents struct {
+	nextID int64
+	events []sseEvent
+}
+
 type eventHub struct {
-	mu     sync.Mutex
-	nextID int
-	subs   map[int]*sseSubscriber
+	mu      sync.Mutex
+	nextSub int
+	subs    map[int]*sseSubscriber
+	history map[string]*sessionEvents
 }
 
 func newEventHub() *eventHub {
-	return &eventHub{subs: make(map[int]*sseSubscriber)}
+	return &eventHub{
+		subs:    make(map[int]*sseSubscriber),
+		history: make(map[string]*sessionEvents),
+	}
 }
 
-func (h *eventHub) subscribe(sessionID string) (<-chan sseEvent, func()) {
+// subscribe registers a live subscriber and returns the buffered events that
+// follow afterID. Replay and registration happen under one lock so an event
+// published during reconnect is either replayed or delivered live, never lost.
+// The bool reports whether the requested afterID fell outside the retained
+// window (the client should resync from messages).
+func (h *eventHub) subscribe(sessionID string, afterID int64) (<-chan sseEvent, []sseEvent, bool, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	id := h.nextID
-	h.nextID++
+
+	id := h.nextSub
+	h.nextSub++
 	sub := &sseSubscriber{sessionID: sessionID, ch: make(chan sseEvent, 32)}
 	h.subs[id] = sub
-	return sub.ch, func() {
+
+	var (
+		replay    []sseEvent
+		truncated bool
+	)
+	if afterID > 0 {
+		hist := h.history[sessionID]
+		if hist == nil {
+			truncated = true
+		} else {
+			if len(hist.events) > 0 && hist.events[0].ID > afterID+1 {
+				truncated = true
+			}
+			for _, ev := range hist.events {
+				if ev.ID > afterID {
+					replay = append(replay, ev)
+				}
+			}
+		}
+	}
+
+	unsubscribe := func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if _, ok := h.subs[id]; ok {
@@ -43,11 +89,27 @@ func (h *eventHub) subscribe(sessionID string) (<-chan sseEvent, func()) {
 			close(sub.ch)
 		}
 	}
+	return sub.ch, replay, truncated, unsubscribe
 }
 
 func (h *eventHub) publish(sessionID string, ev sseEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	hist := h.history[sessionID]
+	if hist == nil {
+		hist = &sessionEvents{}
+		h.history[sessionID] = hist
+	}
+	hist.nextID++
+	ev.ID = hist.nextID
+	hist.events = append(hist.events, ev)
+	if len(hist.events) > sseHistoryLimit {
+		// Copy into a fresh slice so the retained window does not keep the
+		// whole backing array (and evicted payloads) alive.
+		hist.events = append([]sseEvent(nil), hist.events[len(hist.events)-sseHistoryLimit:]...)
+	}
+
 	for _, sub := range h.subs {
 		if sub.sessionID != sessionID {
 			continue
@@ -56,6 +118,7 @@ func (h *eventHub) publish(sessionID string, ev sseEvent) {
 		case sub.ch <- ev:
 		default:
 			// Slow client: drop this event rather than blocking a turn.
+			// Reconnect with Last-Event-ID replays it from the window.
 		}
 	}
 }
@@ -77,16 +140,47 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusInternalServerError, "internal_error", "streaming unsupported", false)
 		return
 	}
+	afterID, err := resumeEventID(r)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, "bad_request", err.Error(), false)
+		return
+	}
 
-	ch, unsubscribe := s.events.subscribe(sessionID)
+	ch, replay, truncated, unsubscribe := s.events.subscribe(sessionID, afterID)
 	defer unsubscribe()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	if truncated {
+		w.Header().Set("X-SSE-Replay-Truncated", "true")
+	}
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
+
+	writeEvent := func(ev sseEvent) error {
+		payload, err := json.Marshal(ev.Data)
+		if err != nil {
+			return nil
+		}
+		if ev.ID > 0 {
+			if _, err := fmt.Fprintf(w, "id: %d\n", ev.ID); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	for _, ev := range replay {
+		if err := writeEvent(ev); err != nil {
+			return
+		}
+	}
 
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
@@ -99,14 +193,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				return
 			}
-			payload, err := json.Marshal(ev.Data)
-			if err != nil {
-				continue
-			}
-			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload); err != nil {
+			if err := writeEvent(ev); err != nil {
 				return
 			}
-			flusher.Flush()
 		case <-heartbeat.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
@@ -114,4 +203,22 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// resumeEventID reads the standard SSE Last-Event-ID header. The
+// after_event_id query parameter is a convenience for curl-based clients that
+// cannot set a header when reconnecting.
+func resumeEventID(r *http.Request) (int64, error) {
+	raw := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if raw == "" {
+		raw = strings.TrimSpace(r.URL.Query().Get("after_event_id"))
+	}
+	if raw == "" {
+		return 0, nil
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return 0, fmt.Errorf("invalid Last-Event-ID %q", raw)
+	}
+	return id, nil
 }

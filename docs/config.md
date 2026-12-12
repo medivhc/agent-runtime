@@ -178,23 +178,41 @@ agent-runtime replay -session ses_... -format json -out transcript.json
 agent-runtime doctor --config config.json
 ```
 
+### `version`
+
+打印构建元数据（版本、commit、构建时间）。发布构建由 `make build` 注入，本地
+`go build` 显示 `0.6.0-dev`。
+
+```bash
+agent-runtime version
+# 0.6.0 (abc1234) built 2026-12-12T01:23:45Z
+```
+
 ## 5. 五分钟上手
 
 ```bash
-# 1. 构建
+# 1. 构建（发布构建用 make build，会注入 VERSION/commit/build_date）
 go build -o agent-runtime ./cmd/agent-runtime
+agent-runtime version
 
 # 2. 检查环境（会自动建库、生成 token）
 agent-runtime doctor
 
-# 3. 不用 API key，跑一遍 session -> 工具调用 -> 取消 -> 崩溃恢复
+# 3. 一键验收：serve -> API -> SSE（含断线重连）-> audit，生成报告
+bash examples/acceptance/run.sh
+
+# 4. 不用 API key，跑一遍 session -> 工具调用 -> 取消 -> 崩溃恢复
 bash examples/lifecycle/run.sh
 
-# 4. 接入真实模型
+# 5. 接入真实模型
 export OPENAI_API_KEY=sk-...
 cp config.example.json config.json     # 按需修改 base_url / model
 agent-runtime serve --config config.json
 ```
 
+`scripts/quickstart.sh` 会在临时 data_dir 中重跑构建、`version` 与 `doctor`，验证
+README 安装路径。`examples/acceptance/run.sh` 用真实二进制、HTTP/SSE 与 SQLite 演示
+`serve → API → SSE → audit`，并把验收报告写到 `out/acceptance/`；详见
+[`examples/acceptance/README.md`](../examples/acceptance/README.md)。
 `examples/lifecycle/run.sh` 用真实 HTTP API + SQLite + engine 演示了完整的
 会话生命周期，跑完会打印审计轨迹；详见 [`examples/lifecycle/README.md`](../examples/lifecycle/README.md)。
