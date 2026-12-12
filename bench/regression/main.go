@@ -16,6 +16,9 @@
 //	stream  open SSE, submit one turn per session, and measure
 //	        submit -> first message.delta (TTFT) and
 //	        submit -> turn.finished, plus turns/second
+//	startup measure spawn -> /v1/healthz ready and SIGTERM -> exit
+//	cancel  submit one turn, wait for the first delta, then cancel and
+//	        measure the cancel request and the time to a terminal state
 //
 // One trial = fresh data dir + fresh SQLite + fresh server process + fresh
 // mock provider. The JSON output keeps per-trial percentiles and the median of
@@ -67,6 +70,7 @@ type options struct {
 	jsonOut       string
 	keep          bool
 	quiet         bool
+	reuseDir      string
 }
 
 func main() {
@@ -90,6 +94,7 @@ func main() {
 	flag.StringVar(&o.jsonOut, "json-out", "", "write aggregate JSON here")
 	flag.BoolVar(&o.keep, "keep", false, "keep temporary data directories")
 	flag.BoolVar(&o.quiet, "quiet", false, "only print the final summary")
+	flag.StringVar(&o.reuseDir, "reuse-dir", "", "reuse one data directory across trials (startup: warm database)")
 	flag.Parse()
 
 	if o.bin == "" {
@@ -98,7 +103,7 @@ func main() {
 	if o.sessions <= 0 {
 		fatalf("-sessions must be > 0")
 	}
-	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" {
+	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" && o.mode != "startup" && o.mode != "cancel" {
 		fatalf("unknown -mode %q", o.mode)
 	}
 	if o.capMode != "legacy" && o.capMode != "ga" {
@@ -180,11 +185,19 @@ type trialOutcome struct {
 }
 
 func runTrial(o options, n int) (*trialOutcome, error) {
-	root, err := os.MkdirTemp("", "ar-regression-*")
-	if err != nil {
+	root := o.reuseDir
+	temporary := false
+	if root == "" {
+		var err error
+		root, err = os.MkdirTemp("", "ar-regression-*")
+		if err != nil {
+			return nil, err
+		}
+		temporary = true
+	} else if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	if !o.keep {
+	if !o.keep && temporary {
 		defer os.RemoveAll(root)
 	}
 
@@ -194,9 +207,29 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 	mockSrv := httptest.NewServer(mock)
 	defer mockSrv.Close()
 
+	startedAt := time.Now()
 	agent, err := startAgent(o, root, mockSrv.URL)
 	if err != nil {
 		return nil, err
+	}
+	startup := time.Since(startedAt)
+	if o.mode == "startup" {
+		td := newTrialData()
+		td.record("startup_ms", startup)
+		td.addOp()
+		shutdown := agent.stopTimed()
+		td.record("shutdown_ms", shutdown)
+		td.wall = startup + shutdown
+		return &trialOutcome{
+			result: trialResult{
+				Trial:      n,
+				WallMS:     float64(td.wall) / float64(time.Millisecond),
+				Ops:        td.ops,
+				Throughput: td.throughput(),
+				Metrics:    td.stats(),
+				Details:    td.counterValues(),
+			},
+		}, nil
 	}
 	defer agent.stop()
 
@@ -211,6 +244,8 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 		td = runIdem(ctx, o, agent.env)
 	case "stream":
 		td = runStream(ctx, o, agent.env)
+	case "cancel":
+		td = runCancel(ctx, o, agent.env)
 	}
 
 	return &trialOutcome{
@@ -340,6 +375,45 @@ func runIdem(ctx context.Context, o options, env *agentEnv) *trialData {
 	td.setCounter("status_201", statuses[http.StatusCreated])
 	td.setCounter("status_409", statuses[http.StatusConflict])
 	td.setCounter("status_other", n-statuses[http.StatusCreated]-statuses[http.StatusConflict])
+	return td
+}
+
+// runCancel submits one turn against a deliberately slow mock provider, waits
+// for the turn to be running, then cancels it and measures both the cancel
+// request and the time until the session leaves the running state.
+func runCancel(ctx context.Context, o options, env *agentEnv) *trialData {
+	td := newTrialData()
+	session, err := env.createSession(ctx, "bench-cancel")
+	if err != nil {
+		td.addError(err)
+		return td
+	}
+	if err := env.submitTurn(ctx, session, "hello"); err != nil {
+		td.addError(err)
+		return td
+	}
+	if err := env.waitSessionLeave(ctx, session, "idle", 10*time.Second); err != nil {
+		td.addError(err)
+		return td
+	}
+
+	start := time.Now()
+	var out struct {
+		CancelledTurns int `json:"cancelled_turns"`
+	}
+	if err := env.doJSON(ctx, http.MethodPost, "/v1/sessions/"+session+"/cancel", map[string]any{}, &out); err != nil {
+		td.addError(err)
+		return td
+	}
+	td.record("cancel_ms", time.Since(start))
+	if err := env.waitSessionLeave(ctx, session, "running", 10*time.Second); err != nil {
+		td.addError(err)
+		return td
+	}
+	td.record("cancel_to_idle_ms", time.Since(start))
+	td.setCounter("cancelled_turns", out.CancelledTurns)
+	td.addOp()
+	td.wall = time.Since(start)
 	return td
 }
 
@@ -770,12 +844,18 @@ func (p *agentProcess) waitHealthy(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w (last error: %v)", ctx.Err(), last)
-		case <-time.After(50 * time.Millisecond):
+		case <-time.After(2 * time.Millisecond):
 		}
 	}
 }
 
 func (p *agentProcess) stop() {
+	_ = p.stopTimed()
+}
+
+// stopTimed sends SIGTERM and returns how long the process took to exit.
+func (p *agentProcess) stopTimed() time.Duration {
+	start := time.Now()
 	if p.cmd.Process != nil {
 		_ = p.cmd.Process.Signal(syscall.SIGTERM)
 	}
@@ -792,6 +872,7 @@ func (p *agentProcess) stop() {
 			tr.CloseIdleConnections()
 		}
 	}
+	return time.Since(start)
 }
 
 func buildConfig(o options, root, mockURL string) map[string]any {
@@ -918,6 +999,27 @@ func (e *agentEnv) createSessionStatus(ctx context.Context, title, idemKey strin
 		_ = json.Unmarshal(data, &out)
 	}
 	return resp.StatusCode, out.ID, nil
+}
+
+// waitSessionLeave polls a session until its status is no longer `from`.
+func (e *agentEnv) waitSessionLeave(ctx context.Context, session, from string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		var out struct {
+			Status string `json:"status"`
+		}
+		if err := e.doJSON(ctx, http.MethodGet, "/v1/sessions/"+session, nil, &out); err == nil && out.Status != from {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("session %s stayed in status %q", session, from)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
 }
 
 func (e *agentEnv) countSessions(ctx context.Context) (int, error) {

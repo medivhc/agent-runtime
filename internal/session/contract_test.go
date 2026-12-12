@@ -316,3 +316,56 @@ func TestContractTurnStatusVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// TestContractEnqueueTurnRejectsTerminalSession pins that no turn can be
+// queued once a session reached a terminal status.
+func TestContractEnqueueTurnRejectsTerminalSession(t *testing.T) {
+	m, repo, clk := contractManager(t)
+	s := mustCreateContractSession(t, m)
+	for _, status := range []Status{StatusCompleted, StatusCancelled, StatusFailed} {
+		if err := repo.SetSessionStatus(context.Background(), s.ID, status, clk.now); err != nil {
+			t.Fatalf("seed status %s: %v", status, err)
+		}
+		if _, err := m.EnqueueTurn(context.Background(), s.ID, "hi"); !errors.Is(err, ErrSessionTerminal) {
+			t.Fatalf("EnqueueTurn(%s) error = %v, want ErrSessionTerminal", status, err)
+		}
+	}
+}
+
+// TestContractRecoverInterruptedReport pins the startup recovery contract:
+// a running turn becomes interrupted, its session returns to idle, and a
+// second pass is a no-op (recovery is safe to retry after a timeout/crash).
+func TestContractRecoverInterruptedReport(t *testing.T) {
+	m, repo, _ := contractManager(t)
+	ctx := context.Background()
+	s := mustCreateContractSession(t, m)
+	turn, err := m.EnqueueTurn(ctx, s.ID, "work")
+	if err != nil {
+		t.Fatalf("EnqueueTurn: %v", err)
+	}
+	if claimed, err := m.ClaimNextTurn(ctx, s.ID); err != nil || claimed == nil {
+		t.Fatalf("ClaimNextTurn = %+v, %v", claimed, err)
+	}
+
+	report, err := m.RecoverInterruptedReport(ctx)
+	if err != nil {
+		t.Fatalf("RecoverInterruptedReport: %v", err)
+	}
+	if report.Interrupted != 1 {
+		t.Fatalf("interrupted count = %d, want 1", report.Interrupted)
+	}
+	if got := repo.turns[turn.ID]; got.Status != TurnInterrupted || got.ErrorCode != "interrupted" {
+		t.Fatalf("recovered turn = %+v, want interrupted", got)
+	}
+	if got, err := m.Get(ctx, s.ID); err != nil || got.Status != StatusIdle {
+		t.Fatalf("recovered session = %+v, %v, want idle", got, err)
+	}
+
+	second, err := m.RecoverInterruptedReport(ctx)
+	if err != nil {
+		t.Fatalf("second RecoverInterruptedReport: %v", err)
+	}
+	if second.Interrupted != 0 {
+		t.Fatalf("second recovery interrupted %d turns, want 0", second.Interrupted)
+	}
+}

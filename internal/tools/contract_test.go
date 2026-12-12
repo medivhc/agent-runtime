@@ -214,3 +214,65 @@ func TestContractTruncateUTF8(t *testing.T) {
 		t.Fatalf("under limit = %q", got)
 	}
 }
+
+// TestContractInvokeTimeoutOption pins the registry-enforced timeout path:
+// InvokeOptions.Timeout bounds the tool execution, returns promptly and maps
+// the deadline to a model-recoverable timeout result.
+func TestContractInvokeTimeoutOption(t *testing.T) {
+	r := newTestRegistry(t)
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("slow", `{"type":"object"}`),
+		call: func(ctx context.Context, _ Call) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		},
+	})
+
+	start := time.Now()
+	res := r.Invoke(context.Background(), Call{Name: "slow"}, InvokeOptions{Timeout: 25 * time.Millisecond})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("timeout option not enforced, elapsed = %v", elapsed)
+	}
+	if !res.IsError || ResultOutcome(res) != OutcomeError {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Meta["error_code"] != "timeout" || res.Meta["timeout"] != "true" {
+		t.Fatalf("timeout meta = %+v", res.Meta)
+	}
+}
+
+// TestContractInvokePanicRecovered pins that a panicking tool cannot escape
+// Invoke: the panic is recovered and surfaced as a tool_panic error result.
+func TestContractInvokePanicRecovered(t *testing.T) {
+	r := newTestRegistry(t)
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("explode", `{"type":"object"}`),
+		call: func(context.Context, Call) (Result, error) {
+			panic("kaboom")
+		},
+	})
+
+	res := r.Invoke(context.Background(), Call{Name: "explode"}, InvokeOptions{})
+	if !res.IsError || ResultOutcome(res) != OutcomeError {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Meta["error_code"] != "tool_panic" {
+		t.Fatalf("error_code = %q, want tool_panic", res.Meta["error_code"])
+	}
+	if !strings.Contains(res.Content, "kaboom") {
+		t.Fatalf("content = %q, want panic value", res.Content)
+	}
+}
+
+// TestContractInvokeUnknownTool pins the registry-miss contract: an unknown
+// tool is an error result, never a panic or a silent success.
+func TestContractInvokeUnknownTool(t *testing.T) {
+	r := newTestRegistry(t)
+	res := r.Invoke(context.Background(), Call{Name: "missing"}, InvokeOptions{})
+	if !res.IsError || ResultOutcome(res) != OutcomeError {
+		t.Fatalf("result = %+v", res)
+	}
+	if res.Meta["error_code"] != "unknown_tool" {
+		t.Fatalf("error_code = %q, want unknown_tool", res.Meta["error_code"])
+	}
+}
