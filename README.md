@@ -141,6 +141,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 发布工程与验收：[`docs/release.md`](docs/release.md)
 - 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
 - 发布演示（v0.7.0）：[`examples/release-demo/README.md`](examples/release-demo/README.md)
+- 产品视角验收报告：[`docs/product-acceptance.md`](docs/product-acceptance.md)
+- 性能基准（首 token / 并发）：[`docs/benchmarks.md`](docs/benchmarks.md)
 - 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)

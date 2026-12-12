@@ -78,7 +78,8 @@
 
 **仍未完成（不阻塞 API 契约）：**
 
-- 可选：`Last-Event-ID` 断点续传（当前按 DESIGN 用 messages 补齐）。
+- 无。P7 已补齐 `Last-Event-ID` 断点续传（含窗口外截断标记），
+  可执行证据见 [`docs/product-acceptance.md`](./product-acceptance.md) 的 J4。
 
 ---
 
