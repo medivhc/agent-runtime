@@ -114,7 +114,13 @@ func buildDSN(path string) (dsn, resolved string, inMemory bool, err error) {
 		return "", "", false, fmt.Errorf("store: create data dir: %w", err)
 	}
 
-	u := url.URL{Scheme: "file", Path: abs}
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(abs)}
+	// Windows drive paths need a leading slash so the file URL is
+	// file:///C:/... rather than file://C:/... (where C: would be parsed as
+	// the host).
+	if filepath.VolumeName(abs) != "" && !strings.HasPrefix(u.Path, "/") {
+		u.Path = "/" + u.Path
+	}
 	q := u.Query()
 	// WAL, foreign keys, busy timeout and NORMAL synchronous, per DESIGN §5.1.
 	q.Add("_pragma", "journal_mode(WAL)")

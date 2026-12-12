@@ -113,8 +113,11 @@ export AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST="ls,/bin/cat"
 ```
 
 命令以 argv 数组执行，不经过 shell；工作区外的路径、符号链接逃逸、未授权命令都会
-被拒绝。Linux 上另有独立进程组、rlimit、清理后的环境变量和 Landlock 文件视图。
-能力与限制见 [`docs/sandbox.md`](docs/sandbox.md)。
+被拒绝。Linux 上另有独立进程组、rlimit、清理后的环境变量和 Landlock 文件视图；
+Windows 使用 Job Object（进程树/内存/CPU/进程数）和受限令牌替代 rlimit；
+Android/Termux 继承 Linux 能力，内核不支持时自动降级。能力与限制见
+[`docs/sandbox.md`](docs/sandbox.md)，平台安装矩阵见
+[`docs/PLATFORMS.md`](docs/PLATFORMS.md)。
 
 检查本机能力：
 
@@ -135,6 +138,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 ## 文档与契约
 
 - 总体设计：[`docs/DESIGN.md`](docs/DESIGN.md)
+- 平台支持（Linux / Windows / Android）：[`docs/PLATFORMS.md`](docs/PLATFORMS.md)
+- Android 与 gomobile 绑定评估：[`docs/android.md`](docs/android.md)
 - 配置与 CLI：[`docs/config.md`](docs/config.md)
 - v0.7.0 发布说明：[`RELEASE_NOTES.md`](RELEASE_NOTES.md)
 - 升级与回滚：[`docs/upgrade.md`](docs/upgrade.md)

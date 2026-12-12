@@ -82,10 +82,10 @@ func TestResolvePathRejectsEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unsupported: %v", err)
 	}
 	if err := os.Symlink(filepath.Join(outside, "secret"), filepath.Join(root, "secret-link")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlink unsupported: %v", err)
 	}
 
 	p := Policy{WorkspaceRoot: root}
@@ -147,9 +147,11 @@ func TestDeniedError(t *testing.T) {
 
 func lookPath(name string) (string, error) {
 	for _, dir := range safePathDirs() {
-		p := filepath.Join(dir, name)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return p, nil
+		for _, candidate := range executableCandidates(name) {
+			p := filepath.Join(dir, candidate)
+			if info, err := os.Stat(p); err == nil && isExecutableFile(info) {
+				return p, nil
+			}
 		}
 	}
 	return "", fmt.Errorf("%s not found in safe path", name)

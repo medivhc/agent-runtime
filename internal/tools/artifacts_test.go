@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -63,8 +64,10 @@ func TestInvokeTruncatesToArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat artifact: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("artifact perm = %o, want 600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("artifact perm = %o, want 600", perm)
+		}
 	}
 
 	var structured map[string]any

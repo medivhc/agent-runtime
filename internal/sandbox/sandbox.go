@@ -21,7 +21,6 @@ const (
 	maxArgBytes     = 64 << 10
 	maxArgs         = 64
 	maxCommandBytes = 4096
-	safePATH        = "/usr/local/bin:/usr/bin:/bin"
 )
 
 // ErrDenied marks a policy refusal. Callers map it to the audit "denied"
@@ -143,7 +142,7 @@ func (p Policy) ResolveCommand(name string) (string, error) {
 		return "", denied("command allowlist is empty")
 	}
 
-	if hasPathSeparator(name) {
+	if hasPathSeparator(name) || filepath.VolumeName(name) != "" {
 		if !filepath.IsAbs(name) {
 			return "", denied("command path must be absolute")
 		}
@@ -152,7 +151,7 @@ func (p Policy) ResolveCommand(name string) (string, error) {
 			if !filepath.IsAbs(allow) {
 				continue
 			}
-			if filepath.Clean(allow) == clean {
+			if samePath(filepath.Clean(allow), clean) {
 				if err := checkExecutable(clean); err != nil {
 					return "", err
 				}
@@ -164,7 +163,7 @@ func (p Policy) ResolveCommand(name string) (string, error) {
 
 	allowed := false
 	for _, allow := range p.CommandAllow {
-		if !hasPathSeparator(allow) && allow == name {
+		if !hasPathSeparator(allow) && filepath.VolumeName(allow) == "" && allow == name {
 			allowed = true
 			break
 		}
@@ -226,10 +225,10 @@ func (p Policy) resolvedAllowlist() []string {
 			}
 			resolved = r
 		}
-		if _, dup := seen[resolved]; dup {
+		if _, dup := seen[pathKey(resolved)]; dup {
 			continue
 		}
-		seen[resolved] = struct{}{}
+		seen[pathKey(resolved)] = struct{}{}
 		out = append(out, resolved)
 	}
 	return out
@@ -247,7 +246,7 @@ func (p Policy) filterEnv(env []string) []string {
 		if key == "" || strings.ContainsRune(key, '=') {
 			continue
 		}
-		allowed[key] = struct{}{}
+		allowed[canonicalEnvKey(key)] = struct{}{}
 	}
 	if len(allowed) == 0 {
 		return nil
@@ -258,7 +257,7 @@ func (p Policy) filterEnv(env []string) []string {
 		if !ok {
 			continue
 		}
-		if _, keep := allowed[key]; keep {
+		if _, keep := allowed[canonicalEnvKey(key)]; keep {
 			out = append(out, kv)
 		}
 	}
@@ -266,30 +265,34 @@ func (p Policy) filterEnv(env []string) []string {
 }
 
 func (p Policy) buildEnv(dir string, env []string) []string {
-	out := make([]string, 0, len(env)+4)
-	seen := make(map[string]struct{}, len(env)+4)
+	out := make([]string, 0, len(env)+6)
+	seen := make(map[string]struct{}, len(env)+6)
 	add := func(k, v string) {
-		if _, dup := seen[k]; dup {
+		key := canonicalEnvKey(k)
+		if _, dup := seen[key]; dup {
 			return
 		}
-		seen[k] = struct{}{}
+		seen[key] = struct{}{}
 		out = append(out, k+"="+v)
 	}
-	add("PATH", safePATH)
+	add("PATH", pathEnvValue())
 	add("HOME", dir)
+	add("USERPROFILE", dir)
 	tmp := dir
 	tmpDir := filepath.Join(dir, ".tmp")
 	if err := os.MkdirAll(tmpDir, 0o700); err == nil {
 		tmp = tmpDir
 	}
 	add("TMPDIR", tmp)
+	add("TEMP", tmp)
+	add("TMP", tmp)
 	add("LANG", "C.UTF-8")
 	for _, kv := range p.filterEnv(env) {
 		key, _, _ := strings.Cut(kv, "=")
-		if _, dup := seen[key]; dup {
+		if _, dup := seen[canonicalEnvKey(key)]; dup {
 			continue
 		}
-		seen[key] = struct{}{}
+		seen[canonicalEnvKey(key)] = struct{}{}
 		out = append(out, kv)
 	}
 	return out
@@ -331,21 +334,30 @@ type Capabilities struct {
 	ProcessGroup bool
 	Rlimits      bool
 	Landlock     bool
+	// JobObject reports Windows Job Object containment (process tree, memory,
+	// CPU and process-count limits).
+	JobObject bool
+	// RestrictedToken reports that Windows commands run under a restricted
+	// token with privileges disabled.
+	RestrictedToken bool
 }
 
 // String formats capabilities for doctor output.
 func (c Capabilities) String() string {
-	return fmt.Sprintf("platform=%s process_group=%t rlimits=%t landlock=%t",
-		c.Platform, c.ProcessGroup, c.Rlimits, c.Landlock)
+	return fmt.Sprintf("platform=%s process_group=%t rlimits=%t landlock=%t job_object=%t restricted_token=%t",
+		c.Platform, c.ProcessGroup, c.Rlimits, c.Landlock, c.JobObject, c.RestrictedToken)
 }
 
 // DetectCapabilities reports what this build/platform can enforce.
 func DetectCapabilities() Capabilities {
+	job, restricted := platformCapabilities()
 	return Capabilities{
-		Platform:     runtime.GOOS,
-		ProcessGroup: supportsProcessGroup(),
-		Rlimits:      runtime.GOOS == "linux",
-		Landlock:     landlockAvailable(),
+		Platform:        runtime.GOOS,
+		ProcessGroup:    supportsProcessGroup(),
+		Rlimits:         runtime.GOOS == "linux",
+		Landlock:        landlockAvailable(),
+		JobObject:       job,
+		RestrictedToken: restricted,
 	}
 }
 
@@ -371,7 +383,7 @@ func checkExecutable(path string) error {
 	if err != nil {
 		return denied("command %q is unavailable", path)
 	}
-	if info.IsDir() || info.Mode()&0o111 == 0 {
+	if !isExecutableFile(info) {
 		return denied("command %q is not executable", path)
 	}
 	return nil
@@ -379,19 +391,21 @@ func checkExecutable(path string) error {
 
 func lookupSafe(name string) (string, error) {
 	for _, dir := range safePathDirs() {
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate, nil
+		for _, candidate := range executableCandidates(name) {
+			path := filepath.Join(dir, candidate)
+			if info, err := os.Stat(path); err == nil && isExecutableFile(info) {
+				return path, nil
+			}
 		}
 	}
 	return "", fmt.Errorf("%s not found", name)
 }
 
-func safePathDirs() []string {
+func pathKey(p string) string {
 	if runtime.GOOS == "windows" {
-		return nil
+		return strings.ToLower(filepath.Clean(p))
 	}
-	return strings.Split(safePATH, ":")
+	return filepath.Clean(p)
 }
 
 func cleanRelPath(rel string, allowRoot bool) (string, error) {
@@ -404,7 +418,7 @@ func cleanRelPath(rel string, allowRoot bool) (string, error) {
 	if len(rel) > 4096 {
 		return "", denied("path is too long")
 	}
-	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
+	if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" || isRootedPath(rel) {
 		return "", denied("absolute paths are not allowed")
 	}
 	clean := filepath.Clean(rel)
