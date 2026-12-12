@@ -1,14 +1,18 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23）
 
-> 日期：2026-12-12 · 分支：P8 `p8-bench-regression`，P11 `p11-sandbox-bench`，
-> P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23）· 分支：P8 `p8-bench-regression`，
+> P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
+> P23 `p23-perf-profile-iter`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
-> P18 被测版本为 v0.8.0 `4e02fb6`
+> P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
-> P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景。
-> **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）。**
-> P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10。
+> P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
+> P23 补全启动延迟与取消延迟并做一处 WAL 调优。
+> **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）。**
+> P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
+> P23 的启动/吞吐/取消完整 profile 见 §11。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -693,7 +697,198 @@ TRIALS=5 OUT=/tmp/opencode/p18-bench bench/regression/run.sh
 
 ---
 
-## 11. 变更记录
+## 11. P23：启动 / 吞吐 / 取消完整 profile（2026-12-13）
+
+> 分支 `p23-perf-profile-iter`（从 `origin/main` `83a66b6` 新建）· 被测代码为
+> `83a66b6` 加上本轮唯一的运行时改动（WAL autocheckpoint，见 §11.4）。
+> 主机：12th Gen Intel i7-12700，Linux，ext4；测量期间根分区 **100% 使用、
+> 剩余不足 1 GiB**，`fsync` 实测 40–976 ms，系统负载 5–9。共享主机因此呈明显的
+> 快/慢双相；绝对数字不能与正常磁盘直接比较。本轮所有结论都来自同一轮内
+> baseline/optimized **配对交替**测量，报告轮间中位数与配对比值。
+
+### 11.1 方法
+
+`bench/regression` 新增两种模式（仍是只依赖标准库的外部 HTTP 压测器）：
+
+- `-mode startup`：从 `exec` 到 `/v1/healthz` 返回 200 记为 `startup_ms`；
+  `SIGTERM` 到进程退出记为 `shutdown_ms`。默认每次新 data dir（fresh DB），
+  `-reuse-dir` 复用同一 data dir（warm DB）。
+- `-mode cancel`：mock provider 每 10 ms 输出一个 delta、共 120 个；等 session
+  进入 `running` 后 `POST /v1/sessions/{id}/cancel`。`cancel_ms` 是请求本身耗时，
+  `cancel_to_idle_ms` 是从发起 cancel 到 session 不再处于 `running` 的耗时
+  （2 ms 轮询）。
+- `-reuse-dir` 同时用于 startup 的 warm 场景。
+
+其余场景沿用既有方法：create-64（64 个会话 / 16 并发，5 trials）、create-2000
+（2000 个会话 / 16 并发，2 trials）、stream-1/8/32（每会话一个 turn，mock
+provider 20 delta × 2 ms、首 delta 前 10 ms）。TTFT = submit → 第一个
+`message.delta`，turn = submit → `turn.finished`。
+
+轮次：startup 3 轮 × 10 trials；create-64 8 轮 × 5；create-2000 4 轮 × 2；
+stream-1 3 轮 × 5；stream-8 8 轮 × 5；stream-32 4 轮 × 3；cancel 8 轮 × 10。
+每轮内 baseline/optimized 相邻运行并交换先后顺序；表中数字是“每轮先对本轮
+各 trial 取指标中位数，再对轮次取中位数”。
+
+### 11.2 基线 profile 与最差 3 项
+
+| 排名 | 场景 | 基线指标 |
+|---:|---|---|
+| 1 | create-2000 / create-64 | P95 54.9 / 49.7 ms；吞吐 766 / 1041 creates/s |
+| 2 | stream-32 | TTFT P50 194.4 ms、turn P50 300.2 ms、吞吐 99.4 turns/s |
+| 3 | fresh startup | P50 61.6 ms（warm 18.9 ms）；shutdown 21.9 ms |
+
+作为对照，取消延迟是全场最好的一项：`cancel_ms` P50 0.68 ms，
+`cancel_to_idle` P50 0.94 ms。
+
+完整基线（轮间中位数）：
+
+| 场景 | 指标 | baseline `83a66b6` |
+|---|---|---:|
+| startup fresh | startup P50 / shutdown P50 | 61.6 / 21.9 ms |
+| startup warm | startup P50 / shutdown P50 | 18.9 / 11.6 ms |
+| create-64 | create P50 / P95 | 3.74 / 49.71 ms |
+| create-64 | 吞吐 P50 | 1041 creates/s |
+| create-2000 | create P50 / P95 | 3.50 / 54.91 ms |
+| create-2000 | 吞吐 P50 | 766 creates/s |
+| stream-1 | TTFT / turn P50 | 19.78 / 66.98 ms |
+| stream-8 | TTFT / turn P50 | 18.94 / 62.86 ms |
+| stream-8 | 吞吐 P50 | 124.1 turns/s |
+| stream-32 | TTFT / turn P50 | 194.41 / 300.22 ms |
+| stream-32 | 吞吐 P50 | 99.4 turns/s |
+| cancel | cancel / cancel_to_idle P50 | 0.68 / 0.94 ms |
+
+> stream-1 的 TTFT/turn 包含 mock provider 固定的 10 ms 首延迟与 38 ms delta
+> 间隔，服务端开销约 3 / 19 ms。stream-32 的退化不是 provider 变慢，而是
+> 32 个 worker 的 claim/审计/消息写共享一个 SQLite 写连接。
+
+### 11.3 根因
+
+1. **WAL 自动 checkpoint 落在唯一的写连接上。** SQLite 默认
+   `wal_autocheckpoint=1000` 页（约 4 MiB）。每写满 1000 页，SQLite 在**当前写
+   连接**上执行 checkpoint：fsync WAL、把页拷回主库、再 fsync。create 每次请求
+   有 3 个写事务（session INSERT + `api.request` 审计 + `session.create` 审计），
+   stream 每个 turn 还有更多审计/消息写，所以突发流量会很快触发 checkpoint。
+   在正常磁盘上这一停顿很小；本机根分区写满后单次 fsync 可达数百 ms，表现为
+   P50/P95 双峰和偶发秒级尖刺。
+2. **同一份代码在 tmpfs 上的对照**（create-64，16 并发，5 trials）：ext4
+   P95 98.0 ms / 580 creates/s，tmpfs P95 4.95 ms / 4422 creates/s。HTTP/JSON
+   与 Go 侧没有变化，差异全部来自落盘。
+3. **fresh startup 的耗时拆解**（临时插桩，代表性一轮）：`config` 0.3 ms、
+   `store.Open` 22–45 ms、`Migrate` 9.5 ms、token 0.06 ms、engine/API 0.3 ms、
+   `listen` 0.08 ms；再叠加进程启动与 health 轮询。`store.Open` 在 fresh data dir
+   上要创建主库、WAL/SHM 并完成 WAL 转换，`Migrate` 要执行 10 张表/索引的 DDL；
+   两者都是文件系统与 DDL 解析成本，没有 HTTP 层热点。
+
+### 11.4 改动
+
+`internal/store/store.go`：把 `wal_autocheckpoint` 从默认 1000 页提高到 4096 页
+（约 16 MiB）。不改 `journal_mode=WAL` / `synchronous=NORMAL` / 单写连接模型，
+公开 API 与一致性语义不变；只改变 checkpoint 的频率。
+
+取舍：checkpoint 次数约降为 1/4，交互式突发（几十到几百次写）通常完全不再触发
+checkpoint；持续大量写入时仍会 checkpoint，但单次更大，因此**持续 create 的 P95
+会变高**（见 §11.5）。WAL 上限从约 4 MiB 提到约 16 MiB，恢复时间仍远小于一次
+正常启动。
+
+### 11.5 前后对照
+
+| 场景 | 指标 | baseline | optimized | 配对比值（轮间中位数） |
+|---|---|---:|---:|---:|
+| startup fresh | startup P50 | 61.63 ms | 62.41 ms | 0.98（噪声） |
+| startup warm | startup P50 | 18.94 ms | 23.07 ms | 1.10（噪声，轮间 0.41–1.22） |
+| create-64 | create P50 | 3.74 ms | 3.34 ms | **0.89** |
+| create-64 | create P95 | 49.71 ms | 5.09 ms | **0.10** |
+| create-64 | 吞吐 P50 | 1041 creates/s | 4597 creates/s | **4.45×** |
+| create-2000 | create P50 | 3.50 ms | 3.07 ms | **0.88** |
+| create-2000 | create P95 | 54.91 ms | 117.87 ms | **2.14×（变差）** |
+| create-2000 | 吞吐 P50 | 766 creates/s | 1188 creates/s | **1.56×** |
+| stream-1 | TTFT / turn P50 | 19.78 / 66.98 ms | 19.44 / 65.93 ms | 0.98 / 0.98 |
+| stream-8 | TTFT / turn P50 | 18.94 / 62.86 ms | 18.66 / 62.31 ms | 0.99 / 1.00 |
+| stream-8 | 吞吐 P50 | 124.1 turns/s | 125.5 turns/s | 1.01 |
+| stream-32 | TTFT P50 | 194.41 ms | 146.91 ms | **0.77** |
+| stream-32 | turn P50 | 300.22 ms | 203.85 ms | **0.69** |
+| stream-32 | 吞吐 P50 | 99.4 turns/s | 134.3 turns/s | **1.32×** |
+| cancel | cancel P50 | 0.68 ms | 0.67 ms | 0.99 |
+| cancel | cancel_to_idle P50 | 0.94 ms | 0.92 ms | 0.98 |
+
+解读：
+
+- **create-64 是最大收益**：64 次 create 的 WAL 增量低于 4096 页，基线会撞上
+  checkpoint、优化后不会；P95 从约 50 ms 降到约 5 ms，吞吐约 4.4 倍。P50 只降
+  约 11%，说明收益主要在长尾。
+- **stream-32 同步改善**：32 个会话的 claim/审计/消息写把 WAL 推过 1000 页，
+  基线频繁 checkpoint；TTFT -23%、turn -31%、吞吐 +32%。
+- **持续 create-2000 的 P95 变差**（约 55 → 118 ms）：4096 页的 checkpoint 更少
+  但更大，单次停顿更长。P50 与吞吐仍是净收益（吞吐 1.56×，配对轮次 1.0–2.1×），
+  且另一次测量中基线出现过 1.5 s 级尖刺。若未来以批量创建为主，应改用异步/
+  后台 checkpoint，而不是继续调大阈值。
+- **stream-1/8、cancel、startup 在噪声内**，没有回退；取消延迟仍在亚毫秒级。
+
+### 11.6 未采纳的改动
+
+- **把待执行迁移合并到一个事务**（3 次提交 → 1 次）：store 级探针显示
+  `Migrate` 9.1 ms vs 9.2 ms，端到端 fresh startup 也在噪声内；同时会把
+  “每个迁移一个事务”的既有失败语义改成整批原子，收益不足，未保留。
+- **`cache_size(-8000)`（2 MiB → 8 MiB）**：stream-32 TTFT 配对中位数 -6%、
+  吞吐 +5%，create 无变化，落在本机噪声内，且增加常驻内存；未保留。
+- **减少每请求审计写事务 / 后台 checkpoint**：这是把 create 拉回 v0.4.0 水平
+  （§10.2）的正解，但会改动一致性/生命周期语义，属于独立工作项。
+
+### 11.7 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+go build -o /tmp/opencode/p23-bin/agent-runtime ./cmd/agent-runtime
+go build -o /tmp/opencode/p23-bin/bench-regression ./bench/regression
+
+# startup（fresh / warm）
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode startup -trials 10 -cap-mode ga -max-concurrent-sessions 8 \
+  -per-client-sessions 0 -per-client-requests 0
+# 先跑一次上面的命令（或任意 startup 测量）让 data dir 落库，再测 warm：
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode startup -trials 10 -reuse-dir /tmp/opencode/p23-warm \
+  -cap-mode ga -max-concurrent-sessions 8 \
+  -per-client-sessions 0 -per-client-requests 0
+
+# 吞吐
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode create -sessions 64 -concurrency 16 -trials 5 \
+  -cap-mode ga -max-concurrent-sessions 64 \
+  -per-client-sessions 0 -per-client-requests 0
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode create -sessions 2000 -concurrency 16 -trials 2 \
+  -cap-mode ga -max-concurrent-sessions 2000 \
+  -per-client-sessions 0 -per-client-requests 0
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode stream -sessions 32 -trials 3 \
+  -cap-mode ga -max-concurrent-sessions 32 \
+  -per-client-sessions 0 -per-client-requests 0
+
+# 取消
+/tmp/opencode/p23-bin/bench-regression -bin /tmp/opencode/p23-bin/agent-runtime \
+  -mode cancel -trials 10 -deltas 120 -delay-ms 10 -first-delay-ms 10 \
+  -cap-mode ga -max-concurrent-sessions 8 \
+  -per-client-sessions 0 -per-client-requests 0
+
+# store 基线微基准（fresh / warm open + migrate）
+go test -run '^$' -bench 'Benchmark(Fresh|Warm)OpenMigrate' -benchtime 10x ./internal/store
+```
+
+对照测量时，分别用 `origin/main` 与改动后的源码构建两个二进制，按轮次交替
+运行并将 `-json-out` 的 `metrics_median` 按轮取中位数。
+
+---
+
+## 12. 变更记录
+
+- **P23（2026-12-13）**：补全启动延迟、请求吞吐、取消延迟的完整 profile；新增
+  `bench/regression` 的 `startup`/`cancel` 模式与 `-reuse-dir`，以及 store 的
+  fresh/warm open 微基准。定位 create 长尾与 stream-32 退化的共同根因是单写
+  连接上的 WAL checkpoint，将 `wal_autocheckpoint` 1000 → 4096 页：create-64
+  P95 约 50 → 5 ms、吞吐约 4.4×；stream-32 TTFT -23%、turn -31%、吞吐 +32%。
+  持续 create-2000 的 P95 由约 55 升到约 118 ms（checkpoint 更大更少），但
+  P50 与吞吐仍改善；启动与取消无回退。详见 §11。
 
 - **P19（2026-12-13）**：GA hardening 的负载回归。新增混合 body 的幂等并发
   （create 32 并发、turn 16 并发）、10 会话并发取消（running + queued）、流式

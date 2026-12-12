@@ -127,6 +127,12 @@ func buildDSN(path string) (dsn, resolved string, inMemory bool, err error) {
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	// Checkpoint less often than SQLite's 1000-page default. A checkpoint
+	// fsyncs the WAL and copies its pages back into the database on the single
+	// writer connection, which shows up as a latency spike for every request
+	// queued behind it. 4096 pages (~16 MiB) is still small enough to keep
+	// recovery bounded while making those spikes ~4x rarer.
+	q.Add("_pragma", "wal_autocheckpoint(4096)")
 	u.RawQuery = q.Encode()
 	return u.String(), abs, false, nil
 }
