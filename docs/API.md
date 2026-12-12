@@ -14,10 +14,10 @@
 > 推送 `tool.started` / `tool.finished`，正常结束推送 `turn.finished`；`POST /cancel`
 > 会把取消传播到 running turn 的 provider context，并取消所有 queued turn。
 > P3 进一步补齐 provider_calls usage 记账、会话/工具生命周期审计与工具循环 e2e。
-> 事件与取消的端到端说明见 [`docs/streaming.md`](./streaming.md)。文中仍标 **「建议」**
-> 的地方是 DESIGN 未固定、由本文补充的契约。
+> 事件与取消的端到端说明见 [`docs/streaming.md`](./streaming.md)。本文档已按 v0.8.0
+> 实现同步；仍标「建议」的地方仅为客户端使用建议，不是未定契约。
 
-### 1.0 实现状态（P7 GA）
+### 1.0 实现状态（P22 · v0.8.0 GA）
 
 | 能力 | 状态 |
 |---|---|
@@ -39,6 +39,7 @@
 | 多 token / 多客户端身份 | ✅ `client_id:token`，热加载，常量时间比较 |
 | 每客户端请求与会话并发配额 | ✅ `429 client_quota_exceeded` / 引擎排队 |
 | SSE 断点续传边界 | ✅ `Last-Event-ID` / `after_event_id` / 截断提示 |
+| P21 失败路径契约 | ✅ provider / tools / session / store / engine 超时与恢复用例 |
 
 ---
 
@@ -160,11 +161,11 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 情况 | 行为 |
 |---|---|
 | 同 key + 同 method/path + 同 body | 返回首次响应（状态码与 body 相同） |
-| 同 key + 不同 body | `409`（建议 `idempotency_conflict`） |
+| 同 key + 不同 body | `409 idempotency_conflict` |
 | 未带 key | 不保证幂等，正常处理 |
 
 - key 的作用域是 method + path；同一 key 不能跨端点复用。
-- 保留时间 **建议** 24 小时（schema `idempotency_keys.expires_at` 已预留）。
+- 保留时间 24 小时（`idempotencyTTL`）；过期后同 key 按新请求处理。
 - 幂等命中不应重复入队 turn，也不应重复产生副作用。
 - 并发同 key 同 body 在进程内由单飞合并为一次执行；跨进程由 SQLite pending
   预留保证只有一个 handler 能执行，其他请求等待后复用首个响应。
@@ -183,9 +184,12 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | `GET /v1/sessions/{id}/messages` | `limit`、`after_seq` | 按 `seq` 升序，用于断线补齐 |
 | `GET /v1/sessions/{id}/audit` | `limit`、`after_seq` | 按审计链 `seq` 升序 |
 
-- `limit` 默认 50，最大 200（sessions 已由 `session.Manager` 限制；其余端点 **建议**一致）。
-- 列表响应包封 **建议** 为 `{"<plural>": [...], "next_after": ...}`；DESIGN 未固定，
-  W-15 需要在实现前确认（见差距清单 GAP-16）。
+- `GET /v1/sessions` 的 `limit` 默认 50、最大 200（由 `session.Manager` 套用）。
+- `turns`/`messages`/`audit` 的 `limit` 可选；省略或 `<= 0` 表示不限制，返回全部匹配行。
+  生产客户端应显式传 `limit` 分页，避免一次拉取过多历史。
+- 列表响应包封为 `{"sessions": [...]}` / `{"turns": [...]}` / `{"messages": [...]}` /
+  `{"events": [...]}`；仅当请求显式传了 `limit` 且本页恰好装满时才返回
+  `next_after` / `next_after_seq`。字段省略表示没有下一页。
 
 ### 3.3 状态码约定
 
@@ -216,6 +220,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 |---|---|---|
 | `unauthorized` | 401 | token 缺失/错误 |
 | `invalid_request` | 400 | JSON、字段、分页参数错误 |
+| `bad_request` | 400 | SSE `Last-Event-ID` / `after_event_id` 非法 |
 | `payload_too_large` | 413 | 超过请求体上限 |
 | `session_not_found` | 404 | DESIGN §4.9 示例 |
 | `turn_not_found` | 404 | turn 不存在 |
@@ -261,7 +266,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 存活检查，不查询 DB。
 
-- **200**，建议 body：`{"status":"ok"}`
+- **200**，body：`{"status":"ok"}`
 - 不做依赖检查；依赖诊断用 `agent-runtime doctor`。
 
 ### 4.2 `GET /v1/version`
@@ -296,8 +301,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 }
 ```
 
-- `provider`、`model`、`workspace`：**建议必填**（当前 `session.Manager.Create` 会校验非空）。
-  若 W-15 决定从配置补默认值，需要同步更新契约测试与本文。
+- `provider`、`model`、`workspace`：**必填**；缺失或空值返回 `400 invalid_request`。
 - `title`、`system_prompt`、`metadata`：可选。
 
 响应 **201 Created**（DESIGN 示例）：
@@ -324,7 +328,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 查询参数：`status`、`limit`、`after`。
 
-- **200**，响应包封建议：
+- **200**，响应包封：
 
 ```json
 {
@@ -334,13 +338,13 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 ```
 
 - `next_after` 为空或省略表示没有下一页。
-- 排序 **建议** 按 `updated_at` 倒序、`id` 倒序打破平局（与 `session.Manager.List` 一致）。
+- 排序按 `updated_at` 倒序、`id` 倒序打破平局（与 `session.Manager.List` 一致）。
 
 ### 4.5 `GET /v1/sessions/{id}`
 
 会话详情 + usage 汇总。
 
-- **200**：创建响应的字段，外加 **建议**：
+- **200**：创建响应的字段，外加：
 
 ```json
 {
@@ -383,8 +387,8 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 轮次列表。
 
-- **200**，响应包封建议：`{"turns":[...],"next_after_seq":N}`。
-- turn 字段（建议）：`id`、`seq`、`status`、`input`、`finish_reason`、`error_code`、
+- **200**，响应包封：`{"turns":[...],"next_after_seq":N}`。
+- turn 字段：`id`、`seq`、`status`、`input`、`finish_reason`、`error_code`、
   `error_message`、`queued_at`、`started_at`、`finished_at`。
 - **404** `session_not_found`。
 
@@ -392,8 +396,8 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 消息列表，按 `seq` 升序；`after_seq` 用于断线重连补齐。
 
-- **200**，响应包封建议：`{"messages":[...],"next_after_seq":N}`。
-- message 字段（建议）：`id`、`turn_id`、`seq`、`role`、`content`、`name`、
+- **200**，响应包封：`{"messages":[...],"next_after_seq":N}`。
+- message 字段：`id`、`turn_id`、`seq`、`role`、`content`、`name`、
   `tool_call_id`、`tool_calls[]`、`created_at`。
 - 工具消息组完整性由服务端保证（DESIGN §9.5）；孤立 tool call 会在上下文中补合成结果，
   但历史查询仍返回已持久化内容。
@@ -413,7 +417,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 | 在保留窗口内 | 严格按 id 升序回放所有 `> after` 的事件 |
 | 早于保留窗口 | 回放仍保留的事件，并设置 `X-SSE-Replay-Truncated: true`；用 `GET /messages?after_seq=` 补齐缺口 |
 | 大于当前最大 id | 视为不同会话/恢复后的未来 id，设置截断头且不回放 |
-| 负数 / 非整数 | `400 invalid_request` |
+| 负数 / 非整数 | `400 bad_request` |
 
 响应头：
 
@@ -504,7 +508,8 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 会话审计分页。
 
 - **200**，响应包封：`{"events":[...],"next_after_seq":N}`。
-- event 字段：`seq`、`ts`、`actor`、`action`、`outcome`、`target`、`detail`。
+- event 字段：`seq`、`ts`、`session_id`、`turn_id`、`tool_call_id`、`actor`、`action`、
+  `outcome`、`target`、`detail`；关联 ID 为空时省略。
 - `detail` 已脱敏；**任何情况下不得包含凭据值**。
 
 ### 4.13 `GET /v1/audit/verify`
@@ -517,7 +522,7 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 {"ok": true, "checked": 42, "broken_seq": 0, "reason": ""}
 ```
 
-- 字段名 **建议** 与 `audit.VerifyResult` 对应；`broken_seq`/`reason` 仅在 `ok=false` 时有意义。
+- 字段名与 `audit.VerifyResult` 对应；`broken_seq`/`reason` 仅在 `ok=false` 时有意义。
 - 哈希链只能证明“未被原地篡改”，不能发现尾部截断（DESIGN §4.7、开放问题 6）。
 
 ---
@@ -606,10 +611,16 @@ go test ./internal/api -run Contract -v
 | `TestContractIdempotentTurnConflictDoesNotEnqueue` | §3.1 | turn 冲突返回 409 且不重复入队；同请求重放 202 |
 | `TestContractIdempotencyConcurrentConflictResponse` | §3.1 | 并发不同 body 同 key：恰好 1 个 201，其余 409 且错误体一致 |
 | `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
+| `TestContractErrorCodes` | §3.4 | 文档中的错误码与 HTTP 状态/可重试标志一致 |
+
+非 `Contract` 前缀的门禁用例（同样随 `go test ./...` 执行）覆盖多客户端身份与配额
+（`TestMulticlientSessionsCarryClientIdentity`、`TestPerClientRequestQuota`）、跨进程幂等预留
+（`TestIdempotentReservationAcrossServers`）、事件 hub 边界（`TestEventHubResumeBoundaries`）
+以及 tracekit 关联（`TestTracekitIntegrationKeyEvents`）。
 
 ---
 
-## 8. 已定稿 / 待补齐
+## 8. 已定稿契约（按工作包）
 
 **P3 已定稿（实现与契约测试一致）：**
 

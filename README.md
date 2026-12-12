@@ -9,7 +9,8 @@
 
 1. **单二进制**：无 Python/Node 依赖，scp 过去就能跑
 2. **工具沙箱**：工具调用跑在受控环境（工作区白名单、命令过滤、资源限额）
-3. **凭据代理**：agent 永远拿不到明文密钥——通过本地 vault 代理按授权取用（对接 nexus vault）
+3. **凭据代理（规划）**：目标是由本地 vault 按授权发放短期租约，agent 不直接持有明文密钥；
+   当前 provider key 仍通过环境变量注入，工具侧租约/egress 尚未接入（见 docs/DESIGN.md §4.6）。
 4. **会话持久化**：会话/工具调用历史落盘，可续跑、可回放（借鉴 platoon 的录制回放思想）
 5. **审计**：每次工具调用、凭据取用都有结构化日志
 6. **编排**：暴露 HTTP API，接受上层（nexus/人）派发的任务
@@ -154,7 +155,6 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 沙箱产品验收记录：[`docs/sandbox-acceptance.md`](docs/sandbox-acceptance.md)
-- 性能回归基准：[`docs/benchmarks.md`](docs/benchmarks.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
 - 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
 - 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
