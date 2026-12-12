@@ -89,6 +89,11 @@ data: {"turn_id":"turn_x","status":"completed","finish_reason":"stop","at":"..."
 
 心跳仍为注释行（`: keepalive`），客户端应忽略。
 
+订阅者的实时缓冲不小于回放窗口（256 条）：重连时 handler 先写回放事件，期间新发布的
+事件会先进入缓冲，因此只要事件仍在回放窗口内，就不会因为“回放尚未写完”而丢失。
+超出窗口的突发仍按慢客户端处理，可用 `Last-Event-ID` 重连或 `/messages?after_seq=`
+补齐。
+
 断线重连示例：
 
 ```bash
@@ -137,9 +142,13 @@ POST /v1/sessions/{id}/cancel
 - 模型调用可重试错误（429/5xx/超时）由 provider 内部重试；一旦开始流式输出则不再
   重试整个请求，中断按 `failed`/`cancelled` 处理。
 - 取消与 worker 领取并发时不会漏取消：`engine.Cancel` 先递增 session generation 并
-  阻止 dispatcher 启动新 worker，再循环取消 running/queued turn；旧 worker 在
-  `ClaimNextTurn` 返回后会检查 generation，把刚领到的 turn 直接落盘为 `cancelled`。
-  API 返回前会等待旧 worker 退出，因此 `cancelled_turns` 覆盖 running 与 queued。
+  阻止 dispatcher 启动新 worker，再循环取消 running/queued turn；循环会一直观察到
+  该 session 的 worker 退出，覆盖 `ClaimNextTurn` 已成功但 `runningTurn` 尚未注册的
+  窗口。旧 worker 在 `ClaimNextTurn` 返回后会检查 generation，把刚领到的 turn 直接
+  落盘为 `cancelled`。API 返回前会等待旧 worker 退出，因此 `cancelled_turns` 覆盖
+  running 与 queued。
+- 提交 turn 时 `turn.started(status=queued)` 由 `engine.Submit` 在唤醒 dispatcher
+  之前同步发布，worker 的 `status=running` 不可能反超；并发提交时事件 id 顺序稳定。
 - 流式响应异常会归一化为 `provider.Error`：非 2xx、`200 + application/json`、SSE
   内嵌 `error` 对象、非法 SSE、流在 `finish_reason`/`[DONE]` 前结束分别映射到
   `auth`/`rate_limit`/`server`/`timeout`/`unavailable`/`bad_request` 等类别；在首个

@@ -210,6 +210,9 @@ func (s *Server) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		turnID, pos = res.TurnID, res.QueuePosition
+		// engine.Submit publishes turn.started(status=queued) before waking
+		// the worker, so the SSE sequence stays ordered. Do not publish a
+		// second queued event here.
 	} else {
 		turn, err := s.deps.Sessions.EnqueueTurn(r.Context(), sessionID, req.Input)
 		if err != nil {
@@ -218,16 +221,15 @@ func (s *Server) handleSubmitTurn(w http.ResponseWriter, r *http.Request) {
 		}
 		turnID = turn.ID
 		pos, _ = s.deps.Sessions.QueuePosition(r.Context(), sessionID, turn.ID)
+		s.events.publish(sessionID, sseEvent{
+			Event: "turn.started",
+			Data: map[string]any{
+				"turn_id": turnID,
+				"status":  "queued",
+				"at":      s.now().Format(time.RFC3339Nano),
+			},
+		})
 	}
-
-	s.events.publish(sessionID, sseEvent{
-		Event: "turn.started",
-		Data: map[string]any{
-			"turn_id": turnID,
-			"status":  "queued",
-			"at":      s.now().Format(time.RFC3339Nano),
-		},
-	})
 	s.writeJSON(w, http.StatusAccepted, map[string]any{
 		"turn_id":        turnID,
 		"status":         "queued",

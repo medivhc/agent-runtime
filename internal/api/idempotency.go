@@ -239,15 +239,31 @@ func (s *Server) idempotent(next http.HandlerFunc) http.HandlerFunc {
 		// same key must reach the storage reservation, which decides the 409
 		// without running a second handler.
 		flightKey := key + "\x00" + r.Method + "\x00" + r.URL.Path + "\x00" + hash
-		res, _ := s.idemFlights.do(r.Context(), flightKey, func() idemResult {
-			return s.serveIdempotent(r, key, hash, next)
-		})
-		// Joined callers still get the normal api.request audit event. Do not
-		// emit an idempotency.replay event per follower: that would serialize
-		// N SQLite writes and give back the singleflight latency win. Callers
-		// that find an already-completed record outside the flight still audit
-		// the replay in serveIdempotent.
-		s.writeIdemResult(w, res)
+		for {
+			res, _ := s.idemFlights.do(r.Context(), flightKey, func() idemResult {
+				out := s.serveIdempotent(r, key, hash, next)
+				if r.Context().Err() != nil {
+					// The request that led this flight went away (client
+					// disconnect or timeout). Its aborted response must not
+					// be shared with followers whose connections are still
+					// healthy; mark it silent so they retry as a new leader.
+					return idemResult{silent: true}
+				}
+				return out
+			})
+			if res.silent && r.Context().Err() == nil {
+				// We joined a flight whose leader was cancelled. Retry
+				// instead of returning an empty 200 to a live caller.
+				continue
+			}
+			// Joined callers still get the normal api.request audit event. Do
+			// not emit an idempotency.replay event per follower: that would
+			// serialize N SQLite writes and give back the singleflight
+			// latency win. Callers that find an already-completed record
+			// outside the flight still audit the replay in serveIdempotent.
+			s.writeIdemResult(w, res)
+			return
+		}
 	}
 }
 

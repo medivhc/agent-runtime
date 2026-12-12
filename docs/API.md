@@ -168,6 +168,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 - 幂等命中不应重复入队 turn，也不应重复产生副作用。
 - 并发同 key 同 body 在进程内由单飞合并为一次执行；跨进程由 SQLite pending
   预留保证只有一个 handler 能执行，其他请求等待后复用首个响应。
+- 若单飞的 leader 请求被客户端断开或超时，其取消结果不会返回给仍在等待的 follower：
+  连接仍存活的 follower 会重试并成为新的 leader（或复用已完成的响应），不会收到空
+  响应。
 
 ### 3.2 分页
 

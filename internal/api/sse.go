@@ -58,7 +58,12 @@ func (h *eventHub) subscribe(sessionID string, afterID int64) (<-chan sseEvent, 
 
 	id := h.nextSub
 	h.nextSub++
-	sub := &sseSubscriber{sessionID: sessionID, ch: make(chan sseEvent, 32)}
+	// The live buffer must be at least as large as the replay window. A
+	// reconnecting client first drains the replayed events while new events
+	// are being published; a 32-slot buffer could drop the tail of a burst
+	// that is still present in history, leaving a gap in an otherwise
+	// complete reconnect. Events beyond the replay window remain best-effort.
+	sub := &sseSubscriber{sessionID: sessionID, ch: make(chan sseEvent, sseHistoryLimit)}
 	h.subs[id] = sub
 
 	var (
