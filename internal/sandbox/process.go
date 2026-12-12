@@ -22,6 +22,24 @@ const (
 	defaultOutputLimit    = 1 << 20
 )
 
+// processTree is the platform-specific containment boundary for one command.
+// Linux/Unix use a process group; Windows uses a Job Object plus a restricted
+// token (see process_windows.go).
+type processTree interface {
+	// configure applies platform attributes to cmd before Start.
+	configure(cmd *exec.Cmd)
+	// attach finishes containment after Start and before the command runs
+	// freely (on Windows it assigns the Job Object and resumes a suspended
+	// primary thread).
+	attach(proc *os.Process) error
+	// stop terminates the process tree on timeout or cancellation.
+	stop(grace time.Duration, done <-chan struct{})
+	// cleanup kills background children after the leader exits.
+	cleanup()
+	// close releases platform handles.
+	close()
+}
+
 // Run executes one command under the process policy.
 func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	if ctx == nil {
@@ -70,6 +88,12 @@ func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	argv := append([]string(nil), spec.Argv...)
 	argv[0] = resolved
 
+	tree, err := newProcessTree(spec.Limits)
+	if err != nil {
+		return Result{}, fmt.Errorf("sandbox: prepare process containment: %w", err)
+	}
+	defer tree.close()
+
 	var (
 		cmd       *exec.Cmd
 		specRead  *os.File
@@ -109,7 +133,7 @@ func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 		// The helper reads the spec from fd 3 and reports setup failures on
 		// fd 4. Both pipes are CLOEXEC on the target after exec.
 		cmd.ExtraFiles = []*os.File{specRead, errWrite}
-		cmd.Env = []string{"PATH=" + safePATH}
+		cmd.Env = []string{"PATH=" + pathEnvValue()}
 	} else {
 		cmd = exec.Command(resolved, argv[1:]...)
 		cmd.Env = env
@@ -121,7 +145,7 @@ func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	stderr := newCappedBuffer(maxOutput)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	setSysProcAttr(cmd)
+	tree.configure(cmd)
 
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -129,6 +153,14 @@ func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 		closeIfSet(errRead)
 		closeIfSet(errWrite)
 		return Result{}, fmt.Errorf("sandbox: start %s: %w", argv[0], err)
+	}
+	if err := tree.attach(cmd.Process); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		closeIfSet(specRead)
+		closeIfSet(errRead)
+		closeIfSet(errWrite)
+		return Result{}, fmt.Errorf("sandbox: contain %s: %w", argv[0], err)
 	}
 	closeIfSet(specRead)
 	closeIfSet(errWrite)
@@ -148,15 +180,15 @@ func (r *ProcessRunner) Run(ctx context.Context, spec Spec) (Result, error) {
 	case <-done:
 	case <-ctx.Done():
 		killed = true
-		stopGroup(cmd, grace, done)
+		tree.stop(grace, done)
 		<-done
 	case <-timer.C:
 		timedOut = true
 		killed = true
-		stopGroup(cmd, grace, done)
+		tree.stop(grace, done)
 		<-done
 	}
-	cleanupGroup(cmd)
+	tree.cleanup()
 
 	helperMessage := readHelperError(errRead)
 	if helperMessage != "" {

@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'w**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # go.mod uses `replace medivhc/tracekit => ../tracekit`.
+      - name: Checkout tracekit
+        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Test (race, linux only)
+        if: matrix.os == 'ubuntu-latest'
+        run: go test -race -count=1 ./...
+
+  cross:
+    name: Cross-compile (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+          - { goos: android, goarch: arm64 }
+          - { goos: linux, goarch: arm64 }
+    env:
+      CGO_ENABLED: "0"
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Checkout tracekit
+        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # Builds every test binary for the target without executing it on the
+      # host. This keeps test-only build tags and imports honest.
+      - name: Compile tests
+        run: go test -exec=/bin/true -count=1 ./...
+
+  no-cgo:
+    name: Guarantee CGO_ENABLED=0
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Checkout tracekit
+        run: git clone --depth 1 https://github.com/medivhc/tracekit.git ../tracekit
+
+      - name: Reject cgo in the dependency graph
+        run: |
+          deps="$(go list -deps ./...)"
+          if printf '%s\n' "$deps" | grep -qx 'C'; then
+            echo "::error::cgo dependency detected with CGO_ENABLED=0"
+            exit 1
+          fi
+          echo "no cgo dependency"

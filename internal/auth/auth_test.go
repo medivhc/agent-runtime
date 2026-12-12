@@ -3,6 +3,7 @@ package auth
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,10 @@ func TestEnsureCreatesAndValidatesTokenFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %04o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("mode = %04o, want 0600", got)
+		}
 	}
 	again, err := Ensure(path)
 	if err != nil || again != token {
@@ -32,14 +35,16 @@ func TestEnsureCreatesAndValidatesTokenFile(t *testing.T) {
 		t.Fatalf("first line = %q, %v; want bare token", raw, err)
 	}
 
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Ensure(path); err == nil {
-		t.Fatal("Ensure accepted a token file with wide permissions")
-	}
-	if _, err := Load(path); err == nil {
-		t.Fatal("Load accepted a token file with wide permissions")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Ensure(path); err == nil {
+			t.Fatal("Ensure accepted a token file with wide permissions")
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatal("Load accepted a token file with wide permissions")
+		}
 	}
 }
 
@@ -125,20 +130,22 @@ func TestManagerReloadsAndFailsClosed(t *testing.T) {
 		t.Fatal("hot reload did not pick up the added token")
 	}
 
-	if err := os.Chmod(path, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := mgr.Authenticate(first); ok {
-		t.Fatal("authentication did not fail closed after permissions widened")
-	}
-	if err := mgr.LastError(); err == nil {
-		t.Fatal("LastError is nil after a failed reload")
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := mgr.Authenticate(first); !ok {
-		t.Fatal("authentication did not recover after permissions were fixed")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := mgr.Authenticate(first); ok {
+			t.Fatal("authentication did not fail closed after permissions widened")
+		}
+		if err := mgr.LastError(); err == nil {
+			t.Fatal("LastError is nil after a failed reload")
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := mgr.Authenticate(first); !ok {
+			t.Fatal("authentication did not recover after permissions were fixed")
+		}
 	}
 }
 

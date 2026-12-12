@@ -45,7 +45,7 @@ func run(args []string) error {
 	}
 
 	switch args[0] {
-	case "serve", "run", "replay", "doctor", "token":
+	case "serve", "run", "replay", "doctor", "token", "service":
 		if err := tracing.Init(tracing.FromEnv()); err != nil {
 			return err
 		}
@@ -60,6 +60,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "serve":
 		return runServe(args[1:])
+	case "service":
+		return runService(args[1:])
 	case "run":
 		return runOnce(args[1:])
 	case "replay":
@@ -83,17 +85,24 @@ func run(args []string) error {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|token|version> [flags]
+	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|token|service|version> [flags]
 
   serve    run the HTTP API and engine
   run      run one task in a workspace
   replay   replay a stored session transcript
   doctor   check database, vault and sandbox capabilities
   token    list, add, rotate or remove API tokens
+  service  install/uninstall/run as a Windows service
 `)
 }
 
 func runServe(args []string) error {
+	return serveWithContext(context.Background(), args)
+}
+
+// serveWithContext runs the HTTP API until ctx is cancelled. The Windows
+// service handler supplies a context it can cancel on SCM stop/shutdown.
+func serveWithContext(parent context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "path to config.json")
 	allowRemote := fs.Bool("allow-remote", false, "allow listening on a non-loopback address")
@@ -108,7 +117,7 @@ func runServe(args []string) error {
 		return fmt.Errorf("config: refusing non-loopback listen %q without --allow-remote", cfg.Listen)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	dataDir := config.ExpandHome(cfg.DataDir)
