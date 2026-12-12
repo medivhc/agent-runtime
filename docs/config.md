@@ -331,6 +331,9 @@ agent-runtime doctor --config config.json
 
 ### `version`
 
+打印构建元数据（版本、commit、构建时间）。发布构建由 `make build` 注入，本地
+
+
 ```bash
 agent-runtime version     # 打印编译版本，源码默认 dev
 ```

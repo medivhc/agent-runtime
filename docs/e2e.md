@@ -127,7 +127,32 @@ LIFECYCLE_AGENT_PORT=17419 LIFECYCLE_MOCK_PORT=17420 LIFECYCLE_DELAY=2s \
 
 它补上了进程内 harness 覆盖不到的部分：崩溃恢复事务、跨进程 turn 状态、重启后 token 复用。
 
-## 7. 与生产 smoke 的关系
+## 7. 一键验收（P6）
+
+[`examples/acceptance/run.sh`](../examples/acceptance/run.sh) 用真实二进制、真实
+HTTP/SSE 与 SQLite 跑完整的 `serve → API → SSE → audit`，并注入一次 SSE 断线：
+
+```bash
+bash examples/acceptance/run.sh
+# 或 make acceptance
+```
+
+流程：
+
+1. 构建 `agent-runtime`、mock provider、acceptance client
+2. 启动 `serve`，健康检查与 `/v1/version`
+3. 创建会话、订阅 SSE、提交 turn
+4. 收到首个 `message.delta` 后主动断开连接
+5. 等待 turn `completed`，用 `Last-Event-ID` 重连并校验事件 id 连续、文本无缺口
+6. 校验消息落盘、工作区文件、审计动作与 `/v1/audit/verify`
+7. 写出 `out/acceptance/acceptance-report.{json,md}`
+
+验收报告包含版本/commit/build_date、session/turn、SSE 首尾事件 id、断线前后事件数、
+重建文本，以及逐项 PASS/FAIL 表。详见
+[`examples/acceptance/README.md`](../examples/acceptance/README.md) 与
+[`docs/release.md`](./release.md)。
+
+## 8. 与生产 smoke 的关系
 
 进程内 e2e 不能替代真实 provider 的 smoke。发布前仍建议：
 

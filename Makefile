@@ -1,0 +1,48 @@
+SHELL := /bin/sh
+
+VERSION ?= $(shell cat VERSION)
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+GO ?= go
+BIN_DIR ?= bin
+BINARY ?= $(BIN_DIR)/agent-runtime
+LDFLAGS := -s -w \
+	-X github.com/medivhc/agent-runtime/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
+
+.PHONY: help build test contract vet fmt check quickstart acceptance release clean
+
+help:
+	@echo "targets: build test contract vet fmt check quickstart acceptance release clean"
+
+build:
+	@mkdir -p $(dir $(BINARY))
+	$(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/agent-runtime
+
+test:
+	$(GO) test ./... -count=1
+
+contract:
+	AGENT_RUNTIME_CONTRACT_STRICT=1 $(GO) test ./... -count=1
+
+vet:
+	$(GO) vet ./...
+
+fmt:
+	@files="$$(gofmt -l $$(find . -name '*.go' -not -path './out/*' -not -path './dist/*'))"; \
+	if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi
+
+check: fmt vet test
+
+quickstart:
+	bash scripts/quickstart.sh
+
+acceptance:
+	bash examples/acceptance/run.sh
+
+release:
+	bash scripts/release.sh
+
+clean:
+	rm -rf bin dist

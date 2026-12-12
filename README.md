@@ -44,46 +44,12 @@ SSE API。可跑在任意设备上，供人、脚本或上层编排器（例如 
 - SQLite 使用纯 Go 驱动 `modernc.org/sqlite`，无需 cgo。
 
 ```bash
-go build ./cmd/agent-runtime
-go test ./...
-go vet ./...
-```
-
-## 快速开始（无需 API key）
-
-```bash
-# 1) 构建
 go build -o agent-runtime ./cmd/agent-runtime
+./agent-runtime version
 
 # 2) 环境自检：配置、SQLite schema、token、工作区、provider、沙箱
 ./agent-runtime doctor
 
-# 3) 完整生命周期：session → tool call → cancel → 崩溃恢复 → 续跑
-bash examples/lifecycle/run.sh
-
-# 4) 流式 + 工具调用 demo（SSE + write_file + 审计）
-bash examples/demo/run.sh
-```
-
-两个脚本都在本地启动确定性的 OpenAI 兼容 mock provider，不需要联网或密钥：
-
-- [`examples/lifecycle/run.sh`](examples/lifecycle/run.sh) 用真实 HTTP API + SQLite + engine
-  演示取消与跨进程崩溃恢复（见 [`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
-- [`examples/demo/run.sh`](examples/demo/run.sh) 走完
-  `HTTP API → engine → 流式 provider → write_file 工具 → 消息/usage/审计/SSE` 全链路，
-  并在临时工作区生成 `hello.txt`（见 [`examples/demo/README.md`](examples/demo/README.md)）。
-
-另一个更接近生产调用的可运行示例是 [`examples/quickstart`](examples/quickstart/main.go)：
-
-```bash
-go run ./examples/quickstart \
-  -base http://127.0.0.1:7419 \
-  -workspace /tmp/ar-quickstart \
-  -input "在工作区写入 hello.txt，然后告诉我结果"
-```
-
-它会展示：Bearer 鉴权、幂等键、SSE 消费、断线后的 `messages` 补齐、统一错误体解析，
-以及 usage/审计校验。
 
 ## 接入真实模型
 
@@ -130,7 +96,6 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/version
 > `provider.base_url` 为空时，`serve` 仍会启动并执行崩溃恢复，但不会拉起 turn worker；
 > 提交的 turn 会留在队列中。这是“未配置模型时不误调用”的安全默认。
 
-### 一次完整调用
 
 ```bash
 TOKEN=$(cat ~/.agent-runtime/api-token)
@@ -254,7 +219,6 @@ config.example.json       可复制的完整配置样例
 
 - 快速开始与错误处理：[`docs/quickstart.md`](docs/quickstart.md)
 - 配置与 CLI：[`docs/config.md`](docs/config.md)
-- HTTP API 契约：[`docs/API.md`](docs/API.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
@@ -295,3 +259,51 @@ bash examples/lifecycle/run.sh
 - SSE 不做历史回放，也不支持 `Last-Event-ID`；断线后必须以 `messages?after_seq=` 补齐。
 - 审计哈希链能发现链内篡改，不能发现整个尾部被截断。
 - 沙箱是进程级隔离，不是容器/VM；同 UID 的恶意代码仍不应被信任。
+go build ./cmd/agent-runtime
+go test ./...
+go vet ./...
+```
+
+## 快速开始（无需 API key）
+
+```bash
+# 1. 构建（发布构建用 make build，会注入 VERSION/commit/build_date）
+# 3. 一键验收：serve -> API -> SSE（含断线重连）-> audit，生成验收报告
+bash examples/acceptance/run.sh
+
+# 4. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
+bash examples/lifecycle/run.sh
+
+# 5. 看一次简单 demo（SSE 流式 + write_file + 审计）
+bash examples/demo/run.sh
+```
+
+`scripts/quickstart.sh`（或 `make quickstart`）会用临时 data_dir 重复上面第 1–2 步，
+确保 README 的安装路径在干净环境里可用。`examples/acceptance/run.sh` 用真实二进制、
+HTTP/SSE 和 SQLite 跑 `serve → API → SSE → audit`，并在流中途断开连接后用
+`Last-Event-ID` 重连，默认把 JSON/Markdown 验收报告写到
+`out/acceptance/`（见 [`examples/acceptance/README.md`](examples/acceptance/README.md)）。
+`examples/lifecycle/run.sh` 演示取消与崩溃恢复，10 秒左右跑完（见
+[`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
+`examples/demo/run.sh` 演示流式与工具调用（见
+[`examples/demo/README.md`](examples/demo/README.md)）。三者都在本地启动确定性的
+OpenAI 兼容 mock provider，不需要联网或密钥。
+另一个更接近生产调用的可运行示例是 [`examples/quickstart`](examples/quickstart/main.go)：
+
+```bash
+go run ./examples/quickstart \
+  -base http://127.0.0.1:7419 \
+  -workspace /tmp/ar-quickstart \
+  -input "在工作区写入 hello.txt，然后告诉我结果"
+```
+
+它会展示：Bearer 鉴权、幂等键、SSE 消费、断线后的 `messages` 补齐、统一错误体解析，
+以及 usage/审计校验。
+### 一次完整调用
+> 版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
+> 跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；发布流程与验收清单
+> 见 [`docs/release.md`](docs/release.md)。
+
+- 发布工程与验收：[`docs/release.md`](docs/release.md)
+- 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
+- HTTP API：[`docs/API.md`](docs/API.md)

@@ -1,0 +1,607 @@
+// Command acceptance-client drives one real agent-runtime session through the
+// public HTTP API and writes a machine-readable + human-readable acceptance
+// report. It is intentionally black-box: it only uses /v1 endpoints, so the
+// same client can point at a locally started binary or a running deployment.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type options struct {
+	base      string
+	token     string
+	workspace string
+	report    string
+	timeout   time.Duration
+}
+
+func main() {
+	opts := options{}
+	flag.StringVar(&opts.base, "base", "http://127.0.0.1:7419", "agent-runtime base URL")
+	flag.StringVar(&opts.token, "token", "", "bearer token (required)")
+	flag.StringVar(&opts.workspace, "workspace", "", "session workspace (required)")
+	flag.StringVar(&opts.report, "report", "acceptance-report.json", "JSON report path (Markdown is written next to it)")
+	flag.DurationVar(&opts.timeout, "timeout", 90*time.Second, "overall timeout")
+	flag.Parse()
+
+	if opts.token == "" || opts.workspace == "" {
+		fmt.Fprintln(os.Stderr, "acceptance-client: -token and -workspace are required")
+		os.Exit(2)
+	}
+	opts.base = strings.TrimRight(opts.base, "/")
+
+	rep, err := run(opts)
+	if rep != nil {
+		if writeErr := writeReport(opts.report, rep); writeErr != nil {
+			fmt.Fprintf(os.Stderr, "acceptance-client: write report: %v\n", writeErr)
+			if err == nil {
+				err = writeErr
+			}
+		} else {
+			fmt.Printf("acceptance report: %s\n", opts.report)
+			fmt.Printf("acceptance markdown: %s\n", markdownPath(opts.report))
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "acceptance: FAIL: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("acceptance: PASS (%d checks)\n", len(rep.Checks))
+}
+
+type check struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+type versionInfo struct {
+	Version       string `json:"version"`
+	Commit        string `json:"commit"`
+	BuildDate     string `json:"build_date,omitempty"`
+	SchemaVersion int    `json:"schema_version"`
+}
+
+type report struct {
+	GeneratedAt string      `json:"generated_at"`
+	Result      string      `json:"result"`
+	Error       string      `json:"error,omitempty"`
+	Version     versionInfo `json:"version"`
+	BaseURL     string      `json:"base_url"`
+	SessionID   string      `json:"session_id,omitempty"`
+	TurnID      string      `json:"turn_id,omitempty"`
+	DurationMS  int64       `json:"duration_ms"`
+	SSE         sseReport   `json:"sse"`
+	Checks      []check     `json:"checks"`
+}
+
+type sseReport struct {
+	FirstEventID int64  `json:"first_event_id"`
+	LastEventID  int64  `json:"last_event_id"`
+	EventsBefore int    `json:"events_before_break"`
+	ReplayEvents int    `json:"replayed_events"`
+	Truncated    bool   `json:"truncated"`
+	Text         string `json:"text"`
+}
+
+func run(opts options) (*report, error) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), opts.timeout)
+	defer cancel()
+
+	rep := &report{
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Result:      "failed",
+		BaseURL:     opts.base,
+	}
+	c := &client{base: opts.base, token: opts.token, http: &http.Client{}}
+
+	ok := func(name, detail string) {
+		rep.Checks = append(rep.Checks, check{Name: name, OK: true, Detail: detail})
+	}
+	fail := func(name string, err error, detail string) (*report, error) {
+		rep.Checks = append(rep.Checks, check{Name: name, OK: false, Detail: detail})
+		rep.Error = err.Error()
+		rep.DurationMS = time.Since(start).Milliseconds()
+		return rep, fmt.Errorf("%s: %w", name, err)
+	}
+
+	if err := c.health(ctx); err != nil {
+		return fail("healthz", err, "")
+	}
+	ok("healthz", "GET /v1/healthz returned ok")
+
+	if err := c.getJSON(ctx, "/v1/version", &rep.Version); err != nil {
+		return fail("version", err, "")
+	}
+	if rep.Version.Version == "" {
+		return fail("version", errors.New("empty version field"), "")
+	}
+	ok("version", fmt.Sprintf("%s (%s) schema v%d",
+		rep.Version.Version, rep.Version.Commit, rep.Version.SchemaVersion))
+
+	sess, err := c.createSession(ctx, opts.workspace)
+	if err != nil {
+		return fail("session.create", err, "")
+	}
+	rep.SessionID = sess.ID
+	ok("session.create", sess.ID)
+
+	stream, err := c.openEvents(ctx, sess.ID, 0)
+	if err != nil {
+		return fail("sse.open", err, "")
+	}
+	defer stream.Close()
+
+	turn, err := c.submitTurn(ctx, sess.ID, "write hello.txt and report the result")
+	if err != nil {
+		return fail("turn.submit", err, "")
+	}
+	rep.TurnID = turn.TurnID
+	ok("turn.submit", turn.TurnID)
+
+	// Read the live stream until the first text delta, then break the
+	// connection. The turn keeps running: reconnect must replay the rest.
+	first, before, err := readUntilDelta(stream, turn.TurnID)
+	if err != nil {
+		return fail("sse.first_delta", err, "")
+	}
+	rep.SSE.FirstEventID = first.ID
+	rep.SSE.EventsBefore = before
+	if first.ID == 0 {
+		return fail("sse.first_delta", errors.New("event has no id"), "")
+	}
+	firstText, _ := first.Data["text"].(string)
+	rep.SSE.Text = firstText
+	ok("sse.first_delta", fmt.Sprintf("id=%d text=%q", first.ID, firstText))
+
+	// Fault injection: tear down the HTTP connection while the turn runs.
+	if err := stream.Close(); err != nil {
+		return fail("sse.break", err, "")
+	}
+	ok("sse.break", "dropped the live connection after the first delta")
+
+	if _, err := c.waitTurn(ctx, sess.ID, turn.TurnID, "completed"); err != nil {
+		return fail("turn.completed", err, "")
+	}
+	ok("turn.completed", turn.TurnID)
+
+	resumed, err := c.openEvents(ctx, sess.ID, first.ID)
+	if err != nil {
+		return fail("sse.reconnect", err, "")
+	}
+	defer resumed.Close()
+	if resumed.Truncated {
+		rep.SSE.Truncated = true
+		return fail("sse.reconnect", errors.New("replay window was truncated"), "")
+	}
+
+	lastID := first.ID
+	var replayText strings.Builder
+	for {
+		ev, err := resumed.next()
+		if err != nil {
+			return fail("sse.reconnect", err, "")
+		}
+		if ev.ID == 0 {
+			return fail("sse.reconnect", errors.New("replayed event has no id"), "")
+		}
+		if ev.ID != lastID+1 {
+			return fail("sse.reconnect", fmt.Errorf("expected id %d, got %d", lastID+1, ev.ID), "")
+		}
+		lastID = ev.ID
+		rep.SSE.ReplayEvents++
+		if id, _ := ev.Data["turn_id"].(string); id != "" && id != turn.TurnID {
+			continue
+		}
+		if ev.Event == "message.delta" {
+			text, _ := ev.Data["text"].(string)
+			replayText.WriteString(text)
+		}
+		if ev.Event == "turn.finished" {
+			if status, _ := ev.Data["status"].(string); status != "completed" {
+				return fail("sse.reconnect", fmt.Errorf("turn.finished status = %q, want completed", status), "")
+			}
+			break
+		}
+	}
+	rep.SSE.LastEventID = lastID
+	rep.SSE.Text += replayText.String()
+	if rep.SSE.ReplayEvents == 0 {
+		return fail("sse.reconnect", errors.New("no events replayed after Last-Event-ID"), "")
+	}
+	ok("sse.reconnect", fmt.Sprintf("Last-Event-ID=%d replayed %d events, ids %d..%d",
+		first.ID, rep.SSE.ReplayEvents, first.ID+1, lastID))
+
+	msgs, err := c.messages(ctx, sess.ID)
+	if err != nil {
+		return fail("messages", err, "")
+	}
+	var assistant string
+	for _, m := range msgs {
+		if m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
+			assistant = m.Content
+		}
+	}
+	if assistant == "" {
+		return fail("messages", errors.New("no assistant content"), "")
+	}
+	if assistant != rep.SSE.Text {
+		return fail("messages", fmt.Errorf("assistant content %q does not match replayed deltas %q",
+			assistant, rep.SSE.Text), "")
+	}
+	ok("messages", fmt.Sprintf("%d messages; assistant=%q", len(msgs), assistant))
+
+	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
+	if err != nil {
+		return fail("workspace", err, "")
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return fail("workspace", errors.New("hello.txt is empty"), "")
+	}
+	ok("workspace", fmt.Sprintf("hello.txt: %q", strings.TrimSpace(string(data))))
+
+	auditEvents, err := c.audit(ctx, sess.ID)
+	if err != nil {
+		return fail("audit.list", err, "")
+	}
+	want := map[string]bool{
+		"session.create": false,
+		"turn.queued":    false,
+		"turn.start":     false,
+		"tool.start":     false,
+		"tool.finish":    false,
+		"turn.finish":    false,
+	}
+	for _, ev := range auditEvents {
+		if _, ok := want[ev.Action]; ok {
+			want[ev.Action] = true
+		}
+	}
+	for action, found := range want {
+		if !found {
+			return fail("audit.list", fmt.Errorf("missing audit action %s", action), "")
+		}
+	}
+	ok("audit.list", fmt.Sprintf("%d events include the full turn lifecycle", len(auditEvents)))
+
+	var verify struct {
+		OK        bool   `json:"ok"`
+		Checked   int64  `json:"checked"`
+		BrokenSeq int64  `json:"broken_seq"`
+		Reason    string `json:"reason"`
+	}
+	if err := c.getJSON(ctx, "/v1/audit/verify", &verify); err != nil {
+		return fail("audit.verify", err, "")
+	}
+	if !verify.OK {
+		return fail("audit.verify", fmt.Errorf("hash chain broken at seq %d: %s", verify.BrokenSeq, verify.Reason), "")
+	}
+	if verify.Checked <= 0 {
+		return fail("audit.verify", errors.New("hash chain checked 0 events"), "")
+	}
+	ok("audit.verify", fmt.Sprintf("hash chain ok, %d events checked", verify.Checked))
+
+	rep.Result = "passed"
+	rep.DurationMS = time.Since(start).Milliseconds()
+	return rep, nil
+}
+
+type client struct {
+	base  string
+	token string
+	http  *http.Client
+}
+
+func (c *client) health(ctx context.Context) error {
+	var out map[string]any
+	if err := c.getJSON(ctx, "/v1/healthz", &out); err != nil {
+		return err
+	}
+	if out["status"] != "ok" {
+		return fmt.Errorf("status = %v", out["status"])
+	}
+	return nil
+}
+
+type sessionCreated struct {
+	ID string `json:"id"`
+}
+
+type turnCreated struct {
+	TurnID string `json:"turn_id"`
+}
+
+func (c *client) createSession(ctx context.Context, workspace string) (sessionCreated, error) {
+	var out sessionCreated
+	body := map[string]any{
+		"title":     "P6 acceptance",
+		"provider":  "openai",
+		"model":     "demo-model",
+		"workspace": workspace,
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", body, &out); err != nil {
+		return out, err
+	}
+	if out.ID == "" {
+		return out, errors.New("empty session id")
+	}
+	return out, nil
+}
+
+func (c *client) submitTurn(ctx context.Context, sessionID, input string) (turnCreated, error) {
+	var out turnCreated
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+sessionID+"/turns",
+		map[string]any{"input": input}, &out); err != nil {
+		return out, err
+	}
+	if out.TurnID == "" {
+		return out, errors.New("empty turn id")
+	}
+	return out, nil
+}
+
+func (c *client) waitTurn(ctx context.Context, sessionID, turnID, want string) (map[string]any, error) {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var out struct {
+			Turns []map[string]any `json:"turns"`
+		}
+		if err := c.getJSON(ctx, "/v1/sessions/"+sessionID+"/turns", &out); err != nil {
+			return nil, err
+		}
+		for _, turn := range out.Turns {
+			if id, _ := turn["id"].(string); id != turnID {
+				continue
+			}
+			status, _ := turn["status"].(string)
+			if status == want {
+				return turn, nil
+			}
+			switch status {
+			case "failed", "cancelled", "interrupted":
+				return turn, fmt.Errorf("turn %s ended as %s (error_code=%v)", turnID, status, turn["error_code"])
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for turn %s: %w", turnID, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+type message struct {
+	Role       string `json:"role"`
+	Content    string `json:"content"`
+	ToolCallID string `json:"tool_call_id"`
+}
+
+func (c *client) messages(ctx context.Context, sessionID string) ([]message, error) {
+	var out struct {
+		Messages []message `json:"messages"`
+	}
+	if err := c.getJSON(ctx, "/v1/sessions/"+sessionID+"/messages", &out); err != nil {
+		return nil, err
+	}
+	return out.Messages, nil
+}
+
+type auditEvent struct {
+	Action  string `json:"action"`
+	Outcome string `json:"outcome"`
+}
+
+func (c *client) audit(ctx context.Context, sessionID string) ([]auditEvent, error) {
+	var out struct {
+		Events []auditEvent `json:"events"`
+	}
+	if err := c.getJSON(ctx, "/v1/sessions/"+sessionID+"/audit", &out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}
+
+type sseEvent struct {
+	ID    int64
+	Event string
+	Data  map[string]any
+}
+
+type sseStream struct {
+	body      io.ReadCloser
+	sc        *bufio.Scanner
+	Truncated bool
+}
+
+func (c *client) openEvents(ctx context.Context, sessionID string, lastID int64) (*sseStream, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.base+"/v1/sessions/"+sessionID+"/events", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "text/event-stream")
+	if lastID > 0 {
+		req.Header.Set("Last-Event-ID", strconv.FormatInt(lastID, 10))
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("open events: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("open events: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	return &sseStream{
+		body:      resp.Body,
+		sc:        sc,
+		Truncated: resp.Header.Get("X-SSE-Replay-Truncated") == "true",
+	}, nil
+}
+
+func (s *sseStream) Close() error {
+	if s == nil || s.body == nil {
+		return nil
+	}
+	return s.body.Close()
+}
+
+func (s *sseStream) next() (sseEvent, error) {
+	var (
+		id    int64
+		event string
+		data  []string
+	)
+	for s.sc.Scan() {
+		line := s.sc.Text()
+		switch {
+		case line == "":
+			if event == "" {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal([]byte(strings.Join(data, "\n")), &payload); err != nil {
+				return sseEvent{}, fmt.Errorf("decode event %q: %w", event, err)
+			}
+			return sseEvent{ID: id, Event: event, Data: payload}, nil
+		case strings.HasPrefix(line, ":"):
+			// keepalive
+		case strings.HasPrefix(line, "id:"):
+			parsed, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "id:")), 10, 64)
+			if err != nil {
+				return sseEvent{}, fmt.Errorf("decode event id: %w", err)
+			}
+			id = parsed
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		}
+	}
+	if err := s.sc.Err(); err != nil {
+		return sseEvent{}, fmt.Errorf("read events: %w", err)
+	}
+	return sseEvent{}, io.EOF
+}
+
+func readUntilDelta(stream *sseStream, turnID string) (sseEvent, int, error) {
+	before := 0
+	for {
+		ev, err := stream.next()
+		if err != nil {
+			return sseEvent{}, before, err
+		}
+		if id, _ := ev.Data["turn_id"].(string); id != "" && id != turnID {
+			continue
+		}
+		before++
+		if ev.Event == "message.delta" {
+			return ev, before, nil
+		}
+	}
+}
+
+func (c *client) getJSON(ctx context.Context, path string, out any) error {
+	return c.doJSON(ctx, http.MethodGet, path, nil, out)
+}
+
+func (c *client) doJSON(ctx context.Context, method, path string, body any, out any) error {
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(b)))
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func markdownPath(jsonPath string) string {
+	ext := filepath.Ext(jsonPath)
+	return strings.TrimSuffix(jsonPath, ext) + ".md"
+}
+
+func writeReport(path string, rep *report) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		return err
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# agent-runtime acceptance report\n\n")
+	fmt.Fprintf(&b, "- **Result**: %s\n", strings.ToUpper(rep.Result))
+	if rep.Error != "" {
+		fmt.Fprintf(&b, "- **Error**: %s\n", rep.Error)
+	}
+	fmt.Fprintf(&b, "- **Generated**: %s\n", rep.GeneratedAt)
+	fmt.Fprintf(&b, "- **Version**: %s (%s), schema v%d\n",
+		rep.Version.Version, rep.Version.Commit, rep.Version.SchemaVersion)
+	fmt.Fprintf(&b, "- **Base URL**: %s\n", rep.BaseURL)
+	fmt.Fprintf(&b, "- **Session**: %s\n", rep.SessionID)
+	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
+	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
+	fmt.Fprintf(&b, "## SSE reconnect\n\n")
+	fmt.Fprintf(&b, "- First event id: %d\n", rep.SSE.FirstEventID)
+	fmt.Fprintf(&b, "- Last event id: %d\n", rep.SSE.LastEventID)
+	fmt.Fprintf(&b, "- Events before break: %d\n", rep.SSE.EventsBefore)
+	fmt.Fprintf(&b, "- Replayed events: %d\n", rep.SSE.ReplayEvents)
+	fmt.Fprintf(&b, "- Replay truncated: %t\n", rep.SSE.Truncated)
+	fmt.Fprintf(&b, "- Reconstructed text: `%s`\n\n", rep.SSE.Text)
+	fmt.Fprintf(&b, "## Checks\n\n")
+	fmt.Fprintf(&b, "| Check | Result | Detail |\n|---|---|---|\n")
+	for _, c := range rep.Checks {
+		state := "PASS"
+		if !c.OK {
+			state = "FAIL"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", c.Name, state, strings.ReplaceAll(c.Detail, "|", "\\|"))
+	}
+	return os.WriteFile(markdownPath(path), []byte(b.String()), 0o644)
+}

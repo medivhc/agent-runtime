@@ -16,6 +16,7 @@ import (
 
 	"github.com/medivhc/agent-runtime/internal/api"
 	"github.com/medivhc/agent-runtime/internal/audit"
+	"github.com/medivhc/agent-runtime/internal/buildinfo"
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
 	"github.com/medivhc/agent-runtime/internal/engine"
@@ -28,8 +29,6 @@ import (
 	"github.com/medivhc/agent-runtime/internal/tools"
 	"github.com/medivhc/agent-runtime/internal/tracing"
 )
-
-const version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -52,7 +51,8 @@ func run(args []string) error {
 		defer func() { _ = tracing.Close() }()
 		tracing.Event(context.Background(), tracing.LevelInfo, "process.start",
 			tracing.Str("command", args[0]),
-			tracing.Str("version", version),
+			tracing.Str("version", buildinfo.Version),
+			tracing.Str("commit", buildinfo.Commit),
 		)
 	}
 
@@ -68,7 +68,7 @@ func run(args []string) error {
 	case "__sandbox-exec":
 		return sandbox.RunHelperFromArgs(args[1:])
 	case "version", "-version", "--version":
-		fmt.Println(version)
+		fmt.Println(buildinfo.String())
 		return nil
 	case "help", "-h", "--help":
 		usage()
@@ -191,8 +191,9 @@ func runServe(args []string) error {
 		Idempotency:   api.NewIdempotencyStore(st),
 		Token:         token,
 		MaxBody:       cfg.Limits.MaxRequestBody,
-		Version:       version,
-		Commit:        version,
+		Version:       buildinfo.Version,
+		Commit:        buildinfo.Commit,
+		BuildDate:     buildinfo.BuildDate,
 		SchemaVersion: schemaVersion,
 	})
 

@@ -156,17 +156,10 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/healthz"
 
 ```json
 {
-  "version": "dev",
-  "commit": "dev",
   "schema_version": 1
 }
 ```
 
-| 字段 | 说明 |
-|---|---|
-| `version` | 二进制版本；当前源码默认是 `dev`。 |
-| `commit` | 构建提交；当前 `serve` 传入的也是版本值。 |
-| `schema_version` | 已应用的 SQLite 迁移版本。 |
 
 ### 2.3 `POST /v1/sessions`
 
@@ -349,47 +342,6 @@ turn 状态：`queued`、`running`、`completed`、`failed`、`cancelled`、`int
 
 ### 2.8 `GET /v1/sessions/{id}/messages`
 
-按 `seq` 升序返回持久化消息，用于断线补齐。
-
-```bash
-curl -sS -H "Authorization: Bearer $TOKEN" \
-  "$BASE/v1/sessions/ses_0123456789abcdef/messages?after_seq=0&limit=100"
-```
-
-**200**
-
-```json
-{
-  "messages": [
-    {
-      "id": "msg_0123456789abcdef",
-      "session_id": "ses_0123456789abcdef",
-      "turn_id": "turn_0123456789abcdef",
-      "seq": 1,
-      "role": "user",
-      "content": "在工作区写入 hello.txt，然后告诉我结果",
-      "created_at": "2026-12-12T08:00:01.010000000Z"
-    }
-  ],
-  "next_after_seq": 1
-}
-```
-
-- role 取值为 `system`、`user`、`assistant`、`tool`。
-- assistant 消息可能带 `tool_calls[]`；tool 消息带 `name`、`tool_call_id`。
-- 工具消息组由服务端保证完整：取消/恢复时会给已声明但未执行的 tool call 补
-  `{"error":"cancelled"}` 或 `{"error":"interrupted"}`。
-- `404 session_not_found`。
-
-### 2.9 `GET /v1/sessions/{id}/events`（SSE）
-
-实时事件流，**只推送新事件，不做历史回放**。
-
-```bash
-curl -sS -N -H "Authorization: Bearer $TOKEN" \
-  -H "Accept: text/event-stream" \
-  "$BASE/v1/sessions/ses_0123456789abcdef/events"
-```
 
 响应头：
 
@@ -397,27 +349,31 @@ curl -sS -N -H "Authorization: Bearer $TOKEN" \
 Content-Type: text/event-stream
 Cache-Control: no-cache
 Connection: keep-alive
-X-Accel-Buffering: no
 ```
 
 事件：
 
 ```text
+id: 1
 event: turn.started
 data: {"turn_id":"turn_x","status":"queued","at":"2026-12-12T08:00:01.000000000Z"}
 
 event: turn.started
 data: {"turn_id":"turn_x","status":"running","at":"2026-12-12T08:00:01.010000000Z"}
 
+id: 2
 event: message.delta
 data: {"turn_id":"turn_x","text":"正在检查","at":"2026-12-12T08:00:01.100000000Z"}
 
+id: 3
 event: tool.started
 data: {"turn_id":"turn_x","tool_call_id":"call_1","name":"read_file","at":"2026-12-12T08:00:01.200000000Z"}
 
+id: 4
 event: tool.finished
 data: {"turn_id":"turn_x","tool_call_id":"call_1","name":"read_file","status":"succeeded","duration_ms":3,"at":"2026-12-12T08:00:01.203000000Z"}
 
+id: 5
 event: turn.finished
 data: {"turn_id":"turn_x","status":"completed","finish_reason":"stop","error_code":"","at":"2026-12-12T08:00:02.000000000Z"}
 ```
@@ -440,12 +396,11 @@ data: {"turn_id":"turn_x","status":"completed","finish_reason":"stop","error_cod
 - `POST /cancel` 额外广播一条没有 `turn_id` 的汇总事件：
   `{"status":"cancelled","cancelled_turns":N,"at":"..."}`，仅当 `N > 0`。
 
-行为：
 
 - 每 15 秒发送一行注释 `: keepalive`；客户端应忽略以 `:` 开头的行。
 - 每个订阅者有 32 条事件缓冲；慢客户端会**丢事件**而不是阻塞 turn。断线/丢事件后用
   `GET /messages?after_seq=` 补齐。
-- 不支持 `Last-Event-ID`。
+- 支持 `Last-Event-ID` 断线重连（每会话保留最近 256 个事件，见上）。
 - 订阅前会校验会话，不存在返回 `404 session_not_found`。
 - 建议先建立 SSE 连接，再提交 turn，避免错过最早的 `turn.started`。
 
@@ -700,10 +655,129 @@ SSE、取消传播、provider 错误归一化、工具循环、usage、审计链
 HTTP 状态 / `error.code` / `error.retryable` 断言（`contract_errors_test.go`、
 `fail_test.go`）。
 
-## 8. 已知边界
+  "version": "0.6.0",
+  "commit": "f352f8f",
+  "build_date": "2026-12-12T01:23:45Z",
+| 字段 | 说明 |
+|---|---|
+| `version` | 二进制版本；当前源码默认是 `dev`。 |
+| `commit` | 构建提交；当前 `serve` 传入的也是版本值。 |
+| `schema_version` | 已应用的 SQLite 迁移版本。 |
+| `build_date` | 发布构建注入的构建时间；本地 `go build` 时为空或占位。 |
+按 `seq` 升序返回持久化消息，用于断线补齐。
+
+```bash
+curl -sS -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/sessions/ses_0123456789abcdef/messages?after_seq=0&limit=100"
+```
+
+**200**
+
+```json
+{
+  "messages": [
+    {
+      "id": "msg_0123456789abcdef",
+      "session_id": "ses_0123456789abcdef",
+      "turn_id": "turn_0123456789abcdef",
+      "seq": 1,
+      "role": "user",
+      "content": "在工作区写入 hello.txt，然后告诉我结果",
+      "created_at": "2026-12-12T08:00:01.010000000Z"
+    }
+  ],
+  "next_after_seq": 1
+}
+```
+
+- role 取值为 `system`、`user`、`assistant`、`tool`。
+- assistant 消息可能带 `tool_calls[]`；tool 消息带 `name`、`tool_call_id`。
+- 工具消息组由服务端保证完整：取消/恢复时会给已声明但未执行的 tool call 补
+  `{"error":"cancelled"}` 或 `{"error":"interrupted"}`。
+- `404 session_not_found`。
+
+### 2.9 `GET /v1/sessions/{id}/events`（SSE）
+
+实时事件流，**只推送新事件，不做历史回放**。
+
+```bash
+curl -sS -N -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: text/event-stream" \
+  "$BASE/v1/sessions/ses_0123456789abcdef/events"
+```
+实时事件流。每个事件带 per-session 单调 `id:`；客户端断线后可带
+`Last-Event-ID`（或 `?after_event_id=`）重连，服务端回放最近 256 个事件。
+超出回放窗口时响应头为 `X-SSE-Replay-Truncated: true`，此时用
+`GET /messages?after_seq=` 从持久化消息补齐。
+X-Accel-Buffering: no
+X-SSE-Replay-Truncated: false（仅截断时为 true）
+- 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
+- **断点续传**：支持标准 `Last-Event-ID` 请求头；`?after_event_id=N` 为其等价形式。
+  服务端保留每会话最近 256 个事件，回放 id 严格大于 N 且保持原 id。窗口不足时
+  返回 `X-SSE-Replay-Truncated: true`，客户端应以 `messages?after_seq=` 重建。
+- 非法 `Last-Event-ID` 返回 **400** `bad_request`。
+- **404** `session_not_found`（订阅前校验会话）。
+| 测试 | DESIGN 依据 | 断言 |
+|---|---|---|
+| `TestContractAuthRequired` | §8.1 | 所有端点缺 token/错 token → 401 + 错误体 |
+| `TestContractRoutes` | §8.2 | 只读端点路由矩阵、404/405 行为、`session_not_found` |
+| `TestContractJSONFallbacks` | §8.2 | 未知路由/方法不匹配返回统一 JSON 错误体 + `Allow` |
+| `TestContractHealthAndVersion` | §8.2 | 200、JSON、version/commit/build_date/schema_version |
+| `TestContractSessionCreateGetList` | §8.2 | 201、ID 前缀、时间格式、严格解码 |
+| `TestContractTurnSubmitAndIdempotency` | §8.1/§8.2/§10.3 | 202、queue_position、同 key 幂等、不同 body 409 |
+| `TestContractCancelAndComplete` | §8.3 | cancel→idle、complete 终态 |
+| `TestContractAudit` | §4.7/§8.2 | 审计列表、`/audit/verify` 的 `ok` |
+| `TestContractSSE` | §8.2 | `text/event-stream`、首事件名合法 |
+| `TestContractSSEReconnectAfterBreak` | §4.9 | 断线后 `Last-Event-ID` 回放、事件 id 连续、文本无缺口 |
+| `TestContractSSERejectsInvalidLastEventID` | §4.9 | 非法续传 id → 400 + 统一错误体 |
+| `TestContractErrorEnvelopeAndLimits` | §4.9/§10.3 | 400/413、统一错误体 |
+| `TestContractToolLoopEndToEnd` | §10.3 | write_file→read_file 工具循环、文件落盘、消息顺序、usage、审计链 |
+| `TestContractStreamingTurn` | §8.2/§10.3 | SSE delta 拼接、assistant 落库、usage 汇总 |
+| `TestContractCancelPropagatesToProvider` | §9.2 | cancel 传播、部分 assistant 文本落库、turn=cancelled |
+| `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
+
+---
+
+## 8. 已定稿 / 待补齐
+
+**P3 已定稿（实现与契约测试一致）：**
+
+1. `healthz`/`version` 与其他端点一样要求 Bearer token。
+2. `provider`/`model`/`workspace` 必填；缺失返回 400。
+3. 列表包封：`sessions`/`turns`/`messages`/`events` + `next_after*`。
+4. `POST /cancel` 返回 `200 {"cancelled_turns":N}`；`POST /complete` 返回 200 + session。
+5. 幂等 key 保留 24h；同 key 不同 body 返回 409 `idempotency_conflict`。
+6. `queue_full` 使用 409。
+7. usage 字段：`prompt/completion/cached/reasoning/total_tokens` + `cost_usd`。
+
+**W-13 已补齐：**
+
+8. `message.delta` / `tool.started` / `tool.finished` / 正常完成时的 `turn.finished`。
+9. running turn 的取消传播（provider HTTP context；沙箱进程组沿用同一 context）。
+
+**P3 已补齐：**
+
+10. 未知路由/方法不匹配统一 JSON 错误体（`not_found` / `method_not_allowed` + `Allow`）。
+11. `provider_calls` 记账与 session usage 聚合；provider 失败也保留记录。
+12. 审计补全：`session.create` / `session.complete` / `session.cancel` / `tool.start` /
+    `tool.finish` / `idempotency.replay`，取消与失败路径同样落审计。
+13. 取消/失败时已流出的 assistant 文本落库，避免 SSE 与历史消息不一致。
+
+**W-15 已补齐：**
+
+14. `run_command` 工具与进程级沙箱：argv allowlist、workspace 路径约束、独立进程组、
+    超时杀组、输出上限、环境变量过滤、Linux rlimit/Landlock。
+15. 未配置 `sandbox.command_allowlist` 时不注册 `run_command`；策略拒绝以 `denied`
+    审计 outcome 呈现，不会启动进程。
+16. `agent-runtime doctor` 检查数据目录、provider 配置、沙箱能力和 allowlist 状态。
+
+**P6 已补齐：**
+
+17. `Last-Event-ID` 断点续传：每会话保留最近 256 个事件，重连无缺口回放；
+    超出窗口以 `X-SSE-Replay-Truncated` 标记并回退到 `messages?after_seq=`。
+## 9. 已知边界
 
 - 仅 loopback；`--allow-remote` 只解除监听限制，不提供 TLS。
-- SSE 无历史回放、无 `Last-Event-ID`、慢客户端会丢事件。
 - `GET /v1/sessions?status=` 的分页过滤有 §1.3 描述的当前页限制。
 - turns/messages/audit 不传 `limit` 会返回全部记录，大数据集请分页。
 - `limits.max_turns_per_session` 当前不生效。
