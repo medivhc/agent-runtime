@@ -158,6 +158,9 @@ Landlock 模式。
 - `agent-runtime doctor` 报告平台能力、Landlock 可用性、数据目录可写性和
   `run_command` 是否因空 allowlist 而关闭。
 
+产品级沙箱验收（真实二进制 + allowlist 命中/拒绝 + 审计）见
+[`sandbox-acceptance.md`](./sandbox-acceptance.md)。
+
 ## 8. 测试
 
 | 测试 | 覆盖 |

@@ -27,6 +27,7 @@ type options struct {
 	workspace string
 	report    string
 	timeout   time.Duration
+	sandbox   bool
 }
 
 func main() {
@@ -36,6 +37,7 @@ func main() {
 	flag.StringVar(&opts.workspace, "workspace", "", "session workspace (required)")
 	flag.StringVar(&opts.report, "report", "acceptance-report.json", "JSON report path (Markdown is written next to it)")
 	flag.DurationVar(&opts.timeout, "timeout", 90*time.Second, "overall timeout")
+	flag.BoolVar(&opts.sandbox, "sandbox", false, "assert run_command allow/deny behavior (requires mock sandbox scenario)")
 	flag.Parse()
 
 	if opts.token == "" || opts.workspace == "" {
@@ -86,6 +88,7 @@ type report struct {
 	TurnID      string      `json:"turn_id,omitempty"`
 	DurationMS  int64       `json:"duration_ms"`
 	SSE         sseReport   `json:"sse"`
+	Sandbox     bool        `json:"sandbox"`
 	Checks      []check     `json:"checks"`
 }
 
@@ -107,6 +110,7 @@ func run(opts options) (*report, error) {
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Result:      "failed",
 		BaseURL:     opts.base,
+		Sandbox:     opts.sandbox,
 	}
 	c := &client{base: opts.base, token: opts.token, http: &http.Client{}}
 
@@ -246,6 +250,40 @@ func run(opts options) (*report, error) {
 	}
 	ok("messages", fmt.Sprintf("%d messages; assistant=%q", len(msgs), assistant))
 
+	if opts.sandbox {
+		toolContent := make(map[string]string)
+		for _, m := range msgs {
+			if m.Role == "tool" {
+				toolContent[m.ToolCallID] = m.Content
+			}
+		}
+		var allowed struct {
+			ExitCode int    `json:"exit_code"`
+			Stdout   string `json:"stdout"`
+		}
+		if raw := toolContent["call_demo_2"]; raw == "" {
+			return fail("sandbox.allowlist", errors.New("missing run_command ls tool result"), "")
+		} else if err := json.Unmarshal([]byte(raw), &allowed); err != nil {
+			return fail("sandbox.allowlist", fmt.Errorf("decode ls result: %w", err), raw)
+		} else if allowed.ExitCode != 0 || !strings.Contains(allowed.Stdout, "hello.txt") {
+			return fail("sandbox.allowlist",
+				fmt.Errorf("ls exit=%d stdout=%q, want exit 0 and hello.txt", allowed.ExitCode, allowed.Stdout), raw)
+		}
+		ok("sandbox.allowlist", fmt.Sprintf("ls exit=%d stdout=%q", allowed.ExitCode, strings.TrimSpace(allowed.Stdout)))
+
+		var denied struct {
+			Error string `json:"error"`
+		}
+		if raw := toolContent["call_demo_3"]; raw == "" {
+			return fail("sandbox.denied", errors.New("missing run_command rm tool result"), "")
+		} else if err := json.Unmarshal([]byte(raw), &denied); err != nil {
+			return fail("sandbox.denied", fmt.Errorf("decode rm result: %w", err), raw)
+		} else if denied.Error != "denied" {
+			return fail("sandbox.denied", fmt.Errorf("rm result error=%q, want denied", denied.Error), raw)
+		}
+		ok("sandbox.denied", "rm rejected before execution")
+	}
+
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
 	if err != nil {
 		return fail("workspace", err, "")
@@ -278,6 +316,26 @@ func run(opts options) (*report, error) {
 		}
 	}
 	ok("audit.list", fmt.Sprintf("%d events include the full turn lifecycle", len(auditEvents)))
+
+	if opts.sandbox {
+		var allowed, denied bool
+		for _, ev := range auditEvents {
+			if ev.Action != "tool.finish" || ev.Target != "run_command" {
+				continue
+			}
+			switch ev.Outcome {
+			case "ok":
+				allowed = true
+			case "denied":
+				denied = true
+			}
+		}
+		if !allowed || !denied {
+			return fail("sandbox.audit",
+				fmt.Errorf("run_command audit outcomes: ok=%t denied=%t, want both", allowed, denied), "")
+		}
+		ok("sandbox.audit", "run_command audit records both ok and denied outcomes")
+	}
 
 	var verify struct {
 		OK        bool   `json:"ok"`
@@ -405,6 +463,7 @@ func (c *client) messages(ctx context.Context, sessionID string) ([]message, err
 type auditEvent struct {
 	Action  string `json:"action"`
 	Outcome string `json:"outcome"`
+	Target  string `json:"target"`
 }
 
 func (c *client) audit(ctx context.Context, sessionID string) ([]auditEvent, error) {
@@ -586,6 +645,7 @@ func writeReport(path string, rep *report) error {
 	fmt.Fprintf(&b, "- **Base URL**: %s\n", rep.BaseURL)
 	fmt.Fprintf(&b, "- **Session**: %s\n", rep.SessionID)
 	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
+	fmt.Fprintf(&b, "- **Sandbox**: %t\n", rep.Sandbox)
 	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
 	fmt.Fprintf(&b, "## SSE reconnect\n\n")
 	fmt.Fprintf(&b, "- First event id: %d\n", rep.SSE.FirstEventID)

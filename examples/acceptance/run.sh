@@ -17,6 +17,23 @@ OUT="${ACCEPTANCE_OUT:-$ROOT/out/acceptance}"
 AGENT_PORT="${ACCEPTANCE_AGENT_PORT:-17419}"
 MOCK_PORT="${ACCEPTANCE_MOCK_PORT:-17420}"
 DELAY="${ACCEPTANCE_DELAY:-1500ms}"
+SANDBOX="${ACCEPTANCE_SANDBOX:-0}"
+SCENARIO="write"
+SANDBOX_JSON='{"enabled": false}'
+SANDBOX_FLAG=()
+if [ "$SANDBOX" = "1" ]; then
+  SCENARIO="sandbox"
+  SANDBOX_JSON='{
+    "enabled": true,
+    "max_timeout": "10s",
+    "max_output_bytes": 65536,
+    "max_open_files": 128,
+    "landlock": "auto",
+    "command_allowlist": ["ls"],
+    "env_allowlist": ["PATH"]
+  }'
+  SANDBOX_FLAG=(-sandbox)
+fi
 BIN="$WORK/bin"
 DATA="$WORK/data"
 WORKSPACE="$WORK/workspace"
@@ -96,14 +113,15 @@ cat >"$CONFIG" <<JSON
   "limits": {
     "max_concurrent_sessions": 4
   },
-  "sandbox": {
-    "enabled": false
-  }
+  "sandbox": ${SANDBOX_JSON}
 }
 JSON
 
-stage "start mock provider (delay=$DELAY)"
-"$BIN/mock-openai" -addr "127.0.0.1:${MOCK_PORT}" -delay "$DELAY" -verbose=false \
+stage "sandbox capabilities (scenario=$SCENARIO)"
+"$BIN/agent-runtime" doctor --config "$CONFIG"
+
+stage "start mock provider (scenario=$SCENARIO, delay=$DELAY)"
+"$BIN/mock-openai" -addr "127.0.0.1:${MOCK_PORT}" -scenario "$SCENARIO" -delay "$DELAY" -verbose=false \
   >"$WORK/mock.log" 2>&1 &
 MOCK_PID=$!
 for _ in $(seq 1 100); do
@@ -140,6 +158,7 @@ stage "drive API + SSE reconnect + audit"
   -token "$TOKEN" \
   -workspace "$WORKSPACE" \
   -report "$OUT/acceptance-report.json" \
+  "${SANDBOX_FLAG[@]}" \
   -timeout 90s
 
 stage "done in $(( $(date +%s) - START_TS ))s"

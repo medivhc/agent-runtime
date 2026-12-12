@@ -11,6 +11,8 @@
 // Modes:
 //
 //	create  concurrent POST /v1/sessions: latency and throughput
+//	idem    concurrent POST /v1/sessions sharing one Idempotency-Key;
+//	        reports status counts and how many sessions actually landed
 //	stream  open SSE, submit one turn per session, and measure
 //	        submit -> first message.delta (TTFT) and
 //	        submit -> turn.finished, plus turns/second
@@ -31,6 +33,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,6 +60,8 @@ type options struct {
 	maxConcurrent int
 	perClientSess int
 	perClientReqs int
+	idemMode      string
+	idempotency   string
 	timeout       time.Duration
 	startup       time.Duration
 	jsonOut       string
@@ -67,7 +72,7 @@ type options struct {
 func main() {
 	var o options
 	flag.StringVar(&o.bin, "bin", "", "path to the agent-runtime binary under test")
-	flag.StringVar(&o.mode, "mode", "stream", "create | stream")
+	flag.StringVar(&o.mode, "mode", "stream", "create | idem | stream")
 	flag.IntVar(&o.sessions, "sessions", 8, "create: sessions to create; stream: concurrent sessions")
 	flag.IntVar(&o.concurrency, "concurrency", 0, "create: parallel creators (0 = sessions)")
 	flag.IntVar(&o.deltas, "deltas", 20, "mock provider text deltas per turn")
@@ -78,6 +83,8 @@ func main() {
 	flag.IntVar(&o.maxConcurrent, "max-concurrent-sessions", 0, "ga profile: limits.max_concurrent_sessions (>0 to set)")
 	flag.IntVar(&o.perClientSess, "per-client-sessions", -1, "ga profile: per-client session cap (-1 omit, 0 disable)")
 	flag.IntVar(&o.perClientReqs, "per-client-requests", -1, "ga profile: per-client request cap (-1 omit, 0 disable)")
+	flag.StringVar(&o.idemMode, "idem-mode", "same", "idem: same | diff (request body per concurrent caller)")
+	flag.StringVar(&o.idempotency, "idempotency", "none", "create: none | unique (send a unique Idempotency-Key per request)")
 	flag.DurationVar(&o.timeout, "timeout", 60*time.Second, "per-operation timeout")
 	flag.DurationVar(&o.startup, "startup", 30*time.Second, "server startup timeout")
 	flag.StringVar(&o.jsonOut, "json-out", "", "write aggregate JSON here")
@@ -91,11 +98,17 @@ func main() {
 	if o.sessions <= 0 {
 		fatalf("-sessions must be > 0")
 	}
-	if o.mode != "create" && o.mode != "stream" {
+	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" {
 		fatalf("unknown -mode %q", o.mode)
 	}
 	if o.capMode != "legacy" && o.capMode != "ga" {
 		fatalf("-cap-mode must be legacy or ga")
+	}
+	if o.idemMode != "same" && o.idemMode != "diff" {
+		fatalf("-idem-mode must be same or diff")
+	}
+	if o.idempotency != "none" && o.idempotency != "unique" {
+		fatalf("-idempotency must be none or unique")
 	}
 	if o.concurrency <= 0 || o.concurrency > o.sessions {
 		o.concurrency = o.sessions
@@ -133,6 +146,8 @@ func run(o options) *Aggregate {
 			"max_concurrent_sessions": o.maxConcurrent,
 			"per_client_sessions":     o.perClientSess,
 			"per_client_requests":     o.perClientReqs,
+			"idem_mode":               o.idemMode,
+			"idempotency":             o.idempotency,
 		},
 		Metrics: make(map[string]Stats),
 	}
@@ -192,6 +207,8 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 	switch o.mode {
 	case "create":
 		td = runCreate(ctx, o, agent.env)
+	case "idem":
+		td = runIdem(ctx, o, agent.env)
 	case "stream":
 		td = runStream(ctx, o, agent.env)
 	}
@@ -205,6 +222,7 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 			Errors:       td.errors,
 			ErrorSamples: append([]string(nil), td.samples...),
 			Metrics:      td.stats(),
+			Details:      td.counterValues(),
 		},
 		errors: td.errors,
 	}, nil
@@ -223,9 +241,18 @@ func runCreate(ctx context.Context, o options, env *agentEnv) *trialData {
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				key := ""
+				if o.idempotency == "unique" {
+					key = fmt.Sprintf("bench-create-%d", idx)
+				}
 				t0 := time.Now()
-				if _, err := env.createSession(ctx, fmt.Sprintf("bench-%d", idx)); err != nil {
+				status, _, err := env.createSessionStatus(ctx, fmt.Sprintf("bench-%d", idx), key)
+				if err != nil {
 					td.addError(err)
+					continue
+				}
+				if status != http.StatusCreated {
+					td.addError(fmt.Errorf("create status %d", status))
 					continue
 				}
 				td.record("create_ms", time.Since(t0))
@@ -244,6 +271,75 @@ submit:
 	close(jobs)
 	wg.Wait()
 	td.wall = time.Since(start)
+	return td
+}
+
+// runIdem fires o.sessions concurrent creates that share one Idempotency-Key.
+// The response status only says what each caller saw; sessions_in_db is the
+// ground truth for duplicate side effects.
+func runIdem(ctx context.Context, o options, env *agentEnv) *trialData {
+	td := newTrialData()
+	n := o.sessions
+	const key = "bench-idem-shared"
+
+	type result struct {
+		status int
+		id     string
+		err    error
+		dur    time.Duration
+	}
+	results := make(chan result, n)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			title := "bench-idem"
+			if o.idemMode == "diff" {
+				title = fmt.Sprintf("bench-idem-%d", idx)
+			}
+			t0 := time.Now()
+			status, id, err := env.createSessionStatus(ctx, title, key)
+			results <- result{status: status, id: id, err: err, dur: time.Since(t0)}
+		}(i)
+	}
+
+	wallStart := time.Now()
+	close(start)
+	wg.Wait()
+	close(results)
+	td.wall = time.Since(wallStart)
+
+	statuses := make(map[int]int)
+	distinctIDs := make(map[string]struct{})
+	for r := range results {
+		if r.err != nil {
+			td.addError(r.err)
+			continue
+		}
+		td.record("request_ms", r.dur)
+		td.addOp()
+		statuses[r.status]++
+		if r.id != "" {
+			distinctIDs[r.id] = struct{}{}
+		}
+	}
+	total, err := env.countSessions(ctx)
+	if err != nil {
+		td.addError(err)
+	}
+	duplicates := 0
+	if total > 1 {
+		duplicates = total - 1
+	}
+	td.setCounter("distinct_response_sessions", len(distinctIDs))
+	td.setCounter("sessions_in_db", total)
+	td.setCounter("duplicate_sessions", duplicates)
+	td.setCounter("status_201", statuses[http.StatusCreated])
+	td.setCounter("status_409", statuses[http.StatusConflict])
+	td.setCounter("status_other", n-statuses[http.StatusCreated]-statuses[http.StatusConflict])
 	return td
 }
 
@@ -775,16 +871,78 @@ func readToken(root string) (string, error) {
 // ---- HTTP API helpers ----
 
 func (e *agentEnv) createSession(ctx context.Context, title string) (string, error) {
-	var out struct {
-		ID string `json:"id"`
+	status, id, err := e.createSessionStatus(ctx, title, "")
+	if err != nil {
+		return "", err
 	}
-	err := e.doJSON(ctx, http.MethodPost, "/v1/sessions", map[string]any{
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("create session: status %d", status)
+	}
+	if id == "" {
+		return "", errors.New("create session: empty id")
+	}
+	return id, nil
+}
+
+// createSessionStatus returns the HTTP status even for 4xx responses. A
+// non-nil error is reserved for transport/decoding failures.
+func (e *agentEnv) createSessionStatus(ctx context.Context, title, idemKey string) (int, string, error) {
+	raw, err := json.Marshal(map[string]any{
 		"title":     title,
 		"provider":  "openai",
 		"model":     "bench-model",
 		"workspace": e.workspace,
-	}, &out)
-	return out.ID, err
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.baseURL+"/v1/sessions", bytes.NewReader(raw))
+	if err != nil {
+		return 0, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("Content-Type", "application/json")
+	if idemKey != "" {
+		req.Header.Set("Idempotency-Key", idemKey)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var out struct {
+		ID string `json:"id"`
+	}
+	if len(data) > 0 {
+		_ = json.Unmarshal(data, &out)
+	}
+	return resp.StatusCode, out.ID, nil
+}
+
+func (e *agentEnv) countSessions(ctx context.Context) (int, error) {
+	total := 0
+	after := ""
+	for {
+		path := "/v1/sessions?limit=200"
+		if after != "" {
+			path += "&after=" + url.QueryEscape(after)
+		}
+		var out struct {
+			Sessions []struct {
+				ID string `json:"id"`
+			} `json:"sessions"`
+			NextAfter string `json:"next_after"`
+		}
+		if err := e.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+			return total, err
+		}
+		total += len(out.Sessions)
+		if out.NextAfter == "" || len(out.Sessions) == 0 {
+			return total, nil
+		}
+		after = out.NextAfter
+	}
 }
 
 func (e *agentEnv) submitTurn(ctx context.Context, session, input string) error {
@@ -828,16 +986,17 @@ func (e *agentEnv) doJSON(ctx context.Context, method, path string, payload, out
 // ---- aggregation ----
 
 type trialData struct {
-	mu      sync.Mutex
-	lat     map[string][]float64
-	ops     int
-	errors  int
-	samples []string
-	wall    time.Duration
+	mu       sync.Mutex
+	lat      map[string][]float64
+	counters map[string]float64
+	ops      int
+	errors   int
+	samples  []string
+	wall     time.Duration
 }
 
 func newTrialData() *trialData {
-	return &trialData{lat: make(map[string][]float64)}
+	return &trialData{lat: make(map[string][]float64), counters: make(map[string]float64)}
 }
 
 func (t *trialData) record(name string, d time.Duration) {
@@ -850,6 +1009,22 @@ func (t *trialData) addOp() {
 	t.mu.Lock()
 	t.ops++
 	t.mu.Unlock()
+}
+
+func (t *trialData) setCounter(name string, v int) {
+	t.mu.Lock()
+	t.counters[name] = float64(v)
+	t.mu.Unlock()
+}
+
+func (t *trialData) counterValues() map[string]float64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]float64, len(t.counters))
+	for name, v := range t.counters {
+		out[name] = v
+	}
+	return out
 }
 
 func (t *trialData) addError(err error) {
@@ -893,13 +1068,14 @@ type Stats struct {
 }
 
 type trialResult struct {
-	Trial        int              `json:"trial"`
-	WallMS       float64          `json:"wall_ms"`
-	Ops          int              `json:"ops"`
-	Throughput   float64          `json:"throughput_per_s"`
-	Errors       int              `json:"errors"`
-	ErrorSamples []string         `json:"error_samples,omitempty"`
-	Metrics      map[string]Stats `json:"metrics"`
+	Trial        int                `json:"trial"`
+	WallMS       float64            `json:"wall_ms"`
+	Ops          int                `json:"ops"`
+	Throughput   float64            `json:"throughput_per_s"`
+	Errors       int                `json:"errors"`
+	ErrorSamples []string           `json:"error_samples,omitempty"`
+	Metrics      map[string]Stats   `json:"metrics"`
+	Details      map[string]float64 `json:"details,omitempty"`
 }
 
 type Aggregate struct {
@@ -907,6 +1083,7 @@ type Aggregate struct {
 	Config      map[string]any   `json:"config"`
 	Trials      []trialResult    `json:"trials"`
 	Metrics     map[string]Stats `json:"metrics_median"`
+	Details     map[string]Stats `json:"details_median,omitempty"`
 	Throughput  Stats            `json:"throughput_per_s"`
 	TotalErrors int              `json:"total_errors"`
 }
@@ -927,6 +1104,22 @@ func (a *Aggregate) finalize() {
 			}
 		}
 		a.Metrics[name] = medianStats(list)
+	}
+	a.Details = make(map[string]Stats)
+	detailNames := make(map[string]bool)
+	for _, tr := range a.Trials {
+		for name := range tr.Details {
+			detailNames[name] = true
+		}
+	}
+	for name := range detailNames {
+		vals := make([]float64, 0, len(a.Trials))
+		for _, tr := range a.Trials {
+			if v, ok := tr.Details[name]; ok {
+				vals = append(vals, v)
+			}
+		}
+		a.Details[name] = computeStats(vals)
 	}
 	thr := make([]float64, 0, len(a.Trials))
 	for _, tr := range a.Trials {
@@ -1012,6 +1205,10 @@ func printAggregate(a *Aggregate) {
 		s := a.Metrics[name]
 		fmt.Printf("  %-10s p50=%8.2f  p90=%8.2f  p95=%8.2f  p99=%8.2f  min=%8.2f  max=%8.2f  (n=%d, ms)\n",
 			name, s.P50, s.P90, s.P95, s.P99, s.Min, s.Max, s.Count)
+	}
+	for _, name := range sortedKeys(a.Details) {
+		s := a.Details[name]
+		fmt.Printf("  %-24s median=%8.1f  min=%8.1f  max=%8.1f\n", name, s.P50, s.Min, s.Max)
 	}
 	t := a.Throughput
 	fmt.Printf("  %-10s p50=%8.2f  p90=%8.2f  p95=%8.2f  min=%8.2f  max=%8.2f  (ops/s)\n",

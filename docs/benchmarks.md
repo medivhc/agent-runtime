@@ -1,10 +1,11 @@
-# agent-runtime 性能回归基准（P8 / `p8-bench-regression`）
+# agent-runtime 性能回归基准（P8 / P11）
 
-> 日期：2026-12-12 · 分支：`p8-bench-regression`（基于 `origin/main` `92a7a17`，v0.7.0 release）
+> 日期：2026-12-12 · 分支：P8 `p8-bench-regression`，P11 `p11-sandbox-bench`
+> 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11），均为 v0.7.0
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
-> vs current `92a7a17`（v0.7.0；运行时与实测的 `b61e568` 相同，仅多了发布元数据）
-> 目标：首 token 延迟（TTFT）与并发吞吐回归；同时记录会话创建吞吐。
+> 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等。
 > **本文只做测量与记录，不修改运行时/存储实现。**
+> P11 的数据见 §7；P8 的 TTFT 数据保持不变。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -36,8 +37,13 @@ P8 的对照需要同一份压测器驱动两个不同版本的二进制，因�
 - 把基线换成 **v0.2.0**（最早可运行的 HTTP API）时，创建吞吐约 1079 creates/s，与 current
   的 1056 creates/s 基本持平；即 current 的创建吞吐是“回到 0.2 水平”，相对 v0.4.0 则是回退。
 
-> 数字是单机、共享开发机上的回归信号，不是 SLA。每个场景 5 轮，baseline/current 交替运行，
-> 表格取“每轮先算分位数、再对 5 轮取中位数”，并在正文给出轮间范围。
+> 数字是单机、共享开发机上的回归信号，不是 SLA。P8 每个场景 5 轮，P11 的 create/幂等
+> 场景 10 轮；baseline/current 交替运行，表格取“每轮先算分位数、再对轮次取中位数”，
+> 并在正文给出轮间范围。
+
+> **P11 追加（10 轮交替）**：同一 v0.4.0 对照下 create 吞吐为 1014.7 vs 562.2 creates/s
+> （-44.6%），P95 20.82 vs 65.76 ms；并发同 key 重试在响应上幂等，但会在库里落多个
+> session（32 请求最坏 32 个、64 请求最坏 55 个）。详见 §7。
 
 ---
 
@@ -291,8 +297,107 @@ $OUT/
 
 ---
 
-## 7. 变更记录
+## 7. P11：create 成本与并发幂等（2026-12-12）
 
+P8 只测了基线/当前的 TTFT 与吞吐，没有单独量化 create 端点，也没有并发幂等数据。
+P11 在 `72176eb` 上补这两组数字，并给出沙箱验收记录（见
+[`sandbox-acceptance.md`](./sandbox-acceptance.md)）。
+
+### 7.1 方法
+
+- 同一台共享主机、同一个 `bench/regression` 压测器；每轮全新 data dir、SQLite、进程；
+- create 对照：v0.4.0（`d1559c0`）与 current（`72176eb`）逐轮交替，10 轮；
+- 64 个会话、16 并发；current 使用 p7 profile（global cap 8，关闭每客户端配额）；
+- “无 key vs 唯一 `Idempotency-Key`”也逐轮交替 10 轮，消除“谁后跑谁吃亏”；
+- 幂等压测：`mode=idem`，N 个请求共享同一个 `Idempotency-Key`，10 轮；
+  `same` 表示 body 相同，`diff` 表示 body 不同。报告每轮
+  `GET /v1/sessions` 的落库总数——响应体不能证明副作用次数。
+
+### 7.2 create 吞吐与延迟
+
+| 版本 | creates/s P50（轮间 min–max） | create P50 | create P95 |
+|---|---:|---:|---:|
+| v0.4.0 baseline `d1559c0` | 1014.7（946.2–1810.1） | 14.84 ms | 20.82 ms |
+| current `72176eb` | 562.2（42.7–740.3） | 13.43 ms | **65.76 ms** |
+| 变化 | **-44.6%** | -9.5% | **+215.9%** |
+
+吞吐约为 baseline 的 55%，**成本主要落在长尾**：P95 从约 21 ms 升到 66 ms，而 P50 在
+10 轮里没有稳定方向（本次为 -9.5%，早先 5 轮为 +29.8%）。原因是 current 每次 create 都
+写一条 `session.create` 审计；SQLite 只有一个写连接，16 并发下 session、审计、幂等记录
+串行排队。并发越高，P50 越不可靠，吞吐与 P95 才是可复现的信号（代码路径见
+`internal/api/handlers.go` 的 `handleCreateSession`）。
+
+> 绝对吞吐对主机 I/O 很敏感：P8 在不同时段曾测得 baseline 4561.7 / current 1055.8
+> creates/s。P11 的同轮交替数据（1014.7 vs 562.2）更适合判断相对成本。10 轮中
+> current 有一轮遇到主机停顿（42.7 creates/s），baseline 有一轮偏高（1810.1）；
+> 中位数不受单轮影响。
+
+current 自身加唯一 `Idempotency-Key` 的额外成本（同轮交替，10 轮）：
+
+| 配置 | creates/s P50（min–max） | create P50 | create P95 |
+|---|---:|---:|---:|
+| 无 Idempotency-Key | 560.2（43.5–994.7） | 17.90 ms | 63.31 ms |
+| 唯一 Idempotency-Key | 387.6（47.9–921.1） | 29.61 ms | 78.10 ms |
+| 变化 | **-30.8%** | **+65.4%** | +23.4% |
+
+两条路径各有一轮主机停顿；其余轮次分别在 365–995 / 413–921 creates/s。唯一 key 多一次
+`idempotency_keys` 查询和插入，在 SQLite 单写连接下把吞吐进一步压低约三成、P50 抬高约
+六成。调用方如果对每个 create 都带 key，这是固定开销。
+
+### 7.3 并发幂等：同一 key 会创建多个会话
+
+| 场景 | 请求数 | 201 | 409 | 不同响应 session id | DB 中 session 数（中位，范围） | 重复 session 数（中位，范围） | 请求 P50 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| same key / same body，8 并发 | 8 | 8 | 0 | 1 | 8（2–8） | **7（1–7）** | 17.13 ms |
+| same key / same body，32 并发 | 32 | 32 | 0 | 1 | 28（1–32） | **27（0–31）** | 38.96 ms |
+| same key / same body，64 并发 | 64 | 64 | 0 | 1 | 2（1–55） | **1（0–54）** | 30.95 ms |
+| same key / different body，32 并发 | 32 | 1 | 31 | 1 | 9（1–31） | **8（0–30）** | 13.04 ms |
+
+10 轮逐轮落库数（可直接看出不确定性）：
+
+```text
+same 8  concurrency: 8  8  8  8  5  8  6  8  8  2
+same 32 concurrency: 30 28 28 32 4  27 2  32 1  32
+same 64 concurrency: 55 21 27 1  1  32 3  1  1  1
+diff 32 concurrency: 4  25 31 4  3  17 1  1  21 14
+```
+
+结论：
+
+- **响应看起来是幂等的，副作用不是。** same body 时所有请求都拿到同一个 session id
+  和 201，但数据库里可能落了 1–55 个会话；diff body 时正确返回 1×201 + 31×409，
+  但输家中已经执行 handler 的请求仍会把会话留在库里（10 轮中位 9 个，最坏 31 个）。
+- 这是**正确性缺陷**，不是单纯的性能问题。重试风暴、双发客户端或代理重放会放大
+  重复会话、审计记录与用量统计；而调用方从响应上完全看不出来。
+- 根因是 `internal/api/idempotency.go` 的 check-then-act 不是原子操作：请求先 `Get`，
+  未命中就执行 handler，最后才 `Put`。并发请求都可能在 `Get` 时未命中，各自创建
+  session 并写审计；`Put` 只有一个赢家，输家回放/返回 409，但已发生的副作用不会回滚。
+- 结果取决于调度：32 并发中位落 28 个，64 并发中位只落 2 个（10 轮中有 6 轮只落 1 个），
+  但最坏一轮 64 请求落 55 个。不能用“通常只落一个”来掩盖竞态。
+- 修复方向（不在本分支实施）：按 key 做进程内 singleflight/互斥，或在执行 handler 前
+  先用 `INSERT` 预留 key；同时补一个并发同 key 的契约测试。多进程部署需要数据库级
+  预留或唯一约束。
+
+### 7.4 复现
+
+```bash
+# 单独跑 create / idempotency 套件（含 10 轮交替的 no-key vs unique-key）
+TRIALS=10 OUT=/tmp/opencode/p11-bench-results bench/idempotency/run.sh
+
+# 手工跑一个并发幂等场景
+bench-regression -bin ./agent-runtime -mode idem -sessions 32 -concurrency 32 \
+  -idem-mode same -cap-mode ga -max-concurrent-sessions 64 \
+  -per-client-sessions 0 -per-client-requests 0 -trials 10 \
+  -json-out /tmp/idem-same-32.json
+```
+
+---
+
+## 8. 变更记录
+
+- **P11（2026-12-12）**：`bench/regression` 增加 `idem` 模式与 `bench/idempotency` 套件，
+  在 `72176eb` 上量化 create 的审计/幂等成本，并复现并发同 key 重复落库；
+  同时给 `examples/acceptance` 增加 `ACCEPTANCE_SANDBOX=1` 路径，记录 15/15 沙箱验收。
 - **P8（2026-12-12）**：新增 `bench/regression` 外部 HTTP 压测器与 `run.sh`，
   记录 v0.4.0 vs current main 的 TTFT/并发吞吐，补充 v0.2.0 create-only 对照，
   并记录 P7 默认配额下的单客户端表现。

@@ -18,6 +18,25 @@ make acceptance
 ACCEPTANCE_AGENT_PORT=18419 ACCEPTANCE_MOCK_PORT=18420 bash examples/acceptance/run.sh
 ```
 
+## 沙箱模式（P11）
+
+打开沙箱并让 mock 走 `sandbox` 场景：
+
+```bash
+ACCEPTANCE_SANDBOX=1 make acceptance
+```
+
+此时配置为 `sandbox.enabled=true`、`command_allowlist=["ls"]`、`landlock=auto`，
+场景依次执行 `write_file`、`run_command ls`、`run_command rm`。验收会额外断言：
+
+- `ls` 成功（exit 0，stdout 含 `hello.txt`）；
+- `rm` 在执行前被拒绝，tool 结果为 `error=denied`；
+- 审计中 `run_command` 同时有 `ok` 与 `denied` 的 `tool.finish`；
+- `hello.txt` 仍然存在。
+
+沙箱运行是 15 项检查，默认（关闭沙箱）是 12 项；完整记录见
+[`docs/sandbox-acceptance.md`](../../docs/sandbox-acceptance.md)。
+
 保留临时目录（SQLite、日志、工作区）便于排障：
 
 ```bash
