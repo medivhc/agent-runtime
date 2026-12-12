@@ -212,6 +212,9 @@ internal/docs/            文档一致性测试（链接/路由/配置/错误码
 examples/demo/            无 API key 的确定性流式 demo
 examples/lifecycle/       取消与崩溃恢复的跨进程生命周期 demo
 examples/quickstart/      面向真实服务的可运行客户端示例
+examples/curl/            只用 curl + jq 的完整调用示例
+examples/sse-client/      零依赖 Go SSE 客户端示例
+examples/resume/          断线 + 跨进程续传示例（messages?after_seq=）
 config.example.json       可复制的完整配置样例
 ```
 
@@ -219,6 +222,7 @@ config.example.json       可复制的完整配置样例
 
 - 快速开始与错误处理：[`docs/quickstart.md`](docs/quickstart.md)
 - 配置与 CLI：[`docs/config.md`](docs/config.md)
+- 上手示例集：[`docs/examples.md`](docs/examples.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
@@ -299,6 +303,17 @@ go run ./examples/quickstart \
 
 它会展示：Bearer 鉴权、幂等键、SSE 消费、断线后的 `messages` 补齐、统一错误体解析，
 以及 usage/审计校验。
+
+三个客户端上手示例见 [`examples/README.md`](examples/README.md) 与
+[`docs/examples.md`](docs/examples.md)。每个 `run.sh` 都会在临时目录启动确定性的
+mock provider 和真实 `agent-runtime serve`，不需要 API key 或联网：
+
+```bash
+bash examples/curl/run.sh        # curl + jq：创建会话、SSE、turn、messages、usage、审计
+bash examples/sse-client/run.sh  # Go SSE 客户端：keepalive、多行 data、工具事件
+bash examples/resume/run.sh      # 断线续传：checkpoint + messages?after_seq= 补齐
+```
+
 ### 一次完整调用
 > 版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
 > 跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；发布流程与验收清单

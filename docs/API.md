@@ -633,7 +633,11 @@ type envelope struct {
     `GET /messages?after_seq=<seq>` 补齐，再重新订阅。
 
 完整可运行客户端见 [`examples/quickstart/main.go`](../examples/quickstart/main.go)，
-教程见 [`docs/quickstart.md`](quickstart.md)。
+教程见 [`docs/quickstart.md`](quickstart.md)。另外三个分主题示例见
+[`docs/examples.md`](examples.md)：[`examples/curl`](../examples/curl/README.md)
+（纯 curl）、[`examples/sse-client`](../examples/sse-client/README.md)（SSE 客户端）
+和 [`examples/resume`](../examples/resume/README.md)（断线后 `messages?after_seq=`
+补齐，不使用 `Last-Event-ID`）。
 
 ## 7. 契约测试
 
