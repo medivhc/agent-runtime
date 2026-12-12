@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -116,8 +117,10 @@ func TestEnsureAPIToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %04o, want 0600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("mode = %04o, want 0600", got)
+		}
 	}
 
 	again, err := EnsureAPIToken(dir)
@@ -125,10 +128,12 @@ func TestEnsureAPIToken(t *testing.T) {
 		t.Fatalf("second call = %q, %v; want stable token", again, err)
 	}
 
-	if err := os.Chmod(TokenPath(dir), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := EnsureAPIToken(dir); err == nil {
-		t.Fatal("accepted token with wide permissions")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(TokenPath(dir), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := EnsureAPIToken(dir); err == nil {
+			t.Fatal("accepted token with wide permissions")
+		}
 	}
 }

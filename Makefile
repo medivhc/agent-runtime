@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract vet fmt check quickstart acceptance release-demo release clean
+.PHONY: help build test contract vet fmt check cross quickstart acceptance release-demo release clean
 
 help:
-	@echo "targets: build test contract vet fmt check quickstart acceptance release-demo release clean"
+	@echo "targets: build test contract vet fmt check cross quickstart acceptance release-demo release clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -34,6 +34,14 @@ fmt:
 	if [ -n "$$files" ]; then echo "gofmt needed:"; echo "$$files"; exit 1; fi
 
 check: fmt vet test
+
+# Cross-compile the same targets as the CI matrix. Android arm64 is the
+# gomobile/NDK target; Termux runs the linux/arm64 archive.
+cross:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build ./...
+	CGO_ENABLED=0 GOOS=windows GOARCH=arm64 $(GO) build ./...
+	CGO_ENABLED=0 GOOS=android GOARCH=arm64 $(GO) build ./...
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 $(GO) build ./...
 
 quickstart:
 	bash scripts/quickstart.sh

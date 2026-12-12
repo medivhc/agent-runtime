@@ -12,7 +12,7 @@ DIST="${RELEASE_DIR:-$ROOT/dist}"
 VERSION="${RELEASE_VERSION:-$(cat "$ROOT/VERSION")}"
 COMMIT="${RELEASE_COMMIT:-$(cd "$ROOT" && git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 BUILD_DATE="${RELEASE_BUILD_DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-TARGETS="${RELEASE_TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64}"
+TARGETS="${RELEASE_TARGETS:-linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64}"
 
 LDFLAGS="-s -w \
  -X github.com/medivhc/agent-runtime/internal/buildinfo.Version=${VERSION} \

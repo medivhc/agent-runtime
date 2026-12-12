@@ -187,6 +187,7 @@ func TestConsumeEventsEndsEarly(t *testing.T) {
 func TestResolveToken(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("AGENT_RUNTIME_TOKEN", "")
 	t.Setenv("AGENT_RUNTIME_DATA_DIR", "")
 

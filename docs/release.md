@@ -39,6 +39,7 @@ make build          # bin/agent-runtime，注入 VERSION/commit/BUILD_DATE
 make test           # go test ./... -count=1
 make contract       # AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./... -count=1
 make check          # gofmt + go vet + test
+make cross          # Windows amd64/arm64、Android arm64、Linux arm64 交叉编译
 ```
 
 ## 3. 发布产物
@@ -50,7 +51,7 @@ RELEASE_TARGETS="linux/amd64 darwin/arm64" make release
 ```
 
 默认目标：`linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`、
-`windows/amd64`。产物写入 `dist/`（已 gitignore）：
+`windows/amd64`、`windows/arm64`。产物写入 `dist/`（已 gitignore）：
 
 ```text
 dist/

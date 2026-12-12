@@ -68,8 +68,10 @@ agent-runtime __sandbox-exec --spec-fd=3 --error-fd=4
   workspace 内、环境变量格式合法。
 - 成功时 `syscall.Exec` 替换自身，不额外留下进程。
 
-非 Linux 平台不启用 helper；仍保留 allowlist、路径校验、超时和输出上限，
-但 rlimit/Landlock 能力由 `sandbox.Capabilities` 明确报告为不可用。
+非 Linux 平台不启用 helper。Windows 改用 Job Object（进程树/内存/CPU/进程数）
+和受限令牌（`CreateRestrictedToken`），仍保留 allowlist、路径校验、超时和输出上限；
+Android/Termux 继承 Linux 能力。rlimit/Landlock/Job Object 的实际可用性由
+`sandbox.Capabilities` 明确报告。平台安装与差异见 [`PLATFORMS.md`](./PLATFORMS.md)。
 
 ## 4. Landlock
 

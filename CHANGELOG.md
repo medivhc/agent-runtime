@@ -15,6 +15,24 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 - `engine.cancel` trace event with cancelled/running/queued counts and duration.
 - End-to-end trace integration test covering session creation, tool error,
   cancellation and API error correlation (`internal/api/trace_integration_test.go`).
+- W-40 cross-platform delivery: a CI matrix builds and tests Linux and Windows,
+  cross-compiles `GOOS=windows` (amd64/arm64) and `GOOS=android` (arm64), and
+  fails if cgo sneaks into the dependency graph.
+- Windows process sandbox: Job Objects replace rlimits for process-tree
+  containment, memory, CPU and active-process limits; commands run under a
+  `CreateRestrictedToken(DISABLE_MAX_PRIVILEGE)` token and are assigned to the
+  Job before their primary thread is resumed.
+- `agent-runtime service install|uninstall|start|stop|status|run` manages the
+  binary as a Windows service through the SCM; `scripts/install-windows-service.ps1`
+  provides the equivalent `sc.exe` flow.
+- Windows-aware PATH/PATHEXT resolution, `USERPROFILE`/`TEMP`/`TMP` isolation,
+  case-insensitive environment and path comparisons, and a `file:///C:/...`
+  SQLite DSN.
+- Cross-platform path/permission tests for config, auth, workspace tools and the
+  audit/state database; POSIX-only assertions skip on Windows.
+- [`docs/PLATFORMS.md`](docs/PLATFORMS.md) (three-platform install matrix and
+  differences) and [`docs/android.md`](docs/android.md) (Termux delivery plus a
+  gomobile binding draft).
 
 ## [0.7.0] - 2026-12-12
 

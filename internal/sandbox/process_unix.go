@@ -3,22 +3,34 @@
 package sandbox
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
 )
 
-func setSysProcAttr(cmd *exec.Cmd) {
-	// Put the child in its own process group so a timeout kills the whole
-	// tree (including background children), not just the direct process.
+// unixProcessTree keeps the whole command in its own process group so a
+// timeout or cancellation kills background children too.
+type unixProcessTree struct {
+	cmd *exec.Cmd
+}
+
+func newProcessTree(Limits) (processTree, error) {
+	return &unixProcessTree{}, nil
+}
+
+func (t *unixProcessTree) configure(cmd *exec.Cmd) {
+	t.cmd = cmd
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
-func stopGroup(cmd *exec.Cmd, grace time.Duration, done <-chan struct{}) {
-	if cmd.Process == nil {
+func (t *unixProcessTree) attach(*os.Process) error { return nil }
+
+func (t *unixProcessTree) stop(grace time.Duration, done <-chan struct{}) {
+	if t.cmd == nil || t.cmd.Process == nil {
 		return
 	}
-	pgid := cmd.Process.Pid
+	pgid := t.cmd.Process.Pid
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
@@ -30,12 +42,14 @@ func stopGroup(cmd *exec.Cmd, grace time.Duration, done <-chan struct{}) {
 	}
 }
 
-func cleanupGroup(cmd *exec.Cmd) {
-	if cmd.Process == nil {
+func (t *unixProcessTree) cleanup() {
+	if t.cmd == nil || t.cmd.Process == nil {
 		return
 	}
 	// Kill any background children left in the group after the leader exits.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
 }
+
+func (t *unixProcessTree) close() {}
 
 func supportsProcessGroup() bool { return true }

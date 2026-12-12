@@ -115,7 +115,7 @@ func TestReadFileRejectsEscapes(t *testing.T) {
 	}
 
 	if err := os.Symlink(filepath.Join(base, "secret.txt"), filepath.Join(ws, "link.txt")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skipf("symlink unsupported: %v", err)
 	}
 	res := invokeFile(t, r, ws, "read_file", `{"path":"link.txt"}`)
 	if !res.IsError || ResultOutcome(res) != OutcomeDenied {
@@ -172,7 +172,7 @@ func TestWriteFileRejectsEscapesAndSymlinks(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(ws, "link.txt")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skipf("symlink unsupported: %v", err)
 	}
 	res = invokeFile(t, r, ws, "write_file", `{"path":"link.txt","content":"hacked"}`)
 	if !res.IsError || ResultOutcome(res) != OutcomeDenied {
@@ -284,7 +284,7 @@ func TestListDirDoesNotFollowSymlinks(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(ws, "linkdir")); err != nil {
-		t.Fatalf("symlink: %v", err)
+		t.Skipf("symlink unsupported: %v", err)
 	}
 	r := newFileRegistry(t, FileToolOptions{})
 
