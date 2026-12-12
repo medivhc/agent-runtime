@@ -36,6 +36,14 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   `TestContractIdempotencyConcurrentConflictResponse` assert byte-for-byte
   replay, the `idempotency_conflict` envelope, no winner-id leakage and no
   duplicate enqueue.
+- P21 GA hardening iteration: contract and recovery coverage for error and
+  timeout edges. New provider/store/session tests pin error diagnostics across
+  `errors.As`, terminal-session turn rejection, turn-state sentinels and the
+  exactly-one-running-turn claim rule. New tools tests cover
+  `InvokeOptions.Timeout`, recovered panics and unknown tools. Engine tests
+  prove a timed-out tool or provider call fails with `error_code=timeout`
+  without wedging the session: the session returns to idle and the next turn
+  completes. See [`docs/contracts/provider-tools-session.md`](docs/contracts/provider-tools-session.md).
 
 ### Fixed
 

@@ -2,7 +2,9 @@ package provider
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/medivhc/agent-runtime/internal/domain"
 )
@@ -109,5 +111,40 @@ func TestContractChatRequestZeroValue(t *testing.T) {
 	var resp ChatResponse
 	if resp.FinishReason != "" || resp.Usage != (domain.Usage{}) {
 		t.Fatalf("zero ChatResponse = %+v", resp)
+	}
+}
+
+// TestContractErrorKeepsDiagnostics pins that wrapping and unwrapping a
+// provider error does not lose the retry/credential diagnostics callers use to
+// classify a failure: kind, status code, retry hint and request id all survive
+// fmt.Errorf("%w") and errors.As.
+func TestContractErrorKeepsDiagnostics(t *testing.T) {
+	cause := errors.New("upstream reset")
+	base := &Error{
+		Kind:       ErrRateLimit,
+		StatusCode: 429,
+		RetryAfter: 3 * time.Second,
+		RequestID:  "req_abc",
+		Message:    "slow down",
+		Err:        cause,
+	}
+	wrapped := fmt.Errorf("provider call: %w", base)
+
+	var got *Error
+	if !errors.As(wrapped, &got) {
+		t.Fatalf("errors.As failed for %v", wrapped)
+	}
+	if got != base {
+		t.Fatalf("errors.As returned %p, want %p", got, base)
+	}
+	if got.Kind != ErrRateLimit || got.StatusCode != 429 ||
+		got.RetryAfter != 3*time.Second || got.RequestID != "req_abc" {
+		t.Fatalf("diagnostics = %+v", got)
+	}
+	if !errors.Is(wrapped, cause) {
+		t.Fatal("wrapped error must still expose the provider cause")
+	}
+	if got.Error() != "slow down" {
+		t.Fatalf("Error() = %q, want the redacted message", got.Error())
 	}
 }
