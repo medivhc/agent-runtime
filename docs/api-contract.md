@@ -1,14 +1,15 @@
-# agent-runtime API 请求/响应契约（P26 / P27 / P28 / P33 / P34）
+# agent-runtime API 请求/响应契约（P26 / P27 / P28 / P33 / P34 / P38）
 
-> 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页 +
+> 状态：**已落地**（2026-12-14，P26 资源字段 + P27 事件/幂等/分页 +
 > P28 端点/错误码/终页边界矩阵 + P33 超时/重连语义 +
-> P34 全路由方法矩阵、错误路径与 SSE 握手）。
+> P34 全路由方法矩阵、错误路径与 SSE 握手 + P38 API 表面 schema 快照）。
 > 可执行契约：
 > [`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)（REST 字段）、
 > [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）、
 > [`internal/api/contract_p28_test.go`](../internal/api/contract_p28_test.go)（端点矩阵、错误码矩阵、分页终页）、
 > [`internal/api/contract_p33_test.go`](../internal/api/contract_p33_test.go)（provider 超时、SSE 重连/坏游标）、
-> [`internal/api/contract_p34_test.go`](../internal/api/contract_p34_test.go)（405 矩阵、错误路径、SSE 握手）。
+> [`internal/api/contract_p34_test.go`](../internal/api/contract_p34_test.go)（405 矩阵、错误路径、SSE 握手）、
+> [`internal/api/contract_p38_test.go`](../internal/api/contract_p38_test.go)（API 表面快照与回归对比）。
 > 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
 > [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
 >
@@ -94,6 +95,31 @@ SSE 握手缺口：
 事件静态发射的字段（以及 `fields...` 切片）与 `docs/tracing.md` 的字段列逐项
 比对。核对时发现 `session.recover` 行漏了 `repaired_tools` / `queued_sessions`，
 已补齐；当前所有事件字段与目录一致。
+
+### 1.4 P38 API 表面 schema 快照
+
+[`internal/api/contract_p38_test.go`](../internal/api/contract_p38_test.go) 把公开
+HTTP API 的**线上表面**固化成可审阅的 golden：
+
+- [`internal/api/testdata/api-surface.golden.json`](../internal/api/testdata/api-surface.golden.json)
+  记录 11 条路径的成功状态码、`Content-Type`、精确 `Allow`、响应 JSON 形状
+  （对象字段、数组元素、nullable、`date-time` 标记）、SSE 握手头与事件 data 形状，
+  以及 401/400/404/405/409 的代表性错误 envelope。
+- 快照只记录**形状**，不记录 token、ID、时间或文本值；RFC3339 时间只标记为
+  `date-time`，因此确定性 mock 运行可重复。
+- 回归对比：`make contract-surface`（等价于
+  `go test ./internal/api -run TestP38ContractAPISurfaceSnapshot -count=1`）。
+- 差异报告：快照漂移时测试失败，并写入
+  `out/contract-surface/api-surface-report.json` 与
+  `out/contract-surface/api-surface-report.md`，逐条列出新增、删除和变更的叶子
+  路径，便于 review 或定位兼容性回归。
+- 接受有意变更：先看报告，再执行 `make contract-surface-update`
+  （等价于 `UPDATE_API_SURFACE=1 go test ./internal/api -run TestP38ContractAPISurfaceSnapshot -count=1`）
+  并提交更新后的 golden。
+
+P38 与 P26/P28 的关系：P26/P28 断言具体字段集合和状态码，P38 额外提供一份全表面
+快照，任何新增/删除字段、类型变化、SSE 事件字段变化或 `Allow` 变化都会形成可读
+diff，而不是只留下一条泛化的测试失败。
 
 ---
 
@@ -582,6 +608,9 @@ go test ./internal/api -run 'TestP26' -count=1 -v
 # 整个 API 契约套件（行为 + 形状）
 go test ./internal/api -run Contract -count=1
 
+# API 表面快照回归对比（失败时写 out/contract-surface/ 报告）
+make contract-surface
+
 # 对已运行实例做黑盒检查
 AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
 AGENT_RUNTIME_TOKEN=$(cat ~/.agent-runtime/api-token) \
@@ -594,6 +623,8 @@ go test ./internal/api -run 'TestP26|Contract' -count=1
 
 1. `internal/api/contract_p26_test.go` 的字段集合断言；
 2. 本文对应端点的表格与示例；
-3. 若影响通用语义，更新 [`docs/API.md`](./API.md)。
+3. 若影响通用语义，更新 [`docs/API.md`](./API.md)；
+4. 审阅 `make contract-surface` 的漂移报告，确认是兼容变更后运行
+   `make contract-surface-update` 并提交新的 golden。
 
 否则 `go test ./internal/api -run TestP26` 会直接失败，避免文档与实现再次漂移。
