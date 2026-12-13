@@ -184,3 +184,110 @@ func TestInvokeFailureOutcomesEmitTrace(t *testing.T) {
 		t.Fatalf("tool.cancelled = %+v", got)
 	}
 }
+
+// TestInvokeMetricAndLimitEvents pins the metric/log fields added in P35:
+// every result carries argument/result byte counts, and a call that hits an
+// argument or result limit emits a dedicated warn-level tool.limit event.
+func TestInvokeMetricAndLimitEvents(t *testing.T) {
+	dir := t.TempDir()
+	if err := tracing.Init(tracing.Config{Enabled: true, Dir: dir, MinLevel: tracing.LevelTrace, Capacity: 256}); err != nil {
+		t.Fatalf("tracing.Init: %v", err)
+	}
+	t.Cleanup(func() { _ = tracing.Close() })
+
+	r := newTestRegistry(t)
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("echo", `{"type":"object"}`),
+		call: func(context.Context, Call) (Result, error) {
+			return Result{Content: "ok"}, nil
+		},
+	})
+	mustRegister(t, r, fakeTool{
+		spec: domainSpec("dumpy", `{"type":"object"}`),
+		call: func(context.Context, Call) (Result, error) {
+			return Result{Content: strings.Repeat("a", 40)}, nil
+		},
+	})
+
+	ctx := context.Background()
+	args := json.RawMessage(`{"x":"abc"}`)
+	if res := r.Invoke(ctx, Call{ID: "call_ok", Name: "echo", Arguments: args}, InvokeOptions{}); res.IsError {
+		t.Fatalf("echo result = %+v", res)
+	}
+	if res := r.Invoke(ctx, Call{ID: "call_big", Name: "dumpy", Arguments: json.RawMessage(`{}`)}, InvokeOptions{MaxResultBytes: 10}); !res.Truncated {
+		t.Fatalf("dumpy result = %+v, want truncated", res)
+	}
+	if res := r.Invoke(ctx, Call{ID: "call_args", Name: "echo", Arguments: args}, InvokeOptions{MaxArgBytes: 5}); res.Meta["error_code"] != "arguments_too_large" {
+		t.Fatalf("oversized args result = %+v", res)
+	}
+
+	if err := tracing.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	events := readTraceFile(t, dir)
+
+	var okResult, truncResult *traceEvent
+	var resultLimit, argLimit *traceEvent
+	for i := range events {
+		ev := &events[i]
+		switch ev.Event {
+		case "tool.result":
+			if ev.KV["call"] == "call_ok" {
+				okResult = ev
+			}
+			if ev.KV["call"] == "call_big" {
+				truncResult = ev
+			}
+		case "tool.limit":
+			if ev.KV["call"] == "call_big" {
+				resultLimit = ev
+			}
+			if ev.KV["call"] == "call_args" {
+				argLimit = ev
+			}
+		}
+	}
+
+	if okResult == nil {
+		t.Fatalf("missing tool.result for call_ok in %+v", events)
+	}
+	if got, _ := okResult.KV["arg_bytes"].(float64); got != float64(len(args)) {
+		t.Fatalf("arg_bytes = %#v, want %d", okResult.KV["arg_bytes"], len(args))
+	}
+	if got, _ := okResult.KV["result_bytes"].(float64); got != 2 {
+		t.Fatalf("result_bytes = %#v, want 2", okResult.KV["result_bytes"])
+	}
+
+	if truncResult == nil {
+		t.Fatalf("missing tool.result for call_big in %+v", events)
+	}
+	if truncResult.KV["truncated"] != true {
+		t.Fatalf("truncated = %#v, want true", truncResult.KV["truncated"])
+	}
+
+	if resultLimit == nil {
+		t.Fatalf("missing result tool.limit in %+v", events)
+	}
+	if resultLimit.Level != "warn" || resultLimit.KV["kind"] != "result" {
+		t.Fatalf("result tool.limit = %+v", resultLimit)
+	}
+	if got, _ := resultLimit.KV["bytes"].(float64); got != 40 {
+		t.Fatalf("result limit bytes = %#v, want 40", resultLimit.KV["bytes"])
+	}
+	if got, _ := resultLimit.KV["limit"].(float64); got != 10 {
+		t.Fatalf("result limit = %#v, want 10", resultLimit.KV["limit"])
+	}
+
+	if argLimit == nil {
+		t.Fatalf("missing argument tool.limit in %+v", events)
+	}
+	if argLimit.Level != "warn" || argLimit.KV["kind"] != "arguments" {
+		t.Fatalf("argument tool.limit = %+v", argLimit)
+	}
+	if got, _ := argLimit.KV["bytes"].(float64); got != float64(len(args)) {
+		t.Fatalf("argument limit bytes = %#v, want %d", argLimit.KV["bytes"], len(args))
+	}
+	if got, _ := argLimit.KV["limit"].(float64); got != 5 {
+		t.Fatalf("argument limit = %#v, want 5", argLimit.KV["limit"])
+	}
+}

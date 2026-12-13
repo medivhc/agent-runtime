@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // InsertSession persists a new session row.
@@ -490,6 +493,7 @@ func (s *Store) RecoverInterruptedReport(ctx context.Context, at string, newID f
 }
 
 func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() (string, error)) (RecoveryReport, error) {
+	start := time.Now()
 	var report RecoveryReport
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
@@ -575,6 +579,12 @@ func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() 
 	if err != nil {
 		return RecoveryReport{}, fmt.Errorf("store: recover interrupted: %w", err)
 	}
+	tracing.Event(ctx, tracing.LevelInfo, "store.recover",
+		tracing.Int("turns", int64(len(report.InterruptedTurns))),
+		tracing.Int("repaired_tools", int64(report.RepairedToolCalls)),
+		tracing.Int("queued_sessions", int64(len(report.QueuedSessions))),
+		tracing.Dur("dur", time.Since(start)),
+	)
 	return report, nil
 }
 

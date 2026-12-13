@@ -107,14 +107,50 @@ func (r *Registry) Invoke(ctx context.Context, call Call, opts InvokeOptions) Re
 		tracing.Str("outcome", outcome),
 		tracing.Bool("is_error", res.IsError),
 		tracing.Bool("truncated", res.Truncated),
+		tracing.Int("arg_bytes", int64(len(call.Arguments))),
+		tracing.Int("result_bytes", int64(len(res.Content))),
 		tracing.Dur("dur", time.Since(start)),
 	}
 	if code := res.Meta["error_code"]; code != "" {
 		fields = append(fields, tracing.Str("code", code))
 	}
 	tracing.Event(ctx, level, event, fields...)
+	if kind, bytes, limit, limited := toolLimit(res, call, opts); limited {
+		tracing.Event(ctx, tracing.LevelWarn, "tool.limit",
+			tracing.Str("tool", call.Name),
+			tracing.Str("call", call.ID),
+			tracing.Str("kind", kind),
+			tracing.Int("bytes", bytes),
+			tracing.Int("limit", limit),
+		)
+	}
 	tracing.End(ctx, span, fields...)
 	return res
+}
+
+// toolLimit reports whether one invocation hit an argument or result limit and,
+// if so, the limit kind plus the original size and the effective limit.
+func toolLimit(res Result, call Call, opts InvokeOptions) (kind string, bytes, limit int64, limited bool) {
+	switch {
+	case res.Meta["error_code"] == "arguments_too_large":
+		max := opts.MaxArgBytes
+		if max <= 0 {
+			max = DefaultMaxArgBytes
+		}
+		return "arguments", int64(len(call.Arguments)), int64(max), true
+	case res.Truncated:
+		size := int64(len(res.Content))
+		if parsed, err := strconv.ParseInt(res.Meta["size"], 10, 64); err == nil {
+			size = parsed
+		}
+		max := opts.MaxResultBytes
+		if max <= 0 {
+			max = DefaultMaxResultBytes
+		}
+		return "result", size, int64(max), true
+	default:
+		return "", 0, 0, false
+	}
 }
 
 func (r *Registry) invoke(ctx context.Context, call Call, opts InvokeOptions) Result {

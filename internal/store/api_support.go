@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // AuditEventRow is the persisted form of one hash-chained audit event.
@@ -164,6 +167,14 @@ func (s *Store) SessionUsage(ctx context.Context, sessionID string) (UsageRow, e
 	if err != nil {
 		return UsageRow{}, fmt.Errorf("store: session usage: %w", err)
 	}
+	tracing.Event(ctx, tracing.LevelDebug, "store.usage",
+		tracing.Str("session", sessionID),
+		tracing.Int("prompt_tokens", int64(u.PromptTokens)),
+		tracing.Int("completion_tokens", int64(u.CompletionTokens)),
+		tracing.Int("cached_tokens", int64(u.CachedTokens)),
+		tracing.Int("reasoning_tokens", int64(u.ReasoningTokens)),
+		tracing.Str("cost_usd", strconv.FormatFloat(u.CostUSD, 'f', 6, 64)),
+	)
 	return u, nil
 }
 
