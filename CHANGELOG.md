@@ -9,6 +9,14 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P32 benchmark refresh: 3 rounds × 5 trials of create-64, stream-1/8/32 and
+  the shipped per-client quota scenario against the P30 merge point `4eed4c4`.
+  Both sides used identical GA cap profiles (the old `run.sh` legacy baseline
+  profile would apply default 8/4/16 caps). Since P30→P32 changed no runtime
+  source, the run doubles as a same-source noise calibration: two >10% rows
+  shrank to ±5% in a same-binary control and reversed sign when the binaries
+  were swapped, confirming ordering/host drift rather than a regression. No
+  runtime change. See [`docs/benchmarks.md`](docs/benchmarks.md) §15.
 - P30 CLI contract tests: `cmd/agent-runtime/cli_contract_test.go` pins the
   non-HTTP surface that scripts depend on — `version`/`-version`/`--version`
   output and exit status, `help`/`-h`/`--help` and bare invocation usage,
