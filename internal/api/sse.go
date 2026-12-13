@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // sseHistoryLimit is the per-session replay window. It is deliberately small:
@@ -129,7 +132,12 @@ func (h *eventHub) publish(sessionID string, ev sseEvent) {
 		case sub.ch <- ev:
 		default:
 			// Slow client: drop this event rather than blocking a turn.
-			// Reconnect with Last-Event-ID replays it from the window.
+			// Reconnect with Last-Event-ID replays it from the window. Emit a
+			// metric so operators can spot clients that keep falling behind.
+			tracing.Event(context.Background(), tracing.LevelWarn, "api.sse.drop",
+				tracing.Str("session", sessionID),
+				tracing.Int("id", ev.ID),
+			)
 		}
 	}
 }
@@ -160,6 +168,36 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	ch, replay, truncated, unsubscribe := s.events.subscribe(sessionID, afterID)
 	defer unsubscribe()
 
+	// SSE connection lifetime is the one request class whose duration is
+	// measured in minutes, not milliseconds. Track subscribe/reconnect and
+	// disconnect separately from the generic api.request event so operators
+	// can alert on reconnect storms, truncation and slow-client drops.
+	start := time.Now()
+	replayed := len(replay)
+	delivered := 0
+	var writeErr error
+	tracing.Event(r.Context(), tracing.LevelInfo, "api.sse.subscribe",
+		tracing.Str("session", sessionID),
+		tracing.Int("after", afterID),
+		tracing.Int("replayed", int64(replayed)),
+		tracing.Bool("truncated", truncated),
+	)
+	defer func() {
+		level := tracing.LevelInfo
+		fields := []tracing.Field{
+			tracing.Str("session", sessionID),
+			tracing.Int("after", afterID),
+			tracing.Int("delivered", int64(delivered)),
+			tracing.Int("replayed", int64(replayed)),
+			tracing.Dur("dur", time.Since(start)),
+		}
+		if writeErr != nil {
+			level = tracing.LevelWarn
+			fields = append(fields, tracing.Err(writeErr))
+		}
+		tracing.Event(r.Context(), level, "api.sse.disconnect", fields...)
+	}()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -184,11 +222,13 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		flusher.Flush()
+		delivered++
 		return nil
 	}
 
 	for _, ev := range replay {
 		if err := writeEvent(ev); err != nil {
+			writeErr = err
 			return
 		}
 	}
@@ -205,10 +245,12 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err := writeEvent(ev); err != nil {
+				writeErr = err
 				return
 			}
 		case <-heartbeat.C:
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				writeErr = err
 				return
 			}
 			flusher.Flush()

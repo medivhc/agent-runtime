@@ -1,11 +1,12 @@
-# agent-runtime API 请求/响应契约（P26 / P27 / P28）
+# agent-runtime API 请求/响应契约（P26 / P27 / P28 / P33）
 
 > 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页 +
-> P28 端点/错误码/终页边界矩阵）。
+> P28 端点/错误码/终页边界矩阵 + P33 超时/重连语义）。
 > 可执行契约：
 > [`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)（REST 字段）、
 > [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）、
-> [`internal/api/contract_p28_test.go`](../internal/api/contract_p28_test.go)（端点矩阵、错误码矩阵、分页终页）。
+> [`internal/api/contract_p28_test.go`](../internal/api/contract_p28_test.go)（端点矩阵、错误码矩阵、分页终页）、
+> [`internal/api/contract_p33_test.go`](../internal/api/contract_p33_test.go)（provider 超时、SSE 重连/坏游标）。
 > 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
 > [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
 >
@@ -55,6 +56,24 @@
 - **错误响应**：所有错误体均为 `application/json`，统一
   `{error:{code,message,retryable}}`；405 响应带 `Allow`，且覆盖
   healthz、sessions、session detail、audit verify 与 SSE events。
+
+### 1.2 P33 超时与重连边界
+
+[`internal/api/contract_p33_test.go`](../internal/api/contract_p33_test.go) 固定
+以下三类高频故障的线上语义：
+
+| 场景 | 测试 | 断言重点 |
+|---|---|---|
+| Provider 超时 | `TestP33ContractProviderTimeoutRecovers` | `turn.finished` 为 `failed`/`error`/`timeout`；落库 turn 的 `error_code=timeout`；会话回到 `idle`；下一次 turn 正常完成（超时不粘滞） |
+| 重连回放隔离 | `TestP33ContractSSEReconnectReplayIsolation` | 同一游标重复重连回放完全一致；id 严格 `+1` 递增；会话 B 的事件不会出现在会话 A 的回放中；文本可无损重建 |
+| 查询参数续传 | `TestP33ContractSSEResumeByQueryAndBadRequest` | `?after_event_id=N` 与 `Last-Event-ID` 等价；非法 header/query 与负数游标返回 `400 bad_request`（`retryable=false`） |
+| 进程重启丢窗口 | `TestP33ContractSSERestartTruncatesReplay` | 新进程用旧 id 续传返回 200 且 `X-SSE-Replay-Truncated: true`，客户端应改走 `messages?after_seq=` |
+
+连接生命周期本身通过 tracekit 事件观测：`api.sse.subscribe` 记录 `after` /
+`replayed` / `truncated`，`api.sse.disconnect` 记录 `delivered` / `dur`，
+慢消费者丢事件时发 `api.sse.drop`。字段目录见
+[`docs/tracing.md`](./tracing.md#http-api)，并由
+`TestTracingEventsDocumented` 做代码/文档一致性守卫。
 
 ---
 
