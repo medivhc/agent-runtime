@@ -20,17 +20,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P34 contract + observability iteration: `internal/api/contract_p34_test.go`
-  adds an explicit unsupported-method matrix for all 11 paths (13 method pairs;
-  exact sorted `Allow` header and unified JSON error body), session-before-body/stream error
-  paths for `POST /turns` and `GET /events` (unknown session, malformed /
-  unknown / empty input, 404 without SSE headers), and the SSE handshake
-  contract (`text/event-stream`, `no-cache`, `keep-alive`,
-  `X-Accel-Buffering: no`, no truncation header on a fresh stream).
-  `internal/docs/tracing_fields_test.go` adds a field-level guard over
-  `docs/tracing.md`; names were already guarded by P33. The audit found the
-  `session.recover` row omitted `repaired_tools` / `queued_sessions`, now fixed.
-  No runtime behaviour change.
 - P33 contract + observability hardening: `internal/api/contract_p33_test.go`
   pins provider-timeout semantics (SSE and persisted turn both report
   `failed`/`error`/`timeout`, the session returns to `idle` and the next turn
