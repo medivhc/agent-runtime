@@ -19,6 +19,8 @@
 //	startup measure spawn -> /v1/healthz ready and SIGTERM -> exit
 //	cancel  submit one turn, wait for the first delta, then cancel and
 //	        measure the cancel request and the time to a terminal state
+//	dispatch submit one turn and measure submit -> turn.started(status=running),
+//	        i.e. how long the queued turn waits for the dispatcher and worker
 //
 // One trial = fresh data dir + fresh SQLite + fresh server process + fresh
 // mock provider. The JSON output keeps per-trial percentiles and the median of
@@ -76,7 +78,7 @@ type options struct {
 func main() {
 	var o options
 	flag.StringVar(&o.bin, "bin", "", "path to the agent-runtime binary under test")
-	flag.StringVar(&o.mode, "mode", "stream", "create | idem | stream")
+	flag.StringVar(&o.mode, "mode", "stream", "create | idem | stream | cancel | startup | dispatch")
 	flag.IntVar(&o.sessions, "sessions", 8, "create: sessions to create; stream: concurrent sessions")
 	flag.IntVar(&o.concurrency, "concurrency", 0, "create: parallel creators (0 = sessions)")
 	flag.IntVar(&o.deltas, "deltas", 20, "mock provider text deltas per turn")
@@ -103,7 +105,7 @@ func main() {
 	if o.sessions <= 0 {
 		fatalf("-sessions must be > 0")
 	}
-	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" && o.mode != "startup" && o.mode != "cancel" {
+	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" && o.mode != "startup" && o.mode != "cancel" && o.mode != "dispatch" {
 		fatalf("unknown -mode %q", o.mode)
 	}
 	if o.capMode != "legacy" && o.capMode != "ga" {
@@ -246,6 +248,8 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 		td = runStream(ctx, o, agent.env)
 	case "cancel":
 		td = runCancel(ctx, o, agent.env)
+	case "dispatch":
+		td = runDispatch(ctx, agent.env)
 	}
 
 	return &trialOutcome{
@@ -417,6 +421,68 @@ func runCancel(ctx context.Context, o options, env *agentEnv) *trialData {
 	return td
 }
 
+// runDispatch measures the queue -> worker handoff for a single turn. The
+// submit timestamp is taken immediately before POST /turns; dispatch_ms is the
+// gap to the turn.started SSE event whose status is "running". The trial then
+// waits for turn.finished so the next trial starts from an idle dispatcher.
+func runDispatch(ctx context.Context, env *agentEnv) *trialData {
+	td := newTrialData()
+	session, err := env.createSession(ctx, "bench-dispatch")
+	if err != nil {
+		td.addError(err)
+		return td
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		env.baseURL+"/v1/sessions/"+session+"/events", nil)
+	if err != nil {
+		td.addError(err)
+		return td
+	}
+	req.Header.Set("Authorization", "Bearer "+env.token)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := env.client.Do(req)
+	if err != nil {
+		td.addError(fmt.Errorf("open SSE: %w", err))
+		return td
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		td.addError(fmt.Errorf("open SSE: %d: %s", resp.StatusCode, strings.TrimSpace(string(body))))
+		return td
+	}
+
+	tracker := newStreamTracker()
+	go readSSE(resp.Body, tracker)
+
+	submitAt := time.Now()
+	tracker.setSubmit(submitAt)
+	if err := env.submitTurn(ctx, session, "hello"); err != nil {
+		td.addError(err)
+		tracker.fail(err)
+		return td
+	}
+
+	select {
+	case <-tracker.done:
+	case <-ctx.Done():
+		td.addError(ctx.Err())
+		return td
+	}
+	if d, ok := tracker.dispatchLatency(); ok {
+		td.record("dispatch_ms", d)
+		td.addOp()
+	} else {
+		td.addError(errors.New("dispatch: turn.finished without a running event"))
+	}
+	if err := tracker.errValue(); err != nil {
+		td.addError(err)
+	}
+	td.wall = time.Since(submitAt)
+	return td
+}
+
 type streamWorker struct {
 	idx     int
 	env     *agentEnv
@@ -532,13 +598,14 @@ func (w *streamWorker) run(ctx context.Context, td *trialData) {
 }
 
 type streamTracker struct {
-	mu     sync.Mutex
-	submit time.Time
-	first  *time.Duration
-	total  *time.Duration
-	err    error
-	once   sync.Once
-	done   chan struct{}
+	mu      sync.Mutex
+	submit  time.Time
+	running *time.Duration
+	first   *time.Duration
+	total   *time.Duration
+	err     error
+	once    sync.Once
+	done    chan struct{}
 }
 
 func newStreamTracker() *streamTracker {
@@ -551,13 +618,28 @@ func (t *streamTracker) setSubmit(at time.Time) {
 	t.mu.Unlock()
 }
 
-func (t *streamTracker) event(name string, at time.Time) {
+// event consumes one SSE event and its raw data payload. Stream mode only
+// needs the event names; dispatch mode parses turn.started to find the
+// queued -> running transition.
+func (t *streamTracker) event(name, data string, at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.submit.IsZero() {
 		return
 	}
 	switch name {
+	case "turn.started":
+		if t.running != nil {
+			return
+		}
+		var payload struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal([]byte(data), &payload) != nil || payload.Status != "running" {
+			return
+		}
+		d := at.Sub(t.submit)
+		t.running = &d
 	case "message.delta":
 		if t.first == nil {
 			d := at.Sub(t.submit)
@@ -570,6 +652,21 @@ func (t *streamTracker) event(name string, at time.Time) {
 			t.once.Do(func() { close(t.done) })
 		}
 	}
+}
+
+func (t *streamTracker) dispatchLatency() (time.Duration, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.running == nil {
+		return 0, false
+	}
+	return *t.running, true
+}
+
+func (t *streamTracker) errValue() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.err
 }
 
 func (t *streamTracker) fail(err error) {
@@ -597,21 +694,32 @@ func (t *streamTracker) result() (ttft, total time.Duration, err error) {
 func readSSE(r io.Reader, t *streamTracker) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20)
-	var event string
+	var event, data string
+	flush := func() {
+		if event != "" {
+			t.event(event, data, time.Now())
+		}
+		event, data = "", ""
+	}
 	for sc.Scan() {
 		line := sc.Text()
 		switch {
 		case line == "":
-			if event != "" {
-				t.event(event, time.Now())
-			}
-			event = ""
+			flush()
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			part := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" {
+				data = part
+			} else {
+				data += "\n" + part
+			}
 		case strings.HasPrefix(line, ":"):
 			// SSE comment / keepalive.
 		}
 	}
+	flush()
 	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
 		t.fail(err)
 	}

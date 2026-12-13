@@ -1,6 +1,7 @@
 # bench/regression
 
-External HTTP benchmark for first-token latency and concurrent throughput.
+External HTTP benchmark for first-token latency, concurrent throughput,
+startup, cancellation and turn-dispatch latency.
 
 Unlike `bench/loadtest`, this harness does not import `internal/...`: it starts a
 real `agent-runtime serve` binary, points its OpenAI-compatible provider at a
@@ -34,6 +35,20 @@ bench-regression -bin ./agent-runtime -mode stream -sessions 32
 bench-regression -bin ./agent-runtime -mode stream -sessions 32 \
   -cap-mode ga -max-concurrent-sessions 32 \
   -per-client-sessions 0 -per-client-requests 0
+
+# Cold start: spawn -> /v1/healthz 200 on a fresh data dir
+bench-regression -bin ./agent-runtime -mode startup -trials 20
+
+# Turn dispatch: POST /turns -> turn.started(status=running)
+bench-regression -bin ./agent-runtime -mode dispatch -trials 20
+```
+
+`refresh.sh` runs the three P37 latency baselines (cold start, dispatch and
+context assembly) with 20 single-shot samples each and prints the medians:
+
+```bash
+bench/regression/refresh.sh
+HTTP_BASELINE_BIN=/tmp/old-agent-runtime bench/regression/refresh.sh
 ```
 
 `-cap-mode legacy` writes only pre-P7 config fields (for v0.4.x). `-cap-mode ga`
@@ -47,6 +62,7 @@ can add `max_concurrent_sessions`, `max_concurrent_sessions_per_client` and
 |---|---|
 | `main.go` | harness, mock provider, server lifecycle, JSON output |
 | `run.sh` | build both revisions and run the interleaved case suite |
+| `refresh.sh` | 20-sample cold-start / dispatch / context refresh (§16) |
 | `merge.py` | merge per-round single-trial JSON into one aggregate |
 | `summarize.py` | render `summary.md` comparison table |
 
