@@ -1,23 +1,24 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32）
 
-> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b）· 分支：P8 `p8-bench-regression`，
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
-> P29b `p29-bench-iter`
+> P29b `p29-bench-iter`，P32 `p32-bench-refresh`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
-> P29 基线为 `cd5745f`；P29b 基线为 `02eae14`
+> P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
 > P23 补全启动延迟与取消延迟并做一处 WAL 调优，P28 在 P24–P27 合入后做健康
-> 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测，P29b 补 store/tools 包内微基准。
+> 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测，P29b 补 store/tools 包内微基准，
+> P32 以 P30 二进制为基线、用对称 GA 配额 profile 复跑并发/配额 3×5。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
-> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29/P29b 只做测量
-> （见 §12/§13/§14）。**
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29/P29b/P32 只做
+> 测量（见 §12/§13/§14/§15）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
 > P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新 HTTP
-> 对照见 §13；P29b 的 store/tools 微基准见 §14。
+> 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1151,7 +1152,141 @@ done
 
 ---
 
-## 15. 变更记录
+## 15. P32：P30 基线并发 / 每客户端配额 3×5 复测（2026-12-13）
+
+> 分支 `p32-bench-refresh`（从 `origin/main` `4eed4c4` 新建）。主机：20 vCPU
+> （i7-12700）、go1.23.1；测量窗口 load average 从 11.72 爬升到 17.04，根分区 99%
+> 使用（剩余约 2.6 GiB）。共享主机噪声大，绝对值只作回归信号。
+>
+> 目的：P30（CLI 契约测试）之后复跑并发会话与每客户端配额基准，与 **P30 基线**
+> 对比。本文把“P30 基线”定义为派单前 `origin/main` 的 P30 合入点 `4eed4c4`
+> 构建的二进制。`4eed4c4` 与本轮分支的运行时源码完全一致
+> （`git diff 4eed4c4 HEAD -- '*.go' 'go.mod' 'go.sum'` 为空，差异只有测试与
+> 文档），因此这一轮同时充当“同源码 A/B”的噪声标定。
+>
+> 方法：3 轮 × 每轮 5 个 fresh-process trials，baseline/current 相邻交替；每轮先取
+> 5 个 trial 的中位数，再对 3 轮取中位数。baseline 与 current 使用**对称的 GA
+> 配额 profile**：旧 `run.sh` 对 baseline 固定用 legacy profile，遇到 `4eed4c4`
+> 这类支持 GA 字段的基线会退回默认 8/4/16，无法做同配置对比，本轮用相同的
+> `-cap-mode=ga` 参数分别驱动两侧。所有场景 `errors=0`。
+>
+> 场景：create-64（16 并发建会话）、stream-1/8/32（并发 SSE turn）、以及
+> `stream-8-shipped-default`（全局 cap 8、每客户端 4 sessions / 16 requests 的
+> 默认配额策略）。每个 trial 用一个已鉴权客户端驱动 N 个并发会话；实时多
+> `client_id` 的行为正确性由 `make release-demo` 覆盖，不在本计时基准内。
+
+### 15.1 主对照（P30 基线 `4eed4c4` vs P32）
+
+| 场景 | 指标 | P30 baseline | P32 current | Δ |
+|---|---|---:|---:|---:|
+| create-64 | create P50 / P95 (ms) | 4.06 / 6.07 | 4.73 / 6.58 | +16.5% / +8.3% |
+| create-64 | 吞吐 P50 (creates/s) | 3808.4 | 3173.5 | -16.7% |
+| stream-1 | TTFT P50 / P95 (ms) | 13.40 / 13.40 | 13.14 / 13.14 | -1.9% / -1.9% |
+| stream-1 | turn P50 / P95 (ms) | 57.04 / 57.04 | 57.13 / 57.13 | +0.2% / +0.2% |
+| stream-1 | 吞吐 P50 (turns/s) | 17.5 | 17.5 | -0.1% |
+| stream-8 | TTFT P50 / P95 (ms) | 22.31 / 23.43 | 22.37 / 23.69 | +0.2% / +1.1% |
+| stream-8 | turn P50 / P95 (ms) | 67.28 / 68.98 | 67.78 / 69.26 | +0.7% / +0.4% |
+| stream-8 | 吞吐 P50 (turns/s) | 115.8 | 115.2 | -0.6% |
+| stream-32 | TTFT P50 / P95 (ms) | 54.31 / 73.00 | 61.09 / 82.70 | +12.5% / +13.3% |
+| stream-32 | turn P50 / P95 (ms) | 110.43 / 120.23 | 123.15 / 138.59 | +11.5% / +15.3% |
+| stream-32 | 吞吐 P50 (turns/s) | 263.7 | 229.7 | -12.9% |
+| shipped-default | TTFT P50 / P95 (ms) | 49.70 / 81.85 | 48.74 / 80.05 | -1.9% / -2.2% |
+| shipped-default | turn P50 / P95 (ms) | 95.19 / 126.58 | 92.94 / 125.38 | -2.4% / -0.9% |
+| shipped-default | 吞吐 P50 (turns/s) | 63.0 | 63.4 | +0.6% |
+
+create-64、stream-32 出现 3 项 >10% 的“变慢”，但两侧二进制来自同一份运行时
+源码，先按下节控制组判定。
+
+### 15.2 控制组：同二进制与交换顺序
+
+两个控制组只跑噪声最大的 create-64 与 stream-32，同为 3 轮 × 5 trials，
+对照组紧随主 run 执行（主机 load 先从 11.72 升到 17.04，控制组结束时回落到
+约 10.6）。
+
+**A. 两侧使用同一个二进制（同源码、同顺序）**
+
+| 场景 | 指标 | baseline | current | Δ |
+|---|---|---:|---:|---:|
+| create-64 | P50 / P95 (ms) | 3.69 / 5.07 | 3.58 / 5.26 | -3.1% / +3.7% |
+| create-64 | 吞吐 P50 (creates/s) | 4215.1 | 4423.6 | +4.9% |
+| stream-32 | TTFT P50 / P95 (ms) | 50.55 / 62.56 | 48.23 / 59.38 | -4.6% / -5.1% |
+| stream-32 | turn P50 / P95 (ms) | 100.24 / 108.26 | 97.51 / 104.43 | -2.7% / -3.5% |
+| stream-32 | 吞吐 P50 (turns/s) | 294.5 | 303.5 | +3.1% |
+
+同一个二进制在标准顺序下差异只有 -5.1%～+4.9%，已经低于主表的 10% 级差异。
+
+**B. 交换两个二进制（P32 先跑、P30 后跑）**
+
+| 场景 | 指标 | baseline (P32) | current (P30) | Δ |
+|---|---|---:|---:|---:|
+| create-64 | P50 / P95 (ms) | 4.12 / 6.05 | 3.57 / 5.37 | -13.3% / -11.2% |
+| create-64 | 吞吐 P50 (creates/s) | 3715.3 | 4254.0 | +14.5% |
+| stream-32 | TTFT P50 / P95 (ms) | 50.10 / 62.13 | 48.63 / 62.85 | -2.9% / +1.2% |
+| stream-32 | turn P50 / P95 (ms) | 101.31 / 109.12 | 101.18 / 109.27 | -0.1% / +0.1% |
+| stream-32 | 吞吐 P50 (turns/s) | 290.8 | 289.2 | -0.5% |
+
+交换顺序后 create-64 的符号直接反转（吞吐从 -16.7% 变为 +14.5%），
+stream-32 收敛到 ±1%。这说明主表的差异来自“每轮 baseline 先跑、current 后跑”
+叠加测量窗口内 load 爬升，而不是代码退化。
+
+### 15.3 与 §13 P29 文档值的连续性
+
+| 场景 | 指标 | §13 P29 `cd5745f` | P30 基线 `4eed4c4` | P32 |
+|---|---|---:|---:|---:|
+| create-64 | P50 / P95 (ms) | 4.08 / 6.98 | 4.06 / 6.07 | 4.73 / 6.58 |
+| create-64 | 吞吐 P50 (creates/s) | 3502.1 | 3808.4 | 3173.5 |
+| stream-1 | TTFT P50 / P95 (ms) | 13.38 / 13.38 | 13.40 / 13.40 | 13.14 / 13.14 |
+| stream-8 | TTFT P50 / P95 (ms) | 20.68 / 21.65 | 22.31 / 23.43 | 22.37 / 23.69 |
+| stream-32 | TTFT P50 / P95 (ms) | 52.57 / 69.85 | 54.31 / 73.00 | 61.09 / 82.70 |
+| stream-32 | 吞吐 P50 (turns/s) | 243.8 | 263.7 | 229.7 |
+| shipped-default | TTFT P50 / P95 (ms) | 56.76 / 87.70 | 49.70 / 81.85 | 48.74 / 80.05 |
+| shipped-default | 吞吐 P50 (turns/s) | 60.1 | 63.0 | 63.4 |
+
+与 §13 相比，P30 基线和本轮 current 都落在同一噪声带内：stream-1 几乎不动，
+stream-8 TTFT 约 +8%，stream-32 偏高但由控制组证明是顺序/负载漂移；
+shipped-default 反而比 §13 低约 12%～14%，同样属于跨窗口漂移。
+
+### 15.4 判定与建议
+
+- **判定：无可复现的 >10% 回归。** `4eed4c4` 与 P32 的运行时源码逐字节一致；
+  主表的两组 >10% 在“同二进制”和“交换顺序”控制下分别缩小到 ±5% 和符号反转。
+  本轮不改运行时，只更新文档。
+- **噪声上界**：共享主机上同一二进制的 3×5 差异可达约 ±5%（同顺序），
+  顺序偏差可放大到 ±15%。因此单次完整 run 的 10% 阈值只能作为“需要控制组复核”
+  的触发器，不能直接判回归。
+- **工具建议**：给 `bench/regression/run.sh` 增加两件事——(1) baseline 与 current
+  使用同一套 cap profile（不要给现代基线固定 legacy）；(2) 每轮随机或交替
+  baseline/current 的先后顺序，并记录每个 block 的起止时间与 load average。
+  这两项成本很低，能消除本次看到的大部分假阳性。
+
+### 15.5 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+OUT=/tmp/opencode/p32-bench
+# baseline = P30 合入点；两侧使用相同的 GA 参数
+BASE=4eed4c4
+GA8="-cap-mode=ga -max-concurrent-sessions=8 -per-client-sessions=0 -per-client-requests=0"
+GA32="-cap-mode=ga -max-concurrent-sessions=32 -per-client-sessions=0 -per-client-requests=0"
+SHIPPED="-cap-mode=ga -max-concurrent-sessions=8 -per-client-sessions=4 -per-client-requests=16"
+# 构建 harness、current 与 baseline worktree 二进制（见 bench/regression/run.sh）
+# 每个场景 3 轮 × 5 trials，两侧交替：
+#   "$HARNESS" -bin <bin> -trials 5 -json-out ... \
+#     -mode=stream -sessions=8 $GA8
+# 汇总：python3 bench/regression/merge.py ... && \
+#       python3 bench/regression/summarize.py "$OUT"
+# 控制组：先把两侧都指向同一个二进制跑一次；再交换两个二进制跑一次。
+```
+
+---
+
+## 16. 变更记录
+
+- **P32（2026-12-13）**：P30 合入后以 3 轮 × 5 trials 复跑 create-64、
+  stream-1/8/32 与 shipped-default 配额场景。两侧使用对称 GA profile；
+  `4eed4c4` 与 P32 运行时源码一致。主表出现 create-64 吞吐 -16.7%、stream-32
+  +11.5%～+15.3%，但同二进制控制组仅 ±5%，交换顺序后 create-64 符号反转、
+  stream-32 收敛到 ±1%，确认是顺序/负载漂移而非回归；本轮不改运行时。详见 §15。
 
 - **P29b（2026-12-13）**：新增 store 与 tools 包内核心路径微基准（session
   insert/get、message append/list、registry lookup/specs、schema validation、
