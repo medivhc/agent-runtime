@@ -7,6 +7,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- P34 refactor: split `internal/engine/engine.go` (1183 lines, the largest
+  non-test file under `internal/`) into eight concern-scoped files —
+  `engine.go` (core/lifecycle), `submit.go`, `worker.go`, `turn.go`,
+  `cancel.go`, `provider_call.go`, `trace.go`, `helpers.go`. Pure file move:
+  exported API, constants and function bodies are unchanged (non-header line
+  multiset identical; 0 missing / 0 extra), and the existing engine tests run
+  unmodified. Before/after structure and the function-to-file map are recorded
+  in [`docs/refactor-notes.md`](docs/refactor-notes.md).
+
 ### Added
 
 - P34 contract + observability iteration: `internal/api/contract_p34_test.go`
