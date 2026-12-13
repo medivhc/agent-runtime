@@ -58,6 +58,18 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   without wedging the session: the session returns to idle and the next turn
   completes. See [`docs/contracts/provider-tools-session.md`](docs/contracts/provider-tools-session.md).
 
+### Changed
+
+- P26 docs/API sync: README now has a full `/v1` endpoint table (all 13 routes)
+  and states that every endpoint, including `healthz`/`version`, needs the
+  bearer token. `docs/API.md` was checked route-by-route against v0.8.0:
+  session/turn/message fields are complete (`title`, `system_prompt`,
+  `session_id`, `tool_calls[].arguments`), `GET /sessions?after=` documents its
+  `404`, `status` filtering is documented as post-pagination, and the SSE
+  headers/data now list `X-Accel-Buffering`, `at`, `status`, `name`,
+  `error_code` and `persisted`. `docs/api-contract.md` no longer implies that
+  `healthz` is unauthenticated and adds the SSE coverage pointer.
+
 ### Fixed
 
 - Cancellation is now an engine-enforced output boundary: the streaming yield

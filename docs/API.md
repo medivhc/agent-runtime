@@ -184,12 +184,17 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | `GET /v1/sessions/{id}/messages` | `limit`、`after_seq` | 按 `seq` 升序，用于断线补齐 |
 | `GET /v1/sessions/{id}/audit` | `limit`、`after_seq` | 按审计链 `seq` 升序 |
 
-- `GET /v1/sessions` 的 `limit` 默认 50、最大 200（由 `session.Manager` 套用）。
+- `GET /v1/sessions` 的 `limit` 默认 50、最大 200（由 `session.Manager` 套用）；
+  超过 200 时按 200 返回，需要翻页时请传 `<= 200` 的正数 `limit`。
 - `turns`/`messages`/`audit` 的 `limit` 可选；省略或 `<= 0` 表示不限制，返回全部匹配行。
   生产客户端应显式传 `limit` 分页，避免一次拉取过多历史。
 - 列表响应包封为 `{"sessions": [...]}` / `{"turns": [...]}` / `{"messages": [...]}` /
-  `{"events": [...]}`；仅当请求显式传了 `limit` 且本页恰好装满时才返回
+  `{"events": [...]}`；仅当请求显式传了**正数** `limit` 且本页恰好装满时才返回
   `next_after` / `next_after_seq`。字段省略表示没有下一页。
+- `GET /v1/sessions` 的 `after` 指向不存在的会话时返回 `404 session_not_found`。
+  该端点的 `status` 过滤在服务端分页**之后**应用：一页中不匹配的会话会被丢弃，
+  可能少于 `limit`，此时不会返回 `next_after`。需要完整遍历某一状态时，请用
+  `limit=200` 逐页拉取并自行去重/过滤。
 
 ### 3.3 状态码约定
 
@@ -198,7 +203,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 | 读取成功 | `200` |
 | 创建成功 | `201` |
 | 已接受、异步处理 | `202` |
-| 无响应体成功 | `204`（仅用于明确约定的端点） |
+| 无响应体成功 | `204`（预留；当前所有成功响应都带 JSON body） |
 | 参数/JSON/未知字段错误 | `400` |
 | 缺少/错误 token | `401` |
 | 资源不存在 | `404` |
@@ -304,14 +309,16 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 - `provider`、`model`、`workspace`：**必填**；缺失或空值返回 `400 invalid_request`。
 - `title`、`system_prompt`、`metadata`：可选。
 
-响应 **201 Created**（DESIGN 示例）：
+响应 **201 Created**（DESIGN 示例，字段与 v0.8.0 实现一致）：
 
 ```json
 {
   "id": "ses_...",
+  "title": "修一个 bug",
   "status": "idle",
   "provider": "openai",
   "model": "gpt-5.6-terra",
+  "system_prompt": "你是……",
   "workspace": "/home/me/ws/project",
   "client_id": "default",
   "metadata": {"source": "nexus", "task_id": "t-123"},
@@ -319,6 +326,12 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
   "updated_at": "2026-12-11T15:00:00.123456789Z"
 }
 ```
+
+- 总是出现：`id`、`title`（可为空串）、`status`、`provider`、`model`、`workspace`、
+  `client_id`、`created_at`、`updated_at`。
+- 非空时出现：`system_prompt`、`metadata`。
+- 创建响应不包含 `usage`；`parent_session`、`completed_at` 由后续流程产生
+  （当前 HTTP API 不设置 `parent_session`，会话完成后 `GET` 详情才会出现 `completed_at`）。
 
 错误：`400`（非法/未知字段）、`413`、`409`（可选幂等冲突）。
 
@@ -339,12 +352,18 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 
 - `next_after` 为空或省略表示没有下一页。
 - 排序按 `updated_at` 倒序、`id` 倒序打破平局（与 `session.Manager.List` 一致）。
+- `sessions[]` 的字段与 §4.3 的创建响应相同（不包含 `usage`）。
+- `status` 过滤在分页之后应用；`after` 指向不存在的会话时返回
+  `404 session_not_found`。分页细节见 §3.2。
 
 ### 4.5 `GET /v1/sessions/{id}`
 
 会话详情 + usage 汇总。
 
-- **200**：创建响应的字段，外加：
+- **200**：§4.3 的会话字段，外加**总是出现**的 `usage`（无调用时为全 0）；
+  会话完成后还会出现 `completed_at`。`parent_session` 当前不经 HTTP 创建，通常不出现。
+
+`usage` 片段：
 
 ```json
 {
@@ -388,8 +407,10 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 轮次列表。
 
 - **200**，响应包封：`{"turns":[...],"next_after_seq":N}`。
-- turn 字段：`id`、`seq`、`status`、`input`、`finish_reason`、`error_code`、
-  `error_message`、`queued_at`、`started_at`、`finished_at`。
+- turn 字段：`id`、`session_id`、`seq`、`status`、`input`、`finish_reason`、
+  `error_code`、`error_message`、`queued_at`、`started_at`、`finished_at`。
+  除 `finish_reason`/`error_code`/`error_message`/`started_at`/`finished_at`
+  在无值时省略外，其余字段总是出现。
 - **404** `session_not_found`。
 
 ### 4.8 `GET /v1/sessions/{id}/messages`
@@ -397,8 +418,9 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 消息列表，按 `seq` 升序；`after_seq` 用于断线重连补齐。
 
 - **200**，响应包封：`{"messages":[...],"next_after_seq":N}`。
-- message 字段：`id`、`turn_id`、`seq`、`role`、`content`、`name`、
-  `tool_call_id`、`tool_calls[]`、`created_at`。
+- message 字段：`id`、`session_id`、`turn_id`、`seq`、`role`、`content`、`name`、
+  `tool_call_id`、`tool_calls[]`、`created_at`。`turn_id`/`name`/`tool_call_id`/
+  `tool_calls` 在无值时省略；`tool_calls[]` 每项为 `id`、`name`、`arguments`（原始 JSON）。
 - 工具消息组完整性由服务端保证（DESIGN §9.5）；孤立 tool call 会在上下文中补合成结果，
   但历史查询仍返回已持久化内容。
 
@@ -425,40 +447,41 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 Content-Type: text/event-stream
 Cache-Control: no-cache
 Connection: keep-alive
+X-Accel-Buffering: no
 X-SSE-Replay-Truncated: true（仅截断时出现；完整回放不带该头）
 ```
 
-事件（DESIGN §8.2）：
+事件（DESIGN §8.2；以下 data 与 v0.8.0 实现一致）：
 
 ```text
 id: 1
 event: turn.started
-data: {"turn_id":"turn_...","at":"..."}
+data: {"turn_id":"turn_...","status":"queued","at":"..."}
 
 id: 2
 event: message.delta
-data: {"turn_id":"turn_...","text":"正在检查"}
+data: {"turn_id":"turn_...","text":"正在检查","at":"..."}
 
 id: 3
 event: tool.started
-data: {"tool_call_id":"call_...","name":"read_file"}
+data: {"turn_id":"turn_...","tool_call_id":"call_...","name":"read_file","at":"..."}
 
 id: 4
 event: tool.finished
-data: {"tool_call_id":"call_...","status":"succeeded","duration_ms":12}
+data: {"turn_id":"turn_...","tool_call_id":"call_...","name":"read_file","status":"succeeded","duration_ms":12,"at":"..."}
 
 id: 5
 event: turn.finished
-data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
+data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop","error_code":"","at":"..."}
 ```
 
-| 事件 | data 关键字段 |
+| 事件 | data 字段 |
 |---|---|
-| `turn.started` | `turn_id`、`at` |
-| `message.delta` | `turn_id`、`text` |
-| `tool.started` | `tool_call_id`、`name` |
-| `tool.finished` | `tool_call_id`、`status`、`duration_ms` |
-| `turn.finished` | `turn_id`、`status`、`finish_reason` |
+| `turn.started` | `turn_id`、`status`（`queued`/`running`）、`at` |
+| `message.delta` | `turn_id`、`text`、`at` |
+| `tool.started` | `turn_id`、`tool_call_id`、`name`、`at` |
+| `tool.finished` | `turn_id`、`tool_call_id`、`name`、`status`、`duration_ms`、`at`；失败时另有 `error_code` |
+| `turn.finished` | `turn_id`、`status`、`finish_reason`、`error_code`（成功时为空串）、`at`；落盘失败时另有 `persisted=false` |
 
 > **实现状态（W-13）**：提交 turn 时推送 `turn.started`（`status=queued`）；worker 领取后
 > 再推送一次 `turn.started`（`status=running`）。流式文本按 provider delta 逐条推送
@@ -472,7 +495,8 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 - 每次 provider 调用都会写入 `provider_calls`（请求/响应快照已脱敏），并在
   `GET /v1/sessions/{id}` 的 `usage` 中聚合 tokens 与 cost。
 
-- 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略。
+- 心跳/注释行（以 `:` 开头）允许出现，客户端应忽略；服务端每 15s 发送一条
+  `: keepalive`。
 - **断点续传**：支持标准 `Last-Event-ID` 请求头；`?after_event_id=N` 为其等价形式。
   服务端保留每会话最近 256 个事件，回放 id 严格大于 N 且保持原 id。窗口不足时
   返回 `X-SSE-Replay-Truncated: true`，客户端应以 `messages?after_seq=` 重建。

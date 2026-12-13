@@ -28,6 +28,7 @@
 | `GET /v1/audit/verify` | `TestP26ContractAuditListAndVerify` | `ok`/`checked`/`broken_seq`/`reason` |
 | `POST /v1/sessions/{id}/cancel` | `TestP26ContractCancelAndComplete` | 只有 `cancelled_turns` |
 | `POST /v1/sessions/{id}/complete` | `TestP26ContractCancelAndComplete` | 完成态、`completed_at`、重复 complete 幂等 |
+| `GET /v1/sessions/{id}/events`（SSE） | `TestContractSSE` / `TestContractSSEReconnectAfterBreak` | 事件名、`text/event-stream`、断点续传；data 字段见 [`API.md` §4.9](./API.md#49-get-v1sessionsideventssse) |
 | 错误与路由 | `TestP26ContractErrorEnvelopeAndRouting` | 404/405/400 统一错误体与 `Allow` 头 |
 
 ---
@@ -45,8 +46,8 @@
 | 时间格式 | RFC3339Nano，UTC |
 | 请求体上限 | 1 MiB |
 
-除 `GET /v1/healthz` 的存活语义外，所有 `/v1/*` 端点都要求 Bearer token。缺失或
-错误 token 返回 `401 unauthorized`。
+所有 `/v1/*` 端点（包括 `GET /v1/healthz`）都要求 Bearer token；`healthz` 只是
+不查询数据库。缺失或错误 token 返回 `401 unauthorized`。
 
 ### 2.2 JSON 解码
 
@@ -72,8 +73,8 @@
 | `GET /v1/sessions/{id}/messages` | `{"messages":[...]}` | `next_after_seq` |
 | `GET /v1/sessions/{id}/audit` | `{"events":[...]}` | `next_after_seq` |
 
-- `next_after*` 仅在请求显式传了 `limit` 且本页恰好装满时返回；字段省略表示没有
-  下一页。
+- `next_after*` 仅在请求显式传了**正数** `limit` 且本页恰好装满时返回；字段省略
+  表示没有下一页。
 - `GET /v1/sessions` 的 `limit` 默认 50、最大 200；其余列表端点的 `limit` 省略或
   `<= 0` 表示不限制。
 
@@ -209,7 +210,8 @@
 
 会话详情，附带 usage 汇总。
 
-**响应 200**：会话字段同 §3.3，另加**总是出现**的 `usage`。
+**响应 200**：会话字段同 §3.3，另加**总是出现**的 `usage`。会话完成后还会出现
+`completed_at`；`parent_session` 当前不经 HTTP 创建，通常不出现。
 
 | `usage` 字段 | 类型 | 说明 |
 |---|---|---|
@@ -277,7 +279,11 @@
 }
 ```
 
-**错误**：`400 invalid_request`（`status` 或 `limit` 非法）。
+**错误**：`400 invalid_request`（`status` 或 `limit` 非法）、
+`404 session_not_found`（`after` 指向不存在的会话）。
+
+> `status` 过滤在服务端分页之后应用；一页中不匹配的会话会被丢弃，可能少于
+> `limit` 且不返回 `next_after`。完整遍历某一状态时请用 `limit=200` 并自行过滤。
 
 ---
 

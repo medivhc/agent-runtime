@@ -92,6 +92,41 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 [`docs/ga-checklist.md`](docs/ga-checklist.md)，升级/回滚见
 [`docs/upgrade.md`](docs/upgrade.md)。
 
+## HTTP API 速览
+
+`agent-runtime serve` 默认监听 `127.0.0.1:7419`。所有 `/v1/*` 端点（包括
+`healthz`/`version`）都要求 `Authorization: Bearer <api-token>`；token 首次启动时
+写入 `<data_dir>/api-token`（`0600`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/v1/healthz` | 存活检查，不查询 DB |
+| `GET` | `/v1/version` | `version` / `commit` / `build_date` / `schema_version` |
+| `POST` | `/v1/sessions` | 创建会话（`provider`/`model`/`workspace` 必填） |
+| `GET` | `/v1/sessions` | 会话列表（`status`/`limit`/`after`） |
+| `GET` | `/v1/sessions/{id}` | 会话详情 + token/cost `usage` |
+| `POST` | `/v1/sessions/{id}/turns` | 提交 turn，`202` 入队（支持 `Idempotency-Key`） |
+| `GET` | `/v1/sessions/{id}/turns` | turn 列表（`after_seq`/`limit`） |
+| `GET` | `/v1/sessions/{id}/messages` | 消息列表，用于断线补齐 |
+| `GET` | `/v1/sessions/{id}/events` | SSE 实时事件，支持 `Last-Event-ID` 续传 |
+| `POST` | `/v1/sessions/{id}/cancel` | 取消 running + queued turn |
+| `POST` | `/v1/sessions/{id}/complete` | 标记会话完成 |
+| `GET` | `/v1/sessions/{id}/audit` | 审计事件分页 |
+| `GET` | `/v1/audit/verify` | 校验审计哈希链 |
+
+```bash
+TOKEN=$(cat ~/.agent-runtime/api-token)
+BASE=http://127.0.0.1:7419
+curl -sS -X POST "$BASE/v1/sessions" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"openai","model":"gpt-5.6-terra","workspace":"/tmp/ws"}'
+curl -sS -N -H "Authorization: Bearer $TOKEN" \
+  "$BASE/v1/sessions/ses_.../events"
+```
+
+完整字段、错误码、分页与 SSE 语义见 [`docs/API.md`](docs/API.md)；P26 固定的
+请求/响应形状见 [`docs/api-contract.md`](docs/api-contract.md)。
+
 ## 工具沙箱与 `run_command`
 
 `run_command` 默认关闭。配置非空 allowlist 后才会注册：
