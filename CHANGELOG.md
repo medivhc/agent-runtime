@@ -9,6 +9,15 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
+- P41 perf bench refresh: re-ran the three P37 latency baselines (cold start,
+  turn dispatch and context assembly) on `828cac2` with 40 interleaved samples
+  plus a 20-sample confirmation run, using the P37 branch binary as the
+  same-window control and a fixed `GOMAXPROCS`. No reproducible >10% regression
+  (median deltas +2.4% / +4.7% / +1.3%); the runtime is unchanged. Host load
+  and full-disk conditions made cross-window absolute values much higher than
+  §16, so only the paired A/B is used for the verdict. Numbers, per-block
+  spread and reproduction commands are in
+  [`docs/benchmarks.md`](docs/benchmarks.md) §17.
 - P40-par refactor: cleaned up duplication in `internal/store` and
   `internal/tools` without changing exported APIs or behavior. Store now shares
   `sessionColumns`/`turnColumns`, `scanSessionRow`/`scanTurnRow`,
