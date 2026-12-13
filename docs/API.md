@@ -43,6 +43,7 @@
 | SSE 断点续传边界 | ✅ `Last-Event-ID` / `after_event_id` / 截断提示 |
 | P21 失败路径契约 | ✅ provider / tools / session / store / engine 超时与恢复用例 |
 | API 表面 schema 快照（P38） | ✅ golden 快照 + 漂移报告（`make contract-surface`） |
+| Prometheus 运维指标（P39） | ✅ `GET /metrics`：请求数、延迟直方图、错误码（非 `/v1`，无需 token） |
 
 ---
 
@@ -109,6 +110,22 @@ MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理�
 `message` 是已脱敏、可直接展示给用户的文本；`code` 供程序判断；`retryable`
 表示调用方是否可以用相同请求重试（例如 5xx/限流）。
 
+### 1.4 运维指标端点（非 `/v1`）
+
+`GET /metrics` 以 Prometheus 文本格式暴露进程内指标，**不在 `/v1` 下，也不需要
+Bearer token**，便于本机 Prometheus 抓取：
+
+- `agent_runtime_api_requests_total{method,route,status}`：请求计数。
+- `agent_runtime_api_request_duration_seconds{method,route}`：延迟直方图，默认桶
+  `0.005` ～ `10` 秒。
+- `agent_runtime_api_errors_total{code,method,route,status}`：按统一错误体的
+  `error.code` 分类的错误计数。
+- `agent_runtime_build_info{version,commit}`：当前二进制构建信息。
+
+`route` 使用路径模式（如 `/v1/sessions/{id}`），不会包含具体 ID。指标在进程内
+聚合，重启后归零；SSE 长连接的耗时在连接结束时记录。完整的抓取配置、PromQL
+查询与告警示例见 [`observability.md`](observability.md)。
+
 ---
 
 ## 2. 快速开始
@@ -122,6 +139,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/healthz"
 
 # 版本
 curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/version"
+
+# 运维指标（不需要 token）
+curl -sS "$BASE/metrics" | head
 
 # 创建会话
 curl -sS -X POST "$BASE/v1/sessions" \

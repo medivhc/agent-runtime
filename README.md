@@ -96,12 +96,14 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 
 `agent-runtime serve` 默认监听 `127.0.0.1:7419`。所有 `/v1/*` 端点（包括
 `healthz`/`version`）都要求 `Authorization: Bearer <api-token>`；token 首次启动时
-写入 `<data_dir>/api-token`（`0600`）。
+写入 `<data_dir>/api-token`（`0600`）。运维指标端点是 `/metrics`，不在 `/v1` 下，
+默认不需要 token，便于本机 Prometheus 抓取。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/v1/healthz` | 存活检查，不查询 DB |
 | `GET` | `/v1/version` | `version` / `commit` / `build_date` / `schema_version` |
+| `GET` | `/metrics` | Prometheus 文本指标：请求数、延迟直方图、错误码与构建信息 |
 | `POST` | `/v1/sessions` | 创建会话（`provider`/`model`/`workspace` 必填） |
 | `GET` | `/v1/sessions` | 会话列表（`status`/`limit`/`after`） |
 | `GET` | `/v1/sessions/{id}` | 会话详情 + token/cost `usage` |
@@ -122,11 +124,13 @@ curl -sS -X POST "$BASE/v1/sessions" -H "Authorization: Bearer $TOKEN" \
   -d '{"provider":"openai","model":"gpt-5.6-terra","workspace":"/tmp/ws"}'
 curl -sS -N -H "Authorization: Bearer $TOKEN" \
   "$BASE/v1/sessions/ses_.../events"
+curl -sS "$BASE/metrics" | head
 ```
 
 完整字段、错误码、分页与 SSE 语义见 [`docs/API.md`](docs/API.md)；P26/P27/P28 固定的
 请求/响应形状、SSE 事件字段、幂等、分页与错误码边界见
-[`docs/api-contract.md`](docs/api-contract.md)。
+[`docs/api-contract.md`](docs/api-contract.md)。指标目录、Prometheus 抓取配置与
+PromQL 示例见 [`docs/observability.md`](docs/observability.md)。
 
 ## 工具沙箱与 `run_command`
 
@@ -200,6 +204,7 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 沙箱产品验收记录：[`docs/sandbox-acceptance.md`](docs/sandbox-acceptance.md)
 - 会话恢复与并发：[`docs/recovery.md`](docs/recovery.md)
 - 可观测性（tracekit）：[`docs/tracing.md`](docs/tracing.md)
+- 可观测性（Prometheus 指标与查询）：[`docs/observability.md`](docs/observability.md)
 - 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
 - API 契约测试：[`internal/api/contract_test.go`](internal/api/contract_test.go)
 - 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)

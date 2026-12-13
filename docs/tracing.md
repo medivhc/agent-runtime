@@ -5,6 +5,11 @@ agent-runtime emits structured trace events through
 in-memory ring buffer and a background writer drains them into NDJSON segments;
 the request path never blocks on I/O.
 
+Aggregated Prometheus counters and latency histograms are exposed separately at
+`/metrics`; see [`observability.md`](observability.md) for the catalog, scrape
+configuration and example PromQL. Trace events answer “what happened in this
+request/turn”; metrics answer “how often and how slow is it overall”.
+
 ## Configuration
 
 | Env | Default | Meaning |
