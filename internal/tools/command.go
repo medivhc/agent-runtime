@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -103,8 +102,8 @@ func (t *RunCommand) Call(ctx context.Context, call Call) (Result, error) {
 		Stdin     string   `json:"stdin"`
 		TimeoutMS int64    `json:"timeout_ms"`
 	}
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return Result{}, fmt.Errorf("invalid arguments: %w", err)
+	if err := decodeArguments(call.Arguments, &args); err != nil {
+		return Result{}, err
 	}
 	if len(args.Argv) == 0 {
 		return Result{}, errors.New("run_command: argv is required")

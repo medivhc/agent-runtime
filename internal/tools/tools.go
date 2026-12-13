@@ -163,6 +163,15 @@ func cloneSpec(spec domain.ToolSpec) domain.ToolSpec {
 	return spec
 }
 
+// decodeArguments unmarshals tool arguments with the shared error prefix used
+// by every built-in tool.
+func decodeArguments(raw json.RawMessage, dst any) error {
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
 // SchemaValidator compiles JSON Schema documents.
 type SchemaValidator interface {
 	Compile(schema json.RawMessage) (CompiledSchema, error)

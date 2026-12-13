@@ -128,40 +128,41 @@ func (r *Registry) Invoke(ctx context.Context, call Call, opts InvokeOptions) Re
 	return res
 }
 
+// resolveInvokeLimits applies the DESIGN defaults to the zero-value limits.
+// Invoke and ToolLimit share it so the reported limit always equals the
+// enforced one.
+func resolveInvokeLimits(opts InvokeOptions) (maxArgs, maxResult int) {
+	maxArgs = opts.MaxArgBytes
+	if maxArgs <= 0 {
+		maxArgs = DefaultMaxArgBytes
+	}
+	maxResult = opts.MaxResultBytes
+	if maxResult <= 0 {
+		maxResult = DefaultMaxResultBytes
+	}
+	return maxArgs, maxResult
+}
+
 // toolLimit reports whether one invocation hit an argument or result limit and,
 // if so, the limit kind plus the original size and the effective limit.
 func toolLimit(res Result, call Call, opts InvokeOptions) (kind string, bytes, limit int64, limited bool) {
+	maxArgs, maxResult := resolveInvokeLimits(opts)
 	switch {
 	case res.Meta["error_code"] == "arguments_too_large":
-		max := opts.MaxArgBytes
-		if max <= 0 {
-			max = DefaultMaxArgBytes
-		}
-		return "arguments", int64(len(call.Arguments)), int64(max), true
+		return "arguments", int64(len(call.Arguments)), int64(maxArgs), true
 	case res.Truncated:
 		size := int64(len(res.Content))
 		if parsed, err := strconv.ParseInt(res.Meta["size"], 10, 64); err == nil {
 			size = parsed
 		}
-		max := opts.MaxResultBytes
-		if max <= 0 {
-			max = DefaultMaxResultBytes
-		}
-		return "result", size, int64(max), true
+		return "result", size, int64(maxResult), true
 	default:
 		return "", 0, 0, false
 	}
 }
 
 func (r *Registry) invoke(ctx context.Context, call Call, opts InvokeOptions) Result {
-	maxArgs := opts.MaxArgBytes
-	if maxArgs <= 0 {
-		maxArgs = DefaultMaxArgBytes
-	}
-	maxResult := opts.MaxResultBytes
-	if maxResult <= 0 {
-		maxResult = DefaultMaxResultBytes
-	}
+	maxArgs, maxResult := resolveInvokeLimits(opts)
 
 	tool, schema, ok := r.lookupWithSchema(call.Name)
 	if !ok {

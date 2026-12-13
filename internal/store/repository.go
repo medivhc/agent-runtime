@@ -11,6 +11,21 @@ import (
 	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
+// sessionColumns is the column list scanned by scanSessionRow. Keeping it in
+// one place stops GetSession and ListSessions from drifting apart.
+const sessionColumns = `id, title, status, provider, model, system_prompt, workspace,
+	client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at`
+
+// turnColumns is the column list scanned by scanTurnRow.
+const turnColumns = `id, session_id, seq, status, input_text, finish_reason,
+	error_code, error_message, queued_at, started_at, finished_at`
+
+// queuedSessionQuery lists sessions that still have queued work, in a stable
+// order shared by startup recovery and the scheduler wake-up probe.
+const queuedSessionQuery = `SELECT DISTINCT session_id FROM turns
+	WHERE status = 'queued'
+	ORDER BY session_id`
+
 // InsertSession persists a new session row.
 func (s *Store) InsertSession(ctx context.Context, r SessionRow) error {
 	_, err := s.db.ExecContext(ctx, `
@@ -30,29 +45,32 @@ func (s *Store) InsertSession(ctx context.Context, r SessionRow) error {
 
 // GetSession loads one session row.
 func (s *Store) GetSession(ctx context.Context, id string) (SessionRow, error) {
-	var (
-		r           SessionRow
-		parent      sql.NullString
-		completedAt sql.NullString
-	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, title, status, provider, model, system_prompt, workspace,
-		       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
-		FROM sessions WHERE id = ?`, id).Scan(
-		&r.ID, &r.Title, &r.Status, &r.Provider, &r.Model, &r.SystemPrompt, &r.Workspace,
-		&r.ClientID, &parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
-	)
+	row, err := scanSessionRow(s.db.QueryRowContext(ctx,
+		`SELECT `+sessionColumns+` FROM sessions WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionRow{}, ErrNotFound
 	}
 	if err != nil {
 		return SessionRow{}, fmt.Errorf("store: get session %q: %w", id, err)
 	}
-	r.ParentSessionID = parent.String
-	if completedAt.Valid {
-		v := completedAt.String
-		r.CompletedAt = &v
+	return row, nil
+}
+
+// scanSessionRow decodes one session row in sessionColumns order.
+func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRow, error) {
+	var (
+		r           SessionRow
+		parent      sql.NullString
+		completedAt sql.NullString
+	)
+	if err := scanner.Scan(
+		&r.ID, &r.Title, &r.Status, &r.Provider, &r.Model, &r.SystemPrompt, &r.Workspace,
+		&r.ClientID, &parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
+	); err != nil {
+		return SessionRow{}, err
 	}
+	r.ParentSessionID = parent.String
+	r.CompletedAt = optionalString(completedAt)
 	return r, nil
 }
 
@@ -69,8 +87,7 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 	)
 	if after == "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, title, status, provider, model, system_prompt, workspace,
-			       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
+			SELECT `+sessionColumns+`
 			FROM sessions
 			ORDER BY updated_at DESC, id DESC
 			LIMIT ?`, limit)
@@ -79,8 +96,7 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 			return nil, err
 		}
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, title, status, provider, model, system_prompt, workspace,
-			       client_id, parent_session_id, metadata_json, created_at, updated_at, completed_at
+			SELECT `+sessionColumns+`
 			FROM sessions
 			WHERE (updated_at, id) < (SELECT updated_at, id FROM sessions WHERE id = ?)
 			ORDER BY updated_at DESC, id DESC
@@ -93,21 +109,9 @@ func (s *Store) ListSessions(ctx context.Context, after string, limit int) ([]Se
 
 	var out []SessionRow
 	for rows.Next() {
-		var (
-			r           SessionRow
-			parent      sql.NullString
-			completedAt sql.NullString
-		)
-		if err := rows.Scan(
-			&r.ID, &r.Title, &r.Status, &r.Provider, &r.Model, &r.SystemPrompt, &r.Workspace,
-			&r.ClientID, &parent, &r.MetadataJSON, &r.CreatedAt, &r.UpdatedAt, &completedAt,
-		); err != nil {
+		r, err := scanSessionRow(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: scan session: %w", err)
-		}
-		r.ParentSessionID = parent.String
-		if completedAt.Valid {
-			v := completedAt.String
-			r.CompletedAt = &v
 		}
 		out = append(out, r)
 	}
@@ -256,48 +260,15 @@ func (s *Store) ClaimTurnAndAppendInput(ctx context.Context, sessionID, now stri
 }
 
 func getTurnTx(ctx context.Context, tx *sql.Tx, turnID string) (*TurnRow, error) {
-	var (
-		t          TurnRow
-		finish     sql.NullString
-		code       sql.NullString
-		message    sql.NullString
-		startedAt  sql.NullString
-		finishedAt sql.NullString
-	)
-	err := tx.QueryRowContext(ctx, `
-		SELECT id, session_id, seq, status, input_text, finish_reason,
-		       error_code, error_message, queued_at, started_at, finished_at
-		FROM turns WHERE id = ?`, turnID).Scan(
-		&t.ID, &t.SessionID, &t.Seq, &t.Status, &t.Input, &finish,
-		&code, &message, &t.QueuedAt, &startedAt, &finishedAt,
-	)
+	turn, err := scanTurnRow(tx.QueryRowContext(ctx,
+		`SELECT `+turnColumns+` FROM turns WHERE id = ?`, turnID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if finish.Valid {
-		v := finish.String
-		t.FinishReason = &v
-	}
-	if code.Valid {
-		v := code.String
-		t.ErrorCode = &v
-	}
-	if message.Valid {
-		v := message.String
-		t.ErrorMessage = &v
-	}
-	if startedAt.Valid {
-		v := startedAt.String
-		t.StartedAt = &v
-	}
-	if finishedAt.Valid {
-		v := finishedAt.String
-		t.FinishedAt = &v
-	}
-	return &t, nil
+	return &turn, nil
 }
 
 // FinishTurn records a terminal turn status and returns the session to idle.
@@ -337,14 +308,27 @@ func (s *Store) FinishTurn(ctx context.Context, turnID, status, finishReason, co
 // turn, in deterministic order. The engine uses it to wake idle session
 // workers without scanning every turn.
 func (s *Store) ListQueuedSessionIDs(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT DISTINCT session_id FROM turns
-		WHERE status = 'queued'
-		ORDER BY session_id`)
+	ids, err := queuedSessionIDs(ctx, s.db)
 	if err != nil {
 		return nil, fmt.Errorf("store: list queued sessions: %w", err)
 	}
+	return ids, nil
+}
+
+// rowQuerier is satisfied by both *sql.DB and *sql.Tx.
+type rowQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// queuedSessionIDs reads the shared queued-session query through either the
+// pool or an open recovery transaction.
+func queuedSessionIDs(ctx context.Context, q rowQuerier) ([]string, error) {
+	rows, err := q.QueryContext(ctx, queuedSessionQuery)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
+
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -354,7 +338,7 @@ func (s *Store) ListQueuedSessionIDs(ctx context.Context) ([]string, error) {
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list queued sessions: %w", err)
+		return nil, err
 	}
 	return ids, nil
 }
@@ -555,26 +539,12 @@ func (s *Store) recoverInterrupted(ctx context.Context, at string, newID func() 
 			report.RepairedToolCalls = len(repaired)
 		}
 
-		queuedRows, err := tx.QueryContext(ctx, `
-			SELECT DISTINCT session_id FROM turns
-			WHERE status = 'queued'
-			ORDER BY session_id`)
+		queued, err := queuedSessionIDs(ctx, tx)
 		if err != nil {
 			return err
 		}
-		for queuedRows.Next() {
-			var sessionID string
-			if err := queuedRows.Scan(&sessionID); err != nil {
-				_ = queuedRows.Close()
-				return err
-			}
-			report.QueuedSessions = append(report.QueuedSessions, sessionID)
-		}
-		if err := queuedRows.Err(); err != nil {
-			_ = queuedRows.Close()
-			return err
-		}
-		return queuedRows.Close()
+		report.QueuedSessions = queued
+		return nil
 	})
 	if err != nil {
 		return RecoveryReport{}, fmt.Errorf("store: recover interrupted: %w", err)

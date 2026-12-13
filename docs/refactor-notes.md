@@ -77,6 +77,6 @@ go test ./... -count=1        # 全绿
 |---|---:|---|
 | `internal/config/config.go` | 718 | 加载/校验/环境变量覆盖 |
 | `internal/session/manager.go` | 701 | 会话状态机 / turn 队列 / 恢复 |
-| `internal/store/repository.go` | 699 | 按聚合（sessions/turns/messages/audit）拆分 |
+| `internal/store/repository.go` | 669 | 按聚合（sessions/turns/messages/audit）拆分 |
 
 这些文件本轮**未改动**，避免把行为变更风险混入纯结构重构。

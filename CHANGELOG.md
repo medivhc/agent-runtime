@@ -9,6 +9,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
+- P40-par refactor: cleaned up duplication in `internal/store` and
+  `internal/tools` without changing exported APIs or behavior. Store now shares
+  `sessionColumns`/`turnColumns`, `scanSessionRow`/`scanTurnRow`,
+  `optionalString` and one queued-session query between `ListQueuedSessionIDs`
+  and startup recovery; the unreachable `sql.ErrNoRows` branch in
+  `QueuePosition` is gone. Tools now share `resolveInvokeLimits` between
+  `Invoke` and `toolLimit`, `decodeArguments` across the four built-in tools,
+  and a `dirLister` type extracted from `ListDir.Call`. Added direct unit tests
+  for the read-side store APIs and workspace/path guard rails; package
+  coverage moves from 86.2%/58.4% to 91.2%/83.1% (tools/store). Report:
+  [`docs/coverage-p40-par-refactor.md`](docs/coverage-p40-par-refactor.md).
 - P34 refactor: split `internal/engine/engine.go` (1183 lines, the largest
   non-test file under `internal/`) into eight concern-scoped files —
   `engine.go` (core/lifecycle), `submit.go`, `worker.go`, `turn.go`,

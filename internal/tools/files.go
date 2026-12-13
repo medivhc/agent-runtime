@@ -103,8 +103,8 @@ func (t *ReadFile) Call(ctx context.Context, call Call) (Result, error) {
 		Offset   int64  `json:"offset"`
 		MaxBytes int64  `json:"max_bytes"`
 	}
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return Result{}, fmt.Errorf("invalid arguments: %w", err)
+	if err := decodeArguments(call.Arguments, &args); err != nil {
+		return Result{}, err
 	}
 	root, err := workspaceRoot(call.Workspace)
 	if err != nil {
@@ -216,8 +216,8 @@ func (t *WriteFile) Call(ctx context.Context, call Call) (Result, error) {
 		Content    string `json:"content"`
 		CreateDirs *bool  `json:"create_dirs"`
 	}
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return Result{}, fmt.Errorf("invalid arguments: %w", err)
+	if err := decodeArguments(call.Arguments, &args); err != nil {
+		return Result{}, err
 	}
 	if int64(len(args.Content)) > t.opts.MaxFileBytes {
 		return Result{}, fmt.Errorf("content is %d bytes; limit is %d bytes", len(args.Content), t.opts.MaxFileBytes)
@@ -287,6 +287,52 @@ type listEntry struct {
 	Size int64  `json:"size,omitempty"`
 }
 
+// dirLister accumulates a bounded, depth-limited directory walk. Keeping the
+// state in a struct keeps ListDir.Call focused on argument validation and
+// result shaping.
+type dirLister struct {
+	ctx       context.Context
+	limit     int
+	depth     int
+	entries   []listEntry
+	truncated bool
+}
+
+func (l *dirLister) walk(dir, prefix string, level int) error {
+	children, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
+		if len(l.entries) >= l.limit {
+			l.truncated = true
+			return nil
+		}
+		rel := child.Name()
+		if prefix != "" {
+			rel = filepath.Join(prefix, child.Name())
+		}
+		typ, size := classifyEntry(child)
+		l.entries = append(l.entries, listEntry{
+			Path: filepath.ToSlash(rel),
+			Type: typ,
+			Size: size,
+		})
+		if child.IsDir() && level < l.depth {
+			if err := l.walk(filepath.Join(dir, child.Name()), rel, level+1); err != nil {
+				return err
+			}
+			if l.truncated {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
 // Call implements Tool.
 func (t *ListDir) Call(ctx context.Context, call Call) (Result, error) {
 	if err := ctx.Err(); err != nil {
@@ -297,8 +343,8 @@ func (t *ListDir) Call(ctx context.Context, call Call) (Result, error) {
 		MaxDepth int    `json:"max_depth"`
 		Limit    int    `json:"limit"`
 	}
-	if err := json.Unmarshal(call.Arguments, &args); err != nil {
-		return Result{}, fmt.Errorf("invalid arguments: %w", err)
+	if err := decodeArguments(call.Arguments, &args); err != nil {
+		return Result{}, err
 	}
 	if args.Path == "" {
 		args.Path = "."
@@ -334,46 +380,11 @@ func (t *ListDir) Call(ctx context.Context, call Call) (Result, error) {
 		return Result{}, fmt.Errorf("%s is not a directory", display)
 	}
 
-	entries := make([]listEntry, 0, 16)
-	truncated := false
-	var walk func(dir string, prefix string, level int) error
-	walk = func(dir string, prefix string, level int) error {
-		children, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		for _, child := range children {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if len(entries) >= limit {
-				truncated = true
-				return nil
-			}
-			rel := child.Name()
-			if prefix != "" {
-				rel = filepath.Join(prefix, child.Name())
-			}
-			typ, size := classifyEntry(child)
-			entries = append(entries, listEntry{
-				Path: filepath.ToSlash(rel),
-				Type: typ,
-				Size: size,
-			})
-			if child.IsDir() && level < depth {
-				if err := walk(filepath.Join(dir, child.Name()), rel, level+1); err != nil {
-					return err
-				}
-				if truncated {
-					return nil
-				}
-			}
-		}
-		return nil
-	}
-	if err := walk(abs, "", 1); err != nil {
+	lister := &dirLister{ctx: ctx, limit: limit, depth: depth, entries: make([]listEntry, 0, 16)}
+	if err := lister.walk(abs, "", 1); err != nil {
 		return Result{}, fmt.Errorf("list %s: %w", display, err)
 	}
+	entries, truncated := lister.entries, lister.truncated
 
 	payload := struct {
 		Path      string      `json:"path"`
