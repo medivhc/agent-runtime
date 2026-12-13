@@ -19,6 +19,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/audit"
 	"github.com/medivhc/agent-runtime/internal/auth"
 	"github.com/medivhc/agent-runtime/internal/engine"
+	"github.com/medivhc/agent-runtime/internal/metrics"
 	"github.com/medivhc/agent-runtime/internal/session"
 	"github.com/medivhc/agent-runtime/internal/store"
 	"github.com/medivhc/agent-runtime/internal/tracing"
@@ -53,9 +54,10 @@ type Deps struct {
 
 // Server is the HTTP API server.
 type Server struct {
-	deps   Deps
-	mux    *http.ServeMux
-	events *eventHub
+	deps    Deps
+	mux     *http.ServeMux
+	events  *eventHub
+	metrics *metrics.Registry
 
 	quotaMu      sync.Mutex
 	clientActive map[string]int
@@ -77,6 +79,7 @@ func New(d Deps) *Server {
 		deps:         d,
 		mux:          http.NewServeMux(),
 		events:       newEventHub(),
+		metrics:      metrics.New(),
 		clientActive: make(map[string]int),
 	}
 	if d.Engine != nil {
@@ -124,9 +127,14 @@ func (s *Server) routes() {
 		http.MethodGet: s.handleAuditVerify,
 	})
 
+	// Operational metrics are intentionally outside /v1 and unauthenticated:
+	// Prometheus scrapes locally and the server binds to loopback by default.
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+	s.mux.HandleFunc("/metrics", s.methodNotAllowed("GET"))
+
 	// Unknown routes still use the unified error envelope and require the same
 	// bearer token as every other /v1 endpoint.
-	s.mux.HandleFunc("/", s.route(s.handleNotFound))
+	s.mux.HandleFunc("/", s.route("/", s.handleNotFound))
 }
 
 // routeMethods registers one handler per allowed method and a method-less
@@ -135,11 +143,11 @@ func (s *Server) routes() {
 func (s *Server) routeMethods(path string, handlers map[string]http.HandlerFunc) {
 	allowed := make([]string, 0, len(handlers))
 	for method, h := range handlers {
-		s.mux.HandleFunc(method+" "+path, s.route(h))
+		s.mux.HandleFunc(method+" "+path, s.route(path, h))
 		allowed = append(allowed, method)
 	}
 	sort.Strings(allowed)
-	s.mux.HandleFunc(path, s.route(s.methodNotAllowed(strings.Join(allowed, ", "))))
+	s.mux.HandleFunc(path, s.route(path, s.methodNotAllowed(strings.Join(allowed, ", "))))
 }
 
 func (s *Server) methodNotAllowed(allowed string) http.HandlerFunc {
@@ -182,10 +190,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // route applies the common middleware chain. requestMeta is created outside
 // authenticate so the audit middleware can still record unauthenticated
 // requests while authenticated requests carry a client identity.
-func (s *Server) route(h http.HandlerFunc) http.HandlerFunc {
-	return s.traceRequest(s.recoverPanic(s.withRequestMeta(
+func (s *Server) route(route string, h http.HandlerFunc) http.HandlerFunc {
+	return s.metricsRequest(route, s.traceRequest(s.recoverPanic(s.withRequestMeta(
 		s.auditRequest(s.authenticate(s.limitClient(s.limitBody(h)))),
-	)))
+	))))
 }
 
 // traceRequest starts one span per HTTP request and propagates it through the

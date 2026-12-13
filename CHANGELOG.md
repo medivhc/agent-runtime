@@ -33,6 +33,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P39 observability endpoint: `GET /metrics` now exposes process-local
+  Prometheus text metrics for every API request — request counts by
+  `method`/`route`/`status`, a latency histogram (5 ms … 10 s buckets), error
+  counts classified by the unified `error.code`, and
+  `agent_runtime_build_info`. The route label uses the ServeMux pattern (for
+  example `/v1/sessions/{id}`) so IDs never inflate cardinality; the scrape
+  endpoint is outside `/v1`, unauthenticated for local Prometheus, and excludes
+  its own scrapes. Implementation lives in `internal/metrics` plus the API
+  middleware, with unit and HTTP contract tests. Documentation, scrape config,
+  PromQL queries and alert examples are in
+  [`docs/observability.md`](docs/observability.md).
 - P38 API surface snapshot: `internal/api/contract_p38_test.go` captures the
   public HTTP surface into the committed golden
   `internal/api/testdata/api-surface.golden.json` — success status/content type,

@@ -1,0 +1,235 @@
+// Package metrics implements the small in-memory Prometheus exposition used by
+// the operational /metrics endpoint. It deliberately has no external
+// dependencies: the runtime only needs request counters, a latency histogram
+// and error classification counters for one process.
+package metrics
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DurationBuckets are the default upper bounds for API request latency in
+// seconds. They cover local health checks through slow provider-backed turns.
+var DurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// BuildInfo is exported as the agent_runtime_build_info gauge.
+type BuildInfo struct {
+	Version string
+	Commit  string
+}
+
+type requestKey struct {
+	Method string
+	Route  string
+	Status int
+}
+
+type errorKey struct {
+	Method string
+	Route  string
+	Code   string
+	Status int
+}
+
+type durationKey struct {
+	Method string
+	Route  string
+}
+
+type histogram struct {
+	buckets []uint64
+	count   uint64
+	sum     float64
+}
+
+// Registry is safe for concurrent use by HTTP handlers.
+type Registry struct {
+	mu        sync.Mutex
+	buckets   []float64
+	requests  map[requestKey]uint64
+	errors    map[errorKey]uint64
+	durations map[durationKey]*histogram
+}
+
+// New returns an empty registry with the default latency buckets.
+func New() *Registry {
+	buckets := append([]float64(nil), DurationBuckets...)
+	return &Registry{
+		buckets:   buckets,
+		requests:  make(map[requestKey]uint64),
+		errors:    make(map[errorKey]uint64),
+		durations: make(map[durationKey]*histogram),
+	}
+}
+
+// ObserveRequest records one completed request and its latency.
+func (r *Registry) ObserveRequest(method, route string, status int, elapsed time.Duration) {
+	seconds := elapsed.Seconds()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.requests[requestKey{Method: method, Route: route, Status: status}]++
+
+	key := durationKey{Method: method, Route: route}
+	h := r.durations[key]
+	if h == nil {
+		h = &histogram{buckets: make([]uint64, len(r.buckets))}
+		r.durations[key] = h
+	}
+	for i, upper := range r.buckets {
+		if seconds <= upper {
+			h.buckets[i]++
+		}
+	}
+	h.count++
+	h.sum += seconds
+}
+
+// ObserveError records one error response classified by its stable API code.
+func (r *Registry) ObserveError(method, route, code string, status int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.errors[errorKey{Method: method, Route: route, Code: code, Status: status}]++
+}
+
+type requestSample struct {
+	key   requestKey
+	count uint64
+}
+
+type errorSample struct {
+	key   errorKey
+	count uint64
+}
+
+type durationSample struct {
+	key   durationKey
+	value histogram
+}
+
+// Render writes the registry in Prometheus text exposition format 0.0.4.
+func (r *Registry) Render(w io.Writer, build BuildInfo) error {
+	r.mu.Lock()
+	requests := make([]requestSample, 0, len(r.requests))
+	for key, count := range r.requests {
+		requests = append(requests, requestSample{key: key, count: count})
+	}
+	errors := make([]errorSample, 0, len(r.errors))
+	for key, count := range r.errors {
+		errors = append(errors, errorSample{key: key, count: count})
+	}
+	durations := make([]durationSample, 0, len(r.durations))
+	for key, value := range r.durations {
+		durations = append(durations, durationSample{
+			key: key,
+			value: histogram{
+				buckets: append([]uint64(nil), value.buckets...),
+				count:   value.count,
+				sum:     value.sum,
+			},
+		})
+	}
+	buckets := append([]float64(nil), r.buckets...)
+	r.mu.Unlock()
+
+	sort.Slice(requests, func(i, j int) bool {
+		return requestLess(requests[i].key, requests[j].key)
+	})
+	sort.Slice(errors, func(i, j int) bool {
+		return errorLess(errors[i].key, errors[j].key)
+	})
+	sort.Slice(durations, func(i, j int) bool {
+		return durationLess(durations[i].key, durations[j].key)
+	})
+
+	var b strings.Builder
+	b.WriteString("# HELP agent_runtime_api_requests_total Total HTTP API requests by method, route and status.\n")
+	b.WriteString("# TYPE agent_runtime_api_requests_total counter\n")
+	for _, sample := range requests {
+		fmt.Fprintf(&b, "agent_runtime_api_requests_total{%s,%s,%s} %d\n",
+			label("method", sample.key.Method), label("route", sample.key.Route),
+			label("status", strconv.Itoa(sample.key.Status)), sample.count)
+	}
+
+	b.WriteString("# HELP agent_runtime_api_request_duration_seconds API request latency in seconds.\n")
+	b.WriteString("# TYPE agent_runtime_api_request_duration_seconds histogram\n")
+	for _, sample := range durations {
+		labels := label("method", sample.key.Method) + "," + label("route", sample.key.Route)
+		for i, upper := range buckets {
+			fmt.Fprintf(&b, "agent_runtime_api_request_duration_seconds_bucket{%s,%s} %d\n",
+				labels, label("le", formatFloat(upper)), sample.value.buckets[i])
+		}
+		fmt.Fprintf(&b, "agent_runtime_api_request_duration_seconds_bucket{%s,%s} %d\n",
+			labels, label("le", "+Inf"), sample.value.count)
+		fmt.Fprintf(&b, "agent_runtime_api_request_duration_seconds_sum{%s} %s\n",
+			labels, formatFloat(sample.value.sum))
+		fmt.Fprintf(&b, "agent_runtime_api_request_duration_seconds_count{%s} %d\n",
+			labels, sample.value.count)
+	}
+
+	b.WriteString("# HELP agent_runtime_api_errors_total API error responses by stable error code.\n")
+	b.WriteString("# TYPE agent_runtime_api_errors_total counter\n")
+	for _, sample := range errors {
+		fmt.Fprintf(&b, "agent_runtime_api_errors_total{%s,%s,%s,%s} %d\n",
+			label("code", sample.key.Code), label("method", sample.key.Method),
+			label("route", sample.key.Route), label("status", strconv.Itoa(sample.key.Status)), sample.count)
+	}
+
+	b.WriteString("# HELP agent_runtime_build_info Build version and commit of the running binary.\n")
+	b.WriteString("# TYPE agent_runtime_build_info gauge\n")
+	fmt.Fprintf(&b, "agent_runtime_build_info{%s,%s} 1\n",
+		label("version", build.Version), label("commit", build.Commit))
+
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func requestLess(a, b requestKey) bool {
+	if a.Method != b.Method {
+		return a.Method < b.Method
+	}
+	if a.Route != b.Route {
+		return a.Route < b.Route
+	}
+	return a.Status < b.Status
+}
+
+func errorLess(a, b errorKey) bool {
+	if a.Code != b.Code {
+		return a.Code < b.Code
+	}
+	if a.Method != b.Method {
+		return a.Method < b.Method
+	}
+	if a.Route != b.Route {
+		return a.Route < b.Route
+	}
+	return a.Status < b.Status
+}
+
+func durationLess(a, b durationKey) bool {
+	if a.Method != b.Method {
+		return a.Method < b.Method
+	}
+	return a.Route < b.Route
+}
+
+func formatFloat(v float64) string {
+	return strconv.FormatFloat(v, 'g', -1, 64)
+}
+
+func label(name, value string) string {
+	return name + `="` + escapeLabel(value) + `"`
+}
+
+func escapeLabel(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, `"`, `\"`)
+	return strings.ReplaceAll(v, "\n", `\n`)
+}
