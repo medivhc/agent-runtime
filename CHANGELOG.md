@@ -9,6 +9,14 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P28 contract matrix: `TestP28ContractEndpointMatrix` asserts success status,
+  JSON content type and top-level field sets for 12 routes in one table.
+  `TestP28ContractErrorMatrix` covers 401/400/404/405/409/413, including every
+  session-scoped route, the `Allow` header and JSON error bodies.
+  `TestP28ContractPaginationBoundaries` adds terminal empty pages, short-page
+  cursor omission, `limit=0`/oversized limits and invalid-parameter errors for
+  turns/messages/audit/sessions. See
+  [`docs/api-contract.md`](docs/api-contract.md).
 - P27 contract iteration: extend the executable API contract beyond resource
   JSON to the stateful edges. `TestP27ContractSSETextEventFields` /
   `TestP27ContractSSEToolEventFields` pin every SSE event name and its exact
