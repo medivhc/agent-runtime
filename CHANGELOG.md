@@ -9,6 +9,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P27 contract iteration: extend the executable API contract beyond resource
+  JSON to the stateful edges. `TestP27ContractSSETextEventFields` /
+  `TestP27ContractSSEToolEventFields` pin every SSE event name and its exact
+  `data` field set (including `turn_id` correlation, paired `tool.started` /
+  `tool.finished`, and monotonic event ids). `TestP27ContractIdempotentReplayIdentity`
+  asserts byte-identical replay, the `idempotency_conflict` envelope and a single
+  side effect. `TestP27ContractPaginationBoundaries` checks `next_after_seq`
+  cursor semantics for turns/messages/audit and the id cursor for sessions,
+  including cross-page non-repetition. See
+  [`docs/api-contract.md`](docs/api-contract.md).
 - P25 release gate: `scripts/release-gate.sh` / `make release-gate` runs
   gofmt/build/vet/test, strict API contracts, module verification, quickstart,
   acceptance, release demo and archive checks (SHA256SUMS, release.json,
