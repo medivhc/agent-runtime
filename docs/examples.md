@@ -1,7 +1,8 @@
 # 上手示例集
 
-本文是 [`examples/`](../examples) 下三个可运行示例的教程和索引。它们覆盖同一条
-HTTP API 的三种使用层次：
+本文讲解 [`examples/`](../examples) 下的三个客户端示例（curl / sse-client /
+resume），它们覆盖同一条 HTTP API 的三种使用层次。完整的示例索引（含 demo、
+lifecycle、acceptance、release-demo）见 [`examples/README.md`](../examples/README.md)。
 
 | 层次 | 示例 | 适合场景 |
 |---|---|---|
@@ -9,7 +10,7 @@ HTTP API 的三种使用层次：
 | 客户端实现 | [`examples/sse-client`](../examples/sse-client/README.md) | 用 Go 消费 SSE、展示增量输出 |
 | 可靠消费 | [`examples/resume`](../examples/resume/README.md) | 网络断线、事件丢失、客户端崩溃后继续 |
 
-三个示例都不需要 API key 或外网。每个 `run.sh` 会：
+这三个客户端示例都不需要 API key 或外网。每个 `run.sh` 会：
 
 1. 构建 `agent-runtime` 和确定性的 mock OpenAI provider；
 2. 在临时目录启动两者（真实 SQLite、session manager、engine、工具、审计、SSE）；
@@ -114,12 +115,10 @@ go run ./examples/sse-client \
 bash examples/resume/run.sh
 ```
 
-这是三个示例里最接近生产客户端的一个。它明确处理一个事实：
-
-> `/events` 只做实时推送，**没有历史回放，也不支持 `Last-Event-ID`**。
-
-因此“断点”不是 SSE event id，而是**已落盘消息的 `seq`**。示例用两个进程模拟客户端
-崩溃和重启：
+这是三个客户端示例里最接近生产客户端的一个。服务端支持 `Last-Event-ID`，会回放
+每会话最近 256 个事件，但回放窗口在内存中、进程重启后清空。因此这个示例把
+**已落盘消息的 `seq`** 作为持久断点，而不是只依赖 SSE event id。示例用两个进程
+模拟客户端崩溃和重启：
 
 ```text
 process A (start)
@@ -144,8 +143,10 @@ process B (resume)
 
 ### 为什么这样设计
 
-- SSE 订阅者有 32 条事件缓冲，慢客户端会**丢事件**而不是阻塞 turn；
-- 断线期间的事件不会被保存，重连后只能看到新事件；
+- SSE 的实时订阅缓冲和回放窗口都是每会话 256 条，慢客户端会**丢事件**而不是阻塞
+  turn；带 `Last-Event-ID` 重连可补回窗口内的事件；
+- 回放窗口只在内存中，进程重启后清空，长时间断线也可能滑出窗口（响应头
+  `X-SSE-Replay-Truncated: true` 会提示缺口）；
 - `message.delta` 是增量，assistant 消息在 turn 结束时才整体落库；
 - 所以可靠客户端要记录消息 `seq`，用 `messages?after_seq=` 补齐，把 SSE 当作低延迟
   展示通道而不是唯一数据源。
@@ -155,7 +156,7 @@ process B (resume)
 
 ## 4. 指向真实模型
 
-三个示例的 `run.sh` 都启动本地 mock。要对接真实 OpenAI 兼容服务，直接启动
+这三个客户端示例的 `run.sh` 都启动本地 mock。要对接真实 OpenAI 兼容服务，直接启动
 `serve`，再把客户端参数指过去：
 
 ```bash
@@ -174,12 +175,18 @@ curl 和 resume 示例同理，把 `BASE`/`TOKEN` 指向真实服务即可。配
 
 ## 5. 端口、临时目录与排障
 
+下表适用于共用 `examples/lib/stack.sh` 的 curl / sse-client / resume：
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `STACK_AGENT_PORT` | `7519` | 示例内 agent-runtime 端口 |
 | `STACK_MOCK_PORT` | `7520` | 示例内 mock provider 端口 |
 | `STACK_KEEP` | `0` | 设为 `1` 保留临时目录、SQLite、日志 |
 | `STACK_MOCK_ARGS` | 空 | 透传给 mock provider，例如 `-delay 1s` |
+
+其它示例使用各自的变量：demo / lifecycle 为 `DEMO_*` / `LIFECYCLE_*`（默认
+`7419/7420`），acceptance 为 `ACCEPTANCE_*`（默认 `17419/17420`），release-demo
+为 `RELEASE_DEMO_*`（默认 `17519/17520`）。详见各自 README。
 
 常见问题：
 

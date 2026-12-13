@@ -2,10 +2,10 @@
 
 这个示例演示 agent-runtime 推荐的“断点续传”方式。要点先说清楚：
 
-> `/v1/sessions/{id}/events` **只推送实时事件，不做历史回放，也不支持
-> `Last-Event-ID`**。真正的断点不是 SSE 的 event id，而是已经落盘的消息
-> `seq`。断线后重新订阅只能收到新事件；漏掉的输出必须用
-> `GET /v1/sessions/{id}/messages?after_seq=<seq>` 补齐。
+> `/v1/sessions/{id}/events` 支持标准 `Last-Event-ID`，会回放每会话最近 256 个
+> 事件；但这个窗口在内存里、进程重启后清空。真正持久的断点是已经落盘的消息
+> `seq`。因此示例不依赖 SSE 游标：断线后重新订阅 `/events` 接收新事件，漏掉的
+> 输出用 `GET /v1/sessions/{id}/messages?after_seq=<seq>` 补齐。
 
 示例用两个进程模拟真实的客户端崩溃/重连：
 
@@ -43,7 +43,7 @@ checkpoint: /tmp/.../resume-state.json (session=ses_... turn=turn_... after_seq=
 === phase 2: resume in a new process ===
 loaded checkpoint: /tmp/.../resume-state.json
   session=ses_... turn=turn_... after_seq=0 或 1
-SSE has no replay; recovering durable messages first.
+SSE replay window is bounded; recovering durable messages first.
 recovered 0 message(s) after seq=0 或 1
 checkpoint after_seq=0 或 1
 turn status: running
@@ -121,12 +121,14 @@ checkpoint 文件内容：
 
 ## 为什么不能只靠 SSE 续传？
 
-- SSE 订阅者只有 32 条事件缓冲，慢客户端会**丢事件而不是阻塞 turn**。
-- 断线期间产生的事件不会被保存到 SSE；重连后只能看到重连之后的新事件。
+- SSE 的实时订阅缓冲和回放窗口都是每会话 256 条；慢客户端会**丢事件而不是阻塞
+  turn**，带 `Last-Event-ID` 重连可以补回窗口内的事件。
+- 回放窗口只在内存中，进程重启后清空；长时间断线也可能滑出窗口。此时响应头
+  `X-SSE-Replay-Truncated: true` 会提示缺口。
 - `message.delta` 是增量文本，assistant 消息在 turn 结束时才整体落盘。断线后
   `messages` 能拿到完整最终消息，但拿不到逐 token 的历史事件。
-- 因此可靠客户端应同时做两件事：**记录消息 `seq` 作为 checkpoint**，并在重连后
-  用 `messages?after_seq=` 补齐；SSE 只用于低延迟展示。
+- 因此可靠客户端应同时做两件事：**记录消息 `seq` 作为持久 checkpoint**，并在
+  重连后用 `messages?after_seq=` 补齐；SSE 只用于低延迟展示。
 
 更多契约见 [`docs/API.md`](../../docs/API.md) §2.8 / §2.9 和
 [`docs/streaming.md`](../../docs/streaming.md) §1。

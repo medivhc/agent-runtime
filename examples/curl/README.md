@@ -100,10 +100,10 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
 ## 关键点
 
-- **先订阅再提交**：`/events` 只推送新事件，不做历史回放（见
-  [`docs/API.md`](../../docs/API.md) §2.9）。
-- **断线后不要重放 SSE**：记录已拿到的消息 `seq`，用
-  `GET /messages?after_seq=<seq>` 补齐。`/events` 不支持 `Last-Event-ID`。
+- **先订阅再提交**：不带游标时 `/events` 只推送订阅之后的实时事件；断线重连可带
+  `Last-Event-ID` 回放最近 256 个事件（见 [`docs/API.md`](../../docs/API.md) §2.9）。
+- **超出窗口后用 messages 补齐**：记录已拿到的消息 `seq`，用
+  `GET /messages?after_seq=<seq>` 补齐回放窗口之外或进程重启后丢失的事件。
 - **POST 重试要带幂等键**：`Idempotency-Key` 只对创建会话和提交 turn 生效；
   相同 key + 相同请求体会直接重放首次响应。
 - **错误体统一**：失败响应是

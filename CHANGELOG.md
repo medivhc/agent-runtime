@@ -18,6 +18,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   unmodified. Before/after structure and the function-to-file map are recorded
   in [`docs/refactor-notes.md`](docs/refactor-notes.md).
 
+### Fixed
+
+- P36 docs/examples audit: ran every README/example command against the current
+  tree (build, quickstart, curl, sse-client, resume, demo, lifecycle,
+  acceptance, release-demo, cross-compile) and corrected the docs that had
+  drifted. The SSE resume docs now state that `Last-Event-ID` replays a bounded
+  in-memory window (256 events per session) and that durable resume still uses
+  `messages?after_seq=`; affected pages are `docs/examples.md`,
+  `docs/quickstart.md`, `examples/curl`, `examples/sse-client` and
+  `examples/resume`. Also clarified per-example port/keep variables in
+  `examples/README.md`, added the `service` subcommand to `docs/config.md`, and
+  refreshed the `repository.go` line count in `docs/refactor-notes.md`.
+
 ### Added
 
 - P35 contract + observability iteration: `internal/store/provider_calls_contract_test.go`

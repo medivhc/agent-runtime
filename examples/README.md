@@ -9,6 +9,9 @@
 | [curl](curl/README.md) | `curl` + `jq` | 健康检查、创建会话、SSE、提交 turn、messages、usage、审计 | `bash examples/curl/run.sh` |
 | [sse-client](sse-client/README.md) | Go（零依赖） | SSE 协议解析、keepalive、按 turn 过滤、工具事件、持久化消息 | `bash examples/sse-client/run.sh` |
 | [resume](resume/README.md) | Go（两进程） | 断线模拟、checkpoint、`messages?after_seq=` 补齐、幂等续传 | `bash examples/resume/run.sh` |
+| [demo](demo/README.md) | Go | SSE 流式、`write_file`、审计、可选沙箱与 provider 重试 | `bash examples/demo/run.sh` |
+| [lifecycle](lifecycle/README.md) | `curl` + `jq` | 正常 turn、取消、`kill -9` 崩溃恢复、原会话续跑 | `bash examples/lifecycle/run.sh` |
+| [acceptance](acceptance/README.md) | Go + `curl` | serve → API → SSE 断线重连 → 工具 → 审计，生成验收报告 | `bash examples/acceptance/run.sh` |
 | [release-demo](release-demo/README.md) | `curl` + `jq` | v0.8.0：多客户端 token、热轮换、每客户端配额、端到端 turn、期望输出对比 | `bash examples/release-demo/run.sh --check` |
 
 完整说明、环境要求和排障见 [`docs/examples.md`](../docs/examples.md)。
@@ -17,17 +20,20 @@
 
 - Go 1.22+
 - `curl`
-- `jq`（仅 curl 示例需要）
-- 默认端口 `7519`（agent-runtime）和 `7520`（mock provider）；冲突时设置
-  `STACK_AGENT_PORT` / `STACK_MOCK_PORT`
+- `jq`（curl / lifecycle / acceptance / release-demo 需要）
+- 默认端口：curl / sse-client / resume 为 `7519`/`7520`；demo / lifecycle 为
+  `7419`/`7420`；acceptance 为 `17419`/`17420`；release-demo 为 `17519`/`17520`
 - 可用的 Go 模块代理；tracekit 固定为 `v0.2.0`，不需要同级 checkout
 
-所有示例都支持：
+共用 `examples/lib/stack.sh` 的 curl / sse-client / resume 支持：
 
 ```bash
 STACK_KEEP=1 bash examples/<name>/run.sh   # 保留临时目录、SQLite 和日志
 STACK_AGENT_PORT=8519 STACK_MOCK_PORT=8520 bash examples/<name>/run.sh
 ```
+
+其它示例使用各自的端口/保留变量（`DEMO_*`、`LIFECYCLE_*`、`ACCEPTANCE_*`、
+`RELEASE_DEMO_*`），详见各自 README。
 
 ## 推荐阅读顺序
 

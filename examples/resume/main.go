@@ -1,8 +1,10 @@
 // Command resume demonstrates resumable consumption of an agent-runtime turn.
 //
-// agent-runtime intentionally does not implement Last-Event-ID replay: the SSE
-// endpoint only pushes live events. The supported durable resume point is the
-// persisted message sequence. A client therefore:
+// The SSE endpoint can replay a bounded window of recent events when the
+// client sends Last-Event-ID (the server keeps 256 events per session), but
+// that window is in-memory and does not survive a process restart. This
+// example therefore treats the persisted message sequence as the durable
+// resume point. A client:
 //
 //  1. records session_id, turn_id and the last message seq it has seen;
 //  2. after a network drop, reconnects to /events for live events;
@@ -504,7 +506,7 @@ func resume(ctx context.Context, c *client, statePath string) error {
 	}
 	fmt.Printf("loaded checkpoint: %s\n  session=%s turn=%s after_seq=%d\n",
 		statePath, cp.SessionID, cp.TurnID, cp.AfterSeq)
-	fmt.Println("SSE has no replay; recovering durable messages first.")
+	fmt.Println("SSE replay window is bounded; recovering durable messages first.")
 
 	if _, err := collectMessages(ctx, c, cp, os.Stdout); err != nil {
 		return fmt.Errorf("recover messages: %w", err)

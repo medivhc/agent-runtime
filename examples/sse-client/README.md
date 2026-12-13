@@ -74,12 +74,14 @@ go run ./examples/sse-client \
 
 ## SSE 客户端必须处理的点
 
-1. **先订阅再提交**：`/events` 只推送订阅之后的事件，没有历史回放。
+1. **先订阅再提交**：不带游标时 `/events` 只推送订阅之后的实时事件；断线重连可带
+   `Last-Event-ID` 回放每会话最近 256 个事件。
 2. **忽略 keepalive**：服务端每 15 秒发一行 `: keepalive`。
 3. **按 turn 过滤**：一个会话可能连续提交多个 turn；事件里带 `turn_id`。
 4. **终态以 `turn.finished` 为准**：`message.delta` 只是增量，不能据此判断完成。
-5. **断线后用 messages 补齐**：记录已收到的消息 `seq`，调用
-   `GET /messages?after_seq=<seq>`；`/events` 不支持 `Last-Event-ID`。
+5. **超窗后用 messages 补齐**：记录已收到的消息 `seq`，调用
+   `GET /messages?after_seq=<seq>`；回放窗口只在内存中，进程重启或滑出窗口后
+   仍需用消息补齐。
 6. **错误体统一**：非 2xx 响应按
    `{"error":{"code","message","retryable"}}` 解析；`503` 可按退避重试，
    非幂等 POST 必须带 `Idempotency-Key` 才能安全重试。

@@ -304,11 +304,12 @@ for attempt := 0; ; attempt++ {
 
 ### 5.4 SSE 断线
 
-SSE 不做历史回放。正确姿势：
+SSE 支持 `Last-Event-ID`，会回放每会话最近 256 个事件；但回放窗口在内存中，
+进程重启后清空，长期断线也可能滑出窗口。稳妥的姿势：
 
 1. 消费事件时记录已落库消息的 `seq`（通常来自 `messages` 或自己的 turn 状态）；
-2. 断线后调用 `GET /v1/sessions/{id}/messages?after_seq=<lastSeq>`；
-3. 重新订阅 `/events`，再提交新的 turn。
+2. 断线后调用 `GET /v1/sessions/{id}/messages?after_seq=<lastSeq>` 补齐持久消息；
+3. 重新订阅 `/events`（可带 `Last-Event-ID` 回放窗口内事件），再提交新的 turn。
 
 `examples/quickstart` 在事件流提前结束时会自动打印 `messages?after_seq=0` 的内容，便于
 确认已持久化的部分输出。

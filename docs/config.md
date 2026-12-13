@@ -175,7 +175,7 @@ ops:fedcba9876543210...
 ## 4. CLI
 
 ```text
-agent-runtime <serve|run|replay|doctor|token|version> [flags]
+agent-runtime <serve|run|replay|doctor|token|service|version> [flags]
 ```
 
 ### `serve`
@@ -227,6 +227,18 @@ agent-runtime token remove -client ops
 
 `rotate` 默认保留新旧两个 token，便于客户端无中断切换；切换完成后再
 `rotate -keep 1` 或手动删除旧 token。`remove` 不允许删除最后一个 token。
+
+### `service`
+
+Windows 服务管理（其它平台返回不支持）：
+
+```bash
+agent-runtime service install --config C:\agent-runtime\config.json
+agent-runtime service start
+agent-runtime service status
+agent-runtime service stop
+agent-runtime service uninstall
+```
 
 ### `version`
 
