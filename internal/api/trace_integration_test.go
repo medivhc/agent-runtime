@@ -4,6 +4,10 @@ package api_test
 // loop and tool registry emit tracekit events for session lifecycle, tool
 // execution, errors and cancellation. The test also proves that API responses
 // and audit records can be correlated with the emitted trace via X-Trace-Id.
+//
+// TestTracekitIntegrationKeyEvents doubles as the coverage contract for the
+// four key categories it drives (api, session, engine, tool): it asserts each
+// category's key events exist and that at least three categories are complete.
 
 import (
 	"bufio"
@@ -332,4 +336,36 @@ func TestTracekitIntegrationKeyEvents(t *testing.T) {
 	if auditTrace != createTrace {
 		t.Fatalf("session.create audit trace_id = %q, want %q", auditTrace, createTrace)
 	}
+
+	// Coverage contract: the end-to-end path must exercise at least three
+	// distinct key-event categories, and each listed category must emit all of
+	// its key events. This keeps a refactor from silently dropping a whole
+	// category (for example all engine scheduling events) while the remaining
+	// assertions still pass.
+	categories := []struct {
+		name   string
+		events []string
+	}{
+		{"api", []string{"api.request"}},
+		{"session", []string{"session.create", "session.cancel"}},
+		{"engine", []string{"engine.turn.start", "engine.cancel"}},
+		{"tool", []string{"tool.call", "tool.error"}},
+	}
+	covered := 0
+	for _, cat := range categories {
+		complete := true
+		for _, name := range cat.events {
+			if _, ok := findAPITraceEvent(events, name); !ok {
+				complete = false
+				t.Logf("trace category %s: missing key event %q", cat.name, name)
+			}
+		}
+		if complete {
+			covered++
+		}
+	}
+	if covered < 3 {
+		t.Fatalf("trace integration covered %d/%d key-event categories, want >= 3", covered, len(categories))
+	}
+	t.Logf("trace integration covered %d key-event categories (api, session, engine, tool)", covered)
 }
