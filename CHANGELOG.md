@@ -17,7 +17,10 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   and full-disk conditions made cross-window absolute values much higher than
   §16, so only the paired A/B is used for the verdict. Numbers, per-block
   spread and reproduction commands are in
-  [`docs/benchmarks.md`](docs/benchmarks.md) §17.
+  [`docs/benchmarks.md`](docs/benchmarks.md) §17. A second independent window
+  reproduced the result with two 40-sample A/B passes (cold start +15.6%/+2.4%,
+  dispatch +1.9%/+0.5%, context assembly -4.0%/+0.3% once 1x scheduler noise is
+  averaged out over 200 iterations); §17.7 documents the stall-trimmed numbers.
 - P40-par refactor: cleaned up duplication in `internal/store` and
   `internal/tools` without changing exported APIs or behavior. Store now shares
   `sessionColumns`/`turnColumns`, `scanSessionRow`/`scanTurnRow`,
