@@ -36,8 +36,9 @@ func readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
-// markdownFiles returns README.md plus every Markdown file under docs/ and
-// examples/. Code under .git and generated output are deliberately excluded.
+// markdownFiles returns the root release docs (README.md, RELEASE.md,
+// RELEASE_NOTES.md) plus every Markdown file under docs/ and examples/. Code
+// under .git and generated output are deliberately excluded.
 func markdownFiles(t *testing.T, root string) []string {
 	t.Helper()
 	var files []string
@@ -58,7 +59,11 @@ func markdownFiles(t *testing.T, root string) []string {
 			t.Fatalf("walk %s: %v", dir, err)
 		}
 	}
-	files = append(files, filepath.Join(root, "README.md"))
+	files = append(files,
+		filepath.Join(root, "README.md"),
+		filepath.Join(root, "RELEASE.md"),
+		filepath.Join(root, "RELEASE_NOTES.md"),
+	)
 	appendRoot(filepath.Join(root, "docs"))
 	appendRoot(filepath.Join(root, "examples"))
 	sort.Strings(files)
@@ -320,5 +325,69 @@ func TestNoTOMLConfigReferences(t *testing.T) {
 			t.Errorf("%s references TOML configuration; the runtime only reads JSON",
 				filepath.ToSlash(strings.TrimPrefix(file, root+string(filepath.Separator))))
 		}
+	}
+}
+
+// TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
+// Makefile and the release docs it points at. A stale version string, a renamed
+// make target, or an empty FAQ/troubleshooting section fails CI instead of
+// surfacing during a release.
+func TestReleaseRunbookConsistent(t *testing.T) {
+	root := repoRoot(t)
+	version := strings.TrimSpace(readFile(t, filepath.Join(root, "VERSION")))
+	body := readFile(t, filepath.Join(root, "RELEASE.md"))
+
+	if !strings.Contains(body, version) {
+		t.Errorf("RELEASE.md does not mention VERSION %q", version)
+	}
+	for _, want := range []string{"VERSION", "CHANGELOG.md", "RELEASE_NOTES.md"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("RELEASE.md does not reference %s", want)
+		}
+	}
+	for _, rel := range []string{
+		"docs/release.md",
+		"docs/release-gate.md",
+		"docs/upgrade.md",
+		"docs/faq.md",
+		"docs/troubleshooting.md",
+	} {
+		if !strings.Contains(body, rel) {
+			t.Errorf("RELEASE.md does not link to %s", rel)
+		}
+	}
+
+	// Every `make <target>` used in the runbook must be a real Makefile target,
+	// so renaming a target cannot silently break the documented release flow.
+	makefile := readFile(t, filepath.Join(root, "Makefile"))
+	targetRE := regexp.MustCompile(`(?m)^([a-zA-Z0-9_-]+):`)
+	targets := make(map[string]bool)
+	for _, m := range targetRE.FindAllStringSubmatch(makefile, -1) {
+		targets[m[1]] = true
+	}
+	if len(targets) == 0 {
+		t.Fatal("parsed zero Makefile targets")
+	}
+	makeRE := regexp.MustCompile(`\bmake ([a-z][a-z0-9-]*)`)
+	used := 0
+	for _, m := range makeRE.FindAllStringSubmatch(body, -1) {
+		used++
+		if !targets[m[1]] {
+			t.Errorf("RELEASE.md uses `make %s`, but Makefile has no such target", m[1])
+		}
+	}
+	if used == 0 {
+		t.Fatal("RELEASE.md mentions no make targets; the runbook must be executable")
+	}
+
+	// The dispatch that introduced this doc set requires at least 8 FAQ entries
+	// and a multi-section troubleshooting manual.
+	faq := readFile(t, filepath.Join(root, "docs", "faq.md"))
+	if n := len(regexp.MustCompile(`(?m)^## Q[0-9]+\.`).FindAllString(faq, -1)); n < 8 {
+		t.Errorf("docs/faq.md has %d numbered Q&A entries, want >= 8", n)
+	}
+	trouble := readFile(t, filepath.Join(root, "docs", "troubleshooting.md"))
+	if n := len(regexp.MustCompile(`(?m)^## [0-9]+\.`).FindAllString(trouble, -1)); n < 5 {
+		t.Errorf("docs/troubleshooting.md has %d numbered sections, want >= 5", n)
 	}
 }

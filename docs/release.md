@@ -1,7 +1,8 @@
 # 发布工程（P6/P7）
 
-本文说明 agent-runtime 的版本号、构建元数据、发布产物与验收流程。v0.8.0 的
-发布说明见 [`RELEASE_NOTES.md`](../RELEASE_NOTES.md)，升级与回滚步骤见
+本文说明 agent-runtime 的版本号、构建元数据、发布产物与验收流程。逐步发版
+清单见根目录 [`RELEASE.md`](../RELEASE.md)，v0.8.0 的发布说明见
+[`RELEASE_NOTES.md`](../RELEASE_NOTES.md)，升级与回滚步骤见
 [`docs/upgrade.md`](./upgrade.md)。平台安装矩阵见
 [`docs/PLATFORMS.md`](./PLATFORMS.md)。
 
