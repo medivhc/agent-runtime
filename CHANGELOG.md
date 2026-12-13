@@ -20,17 +20,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P35 contract + observability iteration: `internal/store/provider_calls_contract_test.go`
-  pins the provider-call persistence boundary (default `running`/`succeeded`
-  status, usage/cost/estimated/latency round-trip, failed error fields,
-  `ErrNotFound` on unknown IDs, and per-session `SessionUsage` aggregation) and
-  `internal/store/observability_test.go` exercises the new metrics on a real
-  SQLite store. Key paths now emit `store.provider_call.start`,
-  `store.provider_call.finish` (tokens, cost, latency, estimated, status),
-  `store.usage` and `store.recover`; tools add `arg_bytes`/`result_bytes` to
-  `tool.result` and a warn-level `tool.limit` event for argument/result limits.
-  `docs/tracing.md` documents the new events and fields. No behavior change
-  beyond instrumentation.
 - P34 contract + observability iteration: `internal/api/contract_p34_test.go`
   adds an explicit unsupported-method matrix for all 11 paths (13 method pairs;
   exact sorted `Allow` header and unified JSON error body), session-before-body/stream error
