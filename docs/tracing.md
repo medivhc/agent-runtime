@@ -140,6 +140,10 @@ contains the expected events with a non-zero trace id:
 - `internal/docs/docs_test.go` — `TestTracingEventsDocumented` parses every
   `tracing.Event` call site and fails if this catalog is missing an emitted
   event
+- `internal/docs/tracing_fields_test.go` — `TestTracingFieldsDocumented`
+  resolves each event's static `tracing.Str`/`Int`/`Bool`/`Dur`/`Err` fields
+  (and same-function `fields...` slices) and fails if this catalog omits one,
+  so dashboards and alerts cannot drift from the emitted field names
 - `internal/session/trace_test.go` — session/turn lifecycle plus create/status/enqueue/claim/finish
   failure paths
 - `internal/tools/trace_test.go` — tool success, error, denial, cancellation and handler
