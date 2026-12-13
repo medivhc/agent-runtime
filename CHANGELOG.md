@@ -33,6 +33,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P37 benchmark refresh: refreshed the three latency baselines with 20
+  single-shot samples each — cold start (`-mode startup`), turn dispatch
+  (`-mode dispatch`, `POST /turns` → `turn.started(status=running)`) and context
+  assembly (`BenchmarkManagerContext`, 200 messages / 64 KiB budget) — against
+  the previous benchmark baseline `4eed4c4` in 4 interleaved blocks × 5 samples.
+  Medians: cold start 42.82 vs 44.88 ms (-4.6%; the old baseline's first block
+  was still warming up), dispatch 1.91 vs 2.27 ms (both sides are bimodal at
+  ~1.6 ms and ~5.3 ms with the direction flipping per block) and context
+  assembly 0.757 vs 0.755 ms (+0.3%). No reproducible >10% slowdown and no
+  runtime change. Adds `bench/regression/refresh.sh`,
+  `bench-regression -mode dispatch` and
+  `internal/session/context_bench_test.go`; numbers and verdict are in
+  `docs/benchmarks.md` §16.
 - P35 contract + observability iteration: `internal/store/provider_calls_contract_test.go`
   pins the provider-call persistence boundary (default `running`/`succeeded`
   status, usage/cost/estimated/latency round-trip, failed error fields,

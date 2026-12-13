@@ -1,24 +1,27 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37）
 
-> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32）· 分支：P8 `p8-bench-regression`，
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
-> P29b `p29-bench-iter`，P32 `p32-bench-refresh`
+> P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
-> P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）
+> P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
+> P37 被测 `52aa5b3`（P36 合入点），对照仍为 `4eed4c4`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
 > P23 补全启动延迟与取消延迟并做一处 WAL 调优，P28 在 P24–P27 合入后做健康
 > 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测，P29b 补 store/tools 包内微基准，
-> P32 以 P30 二进制为基线、用对称 GA 配额 profile 复跑并发/配额 3×5。
+> P32 以 P30 二进制为基线、用对称 GA 配额 profile 复跑并发/配额 3×5，P37 以
+> 20 个单次样本刷新冷启动、任务派发与上下文装配延迟。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
-> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29/P29b/P32 只做
-> 测量（见 §12/§13/§14/§15）。**
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29/P29b/P32/P37 只做
+> 测量（见 §12/§13/§14/§15/§16）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
 > P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新 HTTP
-> 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15。
+> 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15；
+> P37 的冷启动/派发/上下文刷新见 §16。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1280,7 +1283,151 @@ SHIPPED="-cap-mode=ga -max-concurrent-sessions=8 -per-client-sessions=4 -per-cli
 
 ---
 
-## 16. 变更记录
+## 16. P37：冷启动 / 任务派发 / 上下文装配 20 次刷新（2026-12-13）
+
+> 分支 `p37-bench-refresh`（从 `origin/main` `52aa5b3` 新建，只新增基准、测试与
+> 文档，不改运行时）· 对照为上轮基准基线 `4eed4c4`（P32 使用的 P30 二进制）
+> 主机：12th Gen Intel i7-12700，20 逻辑 CPU；Linux 5.15；根分区 **100% 使用**
+> （可用约 897 MiB）；测量窗口 `load average` 5.5–8.5；go1.23.1。共享主机噪声
+> 仍然明显，绝对值只作回归信号；结论以同一窗口内两个二进制交替的 A/B 为准。
+
+本节回答两个问题：0.8 线一直沿用的 **冷启动** 数字是否仍然成立；以及
+P32 之后新增的 **任务派发**、**上下文装配** 两个关键路径延迟是多少、是否回归。
+P32（§15）之后 `main` 增加了 P33–P36（契约/可观测性、engine 纯文件拆分、provider
+call 持久化、文档审计），因此对照点仍取 P32 的基线 `4eed4c4`。
+
+### 16.1 指标与口径
+
+| 指标 | 定义 | 工具 | 单次样本 |
+|---|---|---|---|
+| 冷启动 `startup_ms` | `exec` `agent-runtime serve` → `/v1/healthz` 返回 200 | `bench-regression -mode startup` | 新进程 + 全新 data dir/SQLite |
+| 任务派发 `dispatch_ms` | `POST /v1/sessions/{id}/turns` 提交时刻 → SSE `turn.started` 且 `status=running`（dispatcher 领取、注册 worker） | `bench-regression -mode dispatch`（P37 新增） | 新会话 + 一个 turn |
+| 上下文装配 `context_ms` | `session.Manager.Context`：session/message 读取、tool-call 组修复、分组、`maxBytes` 裁剪 | `BenchmarkManagerContext`（P37 新增） | 200 条消息（约 120 KiB），64 KiB 预算 |
+
+采样协议：
+
+- 三项各 **20 个单次样本**，取中位数。
+- HTTP 两项按 **4 个 block × 5 样本** 运行，当前二进制与 `4eed4c4` 二进制逐
+  block 交替（偶数 block 先跑上轮），这样两个 revision 看到同一分钟的负载。
+- 上下文装配用 `-benchtime=1x -count=5` × 4 block，同样交替；每次样本重建
+  200 条消息的 fixture，预热一次后计时，因此样本包含真实的 SQLite 读、分组和
+  裁剪成本。
+- `bench/regression/refresh.sh` 把三项串起来；`HTTP_BASELINE_BIN` 用于受控 A/B。
+
+> 任务派发只测“排队 → running”这一段，不包含 provider 的首 token 延迟（那由
+> §13 的 TTFT 覆盖）；上下文装配只测装配本身，不含 provider 调用。
+
+### 16.2 结果（20 样本中位数）
+
+| 指标 | 上轮 `4eed4c4` | 本轮 `52aa5b3` | Δ | 判定 |
+|---|---:|---:|---:|---|
+| 冷启动 p50 | 44.880 ms | **42.817 ms** | -4.6% | 噪声内 |
+| 任务派发 p50 | 2.268 ms | **1.911 ms** | -15.7% | 噪声内（双相） |
+| 上下文装配 p50 | 0.755 ms | **0.757 ms** | +0.3% | 噪声内 |
+
+样本范围（本轮）：冷启动 39.1–96.6 ms（含 1 个 96.6 ms 尖刺）、任务派发
+1.48–6.71 ms、上下文装配 0.72–1.11 ms。冷启动的 96.6 ms 与派发的 6.7 ms 都
+出现在系统负载抬升的 block，和上轮的 69.2 ms / 6.8 ms 尖刺同量级。
+
+### 16.3 逐 block 中位数（噪声判断）
+
+| 指标 | 二进制 | block 1 | block 2 | block 3 | block 4 |
+|---|---|---:|---:|---:|---:|
+| 冷启动 | 上轮 `4eed4c4` | 66.42 | 45.74 | 42.71 | 41.81 |
+| 冷启动 | 本轮 `52aa5b3` | 42.76 | 41.65 | 43.88 | 43.94 |
+| 任务派发 | 上轮 `4eed4c4` | 5.32 | 5.72 | 1.71 | 1.85 |
+| 任务派发 | 本轮 `52aa5b3` | 1.66 | 2.31 | 5.02 | 1.60 |
+| 上下文装配 | 上轮 `4eed4c4` | 0.757 | 0.744 | 0.762 | 0.752 |
+| 上下文装配 | 本轮 `52aa5b3` | 0.748 | 0.782 | 0.743 | 0.759 |
+
+解读：
+
+- **冷启动**：本轮四个 block 稳定在 41.7–43.9 ms；上轮第一个 block 明显偏慢
+  （66.4 ms，进程/页缓存尚未预热），之后回落到 41.8–45.7 ms。中位数的 -4.6%
+  主要来自上轮的这个慢 block，不是本轮变快。
+- **任务派发**：两侧都呈 **双相** —— 约 1.6–2.3 ms 与约 5.0–5.7 ms 两个档位，
+  且方向逐 block 翻转（block 1 本轮 1.66 vs 上轮 5.32；block 3 本轮 5.02 vs
+  上轮 1.71）。这是共享主机负载/调度造成的档位切换，不是 revision 差异；
+  -15.7% 不能当作真实改善。
+- **上下文装配**：两侧逐 block 都在 0.743–0.782 ms，差异 < 0.01 ms，属于零差异。
+  同一窗口内先单独跑了 20 样本的 `refresh.sh`（p50 0.849 ms，min 0.728、max
+  3.889），与随后交替 A/B 的 0.757 ms 相差约 12%，再次说明跨窗口绝对值会漂移，
+  回归判断必须看交替 A/B。
+
+### 16.4 与上次文档值的关系
+
+| 指标 | 上次文档值 | 本轮 | 说明 |
+|---|---:|---:|---|
+| 冷启动 fresh p50 | 62.41 ms（§11.5，P23 `83a66b6`） | 42.82 ms | P23 时根分区写满、`fsync` 40–976 ms；本轮同为 100% 但负载较低。条件不同，只作趋势；回归判据是 §16.2 的 `4eed4c4` A/B |
+| 任务派发 p50 | 无（首次记录） | 1.91 ms | 以 `4eed4c4` 的 2.27 ms 为未来对照锚点 |
+| 上下文装配 p50 | 无（首次记录） | 0.76 ms | 以 `4eed4c4` 的 0.76 ms 为未来对照锚点 |
+
+`docs/benchmarks.md` 此前的启动数字只有 §11.5 的 P23 一轮；P28/P29/P32 都没有
+复测 startup，因此 42.82 ms 是本文件当前最新的冷启动记录。
+
+### 16.5 回归判定
+
+- **没有可复现的 >10% 变慢**：三项中唯一越过 10% 的是任务派发 -15.7%（变快），
+  但它在两侧都双相、且逐 block 方向翻转，属于负载档位噪声，不作为改善结论。
+- **代码面复核**：`internal/session/manager.go`（上下文装配）自 `4eed4c4` 未改动；
+  P34 的 engine 拆分在 [`refactor-notes.md`](refactor-notes.md) 中记录为函数体
+  不变的纯文件移动；P33/P35 改的是 SSE 字段、provider-call 持久化与 tools tracing，
+  不在启动、dispatcher 领取或 `Context` 装配路径上。逐 block A/B 与代码面一致。
+- **本轮不修改运行时**，只新增 `bench/regression` 的 `dispatch` 模式、
+  `BenchmarkManagerContext`、`refresh.sh` 和本节记录。后续刷新请以 20 样本 +
+  `4eed4c4` 交替 A/B 为最低口径，并在负载档位切换时同时报告逐 block 中位数。
+
+### 16.6 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+
+# 上轮对照二进制
+git worktree add --detach /tmp/p37-base 4eed4c4
+(cd /tmp/p37-base && go build -o /tmp/p37-base-bin ./cmd/agent-runtime)
+
+# 冷启动 + 任务派发 + 上下文装配：20 样本、4 block、交替 A/B
+HTTP_BASELINE_BIN=/tmp/p37-base-bin SAMPLES=20 BLOCKS=4 \
+  OUT=/tmp/opencode/p37 bench/regression/refresh.sh
+
+# 上下文装配交替 A/B（refresh.sh 会打印同样的命令）
+cp internal/session/context_bench_test.go /tmp/p37-base/internal/session/
+for r in 1 2 3 4; do
+  (cd /tmp/p37-base && go test -run '^$' -bench '^BenchmarkManagerContext$' \
+      -benchtime=1x -count=5 ./internal/session)
+  (cd . && go test -run '^$' -bench '^BenchmarkManagerContext$' \
+      -benchtime=1x -count=5 ./internal/session)
+done
+
+git worktree remove --force /tmp/p37-base
+```
+
+单独跑某一项：
+
+```bash
+# 冷启动
+bench-regression -bin ./agent-runtime -mode startup -trials 20 \
+  -cap-mode ga -max-concurrent-sessions 8 -per-client-sessions 0 -per-client-requests 0
+
+# 任务派发
+bench-regression -bin ./agent-runtime -mode dispatch -trials 20 \
+  -cap-mode ga -max-concurrent-sessions 8 -per-client-sessions 0 -per-client-requests 0
+
+# 上下文装配
+go test -run '^$' -bench '^BenchmarkManagerContext$' -benchtime=1x -count=20 \
+  ./internal/session
+```
+
+## 17. 变更记录
+
+- **P37（2026-12-13）**：在 P36 合入点 `52aa5b3` 上以 20 个单次样本刷新冷启动、
+  任务派发（提交 → `turn.started(status=running)`）和上下文装配
+  （`Manager.Context`，200 条消息 / 64 KiB 预算），并与上轮基准基线 `4eed4c4`
+  做 4 block × 5 样本交替 A/B。中位数：冷启动 42.82 vs 44.88 ms（-4.6%，
+  上轮首 block 预热偏慢）、任务派发 1.91 vs 2.27 ms（两侧双相 1.6/5.3 ms，
+  方向逐 block 翻转，噪声）、上下文装配 0.757 vs 0.755 ms（+0.3%）。没有可复现的
+  >10% 变慢，本轮不改运行时；新增 `-mode dispatch`、`BenchmarkManagerContext`
+  与 `refresh.sh`。详见 §16。
 
 - **P32（2026-12-13）**：P30 合入后以 3 轮 × 5 trials 复跑 create-64、
   stream-1/8/32 与 shipped-default 配额场景。两侧使用对称 GA profile；
