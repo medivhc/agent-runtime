@@ -1,23 +1,20 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29）
 
-> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b）· 分支：P8 `p8-bench-regression`，
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
-> P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
-> P29b `p29-bench-iter`
+> P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
-> P29 基线为 `cd5745f`；P29b 基线为 `02eae14`
+> P29 基线为 `cd5745f`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
 > P23 补全启动延迟与取消延迟并做一处 WAL 调优，P28 在 P24–P27 合入后做健康
-> 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测，P29b 补 store/tools 包内微基准。
+> 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
-> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29/P29b 只做测量
-> （见 §12/§13/§14）。**
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29 只做测量（见 §12/§13）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
-> P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新 HTTP
-> 对照见 §13；P29b 的 store/tools 微基准见 §14。
+> P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新对照见 §13。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1067,97 +1064,7 @@ OUT=/tmp/opencode/p29-bench
 
 ---
 
-## 14. P29b：store/tools 核心路径微基准（2026-12-13）
-
-> 分支 `p29-bench-iter`（从 `origin/main` `02eae14` 新建，只新增基准测试与文档，
-> 不改运行时）。主机：20 vCPU（i7-12700）、go1.23.1；测量窗口 `load average`
-> 约 4.8–10.3，根分区 96% 使用。共享主机噪声仍然明显，绝对值只作回归信号。
->
-> 目的：给 P23/P29 的外部 HTTP 基准补上 store 与 tools 的**包内微基准**，并用
-> 同一份 benchmark 源码在 `origin/main` `02eae14`（上轮）与本轮两个 worktree
-> 上交替运行，检查是否存在 **>10%** 的时间型回归。
->
-> 方法：`go test -run '^$' -bench '<9 个基准>' -benchtime=300ms -count=5`，
-> 共 3 轮；每轮先取 5 个 trial 的中位数，再对 3 轮取中位数。两个 worktree
-> 交替运行（current 先、prev 后），所有基准开启 `ReportAllocs`。
-
-### 14.1 基准覆盖
-
-| 基准 | 覆盖路径 |
-|---|---|
-| `BenchmarkStoreInsertSession` | `sessions` 表 INSERT（create 的落盘部分） |
-| `BenchmarkStoreGetSession` | 主键读取（`GET /v1/sessions/{id}`） |
-| `BenchmarkStoreAppendMessage` | 事务内 `seq` 计算 + message INSERT |
-| `BenchmarkStoreListMessages` | 50 条消息中取一页 20 条 |
-| `BenchmarkRegistryLookup` | 每次工具调用的读锁 map 查找 |
-| `BenchmarkRegistrySpecs` | 为 provider 请求克隆工具 spec |
-| `BenchmarkSchemaValidateReadFile` | `read_file` 参数 JSON Schema 校验 |
-| `BenchmarkReadFileInvoke` | 完整 `Registry.Invoke`，4 KiB 文件（页缓存命中） |
-| `BenchmarkWriteFileInvoke` | 完整 `Invoke`，1 KiB 原子写（temp + fsync + rename） |
-
-### 14.2 结果（上轮 `02eae14` vs 本轮）
-
-| 基准 | 上轮 | 本轮 | Δ |
-|---|---:|---:|---:|
-| `StoreInsertSession` | 159.7 µs | 169.3 µs | +6.0% |
-| `StoreGetSession` | 17.03 µs | 18.85 µs | +10.7% |
-| `StoreAppendMessage` | 178.5 µs | 197.5 µs | +10.6% |
-| `StoreListMessages` | 82.9 µs | 89.8 µs | +8.3% |
-| `RegistryLookup` | 13.5 ns | 12.1 ns | -10.5% |
-| `RegistrySpecs` | 378.3 ns | 379.9 ns | +0.4% |
-| `SchemaValidateReadFile` | 2.983 µs | 2.959 µs | -0.8% |
-| `ReadFileInvoke` | 321.2 µs | 322.7 µs | +0.4% |
-| `WriteFileInvoke` | 7.496 ms | 7.410 ms | -1.1% |
-
-`WriteFileInvoke` 包含真实的 `fsync`，绝对值受共享磁盘影响；其余基准主要反映
-CPU、SQLite 与内存分配成本。
-
-### 14.3 >10% 回归检查
-
-首轮 3×5 有 3 项越过 10% 阈值：`StoreAppendMessage` +10.6%、
-`StoreGetSession` +10.7%、`RegistryLookup` -10.5%（变快）。处理如下：
-
-1. **先确认代码面**：
-   `git diff origin/main -- ':!**/*_test.go' ':!docs/**' ':!CHANGELOG.md' ':!README.md'`
-   为空；本轮分支只新增 `internal/store/core_bench_test.go`、
-   `internal/tools/bench_test.go` 和文档。运行时字节级一致，理论上不存在真实回归。
-2. **受控确认 A/B**：对两项“变慢”指标用 `-benchtime=800ms -count=5` 再做
-   3 轮交替测量：
-
-| 基准 | 上轮 | 本轮 | Δ |
-|---|---:|---:|---:|
-| `StoreAppendMessage` | 192.9 µs | 169.9 µs | **-11.9%** |
-| `StoreGetSession` | 16.08 µs | 16.04 µs | -0.3% |
-
-`StoreAppendMessage` 的方向直接反转，`StoreGetSession` 的差异消失；逐轮中位数
-区间也大幅重叠（`StoreAppendMessage`：上轮 178.7/251.2/192.9 µs，本轮
-167.1/232.6/169.9 µs）。`RegistryLookup` 的 -10.5% 发生在 12–14 ns 量级，
-属于亚 20 ns 噪声。
-
-**结论**：没有可复现的 >10% 回归，本轮**不修改运行时**。首轮的 +10.6%/+10.7%
-是共享主机在 300 ms 采样窗口内的漂移，不是代码退化。
-
-### 14.4 复现
-
-```bash
-export PATH=/usr/local/go/bin:$PATH
-BENCH='Benchmark(StoreInsertSession|StoreGetSession|StoreAppendMessage|StoreListMessages|RegistryLookup|RegistrySpecs|SchemaValidateReadFile|ReadFileInvoke|WriteFileInvoke)$'
-for r in 1 2 3; do
-  go test -run '^$' -bench "$BENCH" -benchtime=300ms -count=5 \
-    ./internal/store ./internal/tools
-done
-# A/B：在 origin/main 的独立 worktree 中复制同两份 *_bench_test.go 后重复上述命令。
-```
-
----
-
-## 15. 变更记录
-
-- **P29b（2026-12-13）**：新增 store 与 tools 包内核心路径微基准（session
-  insert/get、message append/list、registry lookup/specs、schema validation、
-  read_file/write_file 的完整 `Invoke`），以 3 轮 × 5 trials 与上轮
-  `02eae14` 交替对比。首轮两项超过 10%，受控 A/B 后方向反转/消失，确认是
-  共享主机噪声；本轮不改运行时。详见 §14。
+## 14. 变更记录
 
 - **P29（2026-12-13）**：P27/P28 合入后，在共享主机负载 7–14、根分区 98%
   的条件下以 3 轮 × 5 trials 刷新 create-64 与 stream-1/8/32。create P95 降至

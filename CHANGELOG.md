@@ -9,12 +9,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P29b microbenchmarks: `internal/store/core_bench_test.go` covers session
-  insert/get and message append/list; `internal/tools/bench_test.go` covers
-  registry lookup/specs, schema validation and the full `Invoke` path for
-  `read_file` / `write_file`. A 3×5 A/B against the previous main showed no
-  reproducible >10% regression, so no runtime code changed. Results and the
-  noise analysis are in [`docs/benchmarks.md`](docs/benchmarks.md) §14.
 - P29 benchmark refresh: a 3-round × 5-trial run on `cd5745f` confirms no
   >10% regression versus `74b4226` in create-64, stream-1/8/32. The
   shipped-default block drifted in the co-run, but a controlled A/B of the
