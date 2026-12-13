@@ -9,6 +9,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P33 contract + observability hardening: `internal/api/contract_p33_test.go`
+  pins provider-timeout semantics (SSE and persisted turn both report
+  `failed`/`error`/`timeout`, the session returns to `idle` and the next turn
+  succeeds), SSE reconnect replay (per-session isolation, strictly monotonic
+  ids, byte-stable replay for a repeated cursor), `?after_event_id=` parity
+  with `Last-Event-ID`, `400 bad_request` for invalid cursors, and
+  `X-SSE-Replay-Truncated: true` after a process restart loses the window. SSE
+  now emits `api.sse.subscribe` / `api.sse.disconnect` / `api.sse.drop` trace
+  events (after, replayed, truncated, delivered, duration) and
+  `TestTracingEventsDocumented` fails if `docs/tracing.md` misses any emitted
+  event. No runtime behaviour change beyond the new trace events.
 - P32 benchmark refresh: 3 rounds × 5 trials of create-64, stream-1/8/32 and
   the shipped per-client quota scenario against the P30 merge point `4eed4c4`.
   Both sides used identical GA cap profiles (the old `run.sh` legacy baseline

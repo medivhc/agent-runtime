@@ -391,3 +391,107 @@ func TestReleaseRunbookConsistent(t *testing.T) {
 		t.Errorf("docs/troubleshooting.md has %d numbered sections, want >= 5", n)
 	}
 }
+
+// TestTracingEventsDocumented keeps the observability catalog in
+// docs/tracing.md aligned with the events the runtime actually emits. It walks
+// every non-test Go file, extracts the name argument of tracing.Event calls
+// (plus the dynamically chosen tool.* outcome) and fails when an emitted event
+// has no catalog entry. Operators cannot build dashboards or alerts for an
+// event the reference never documents.
+func TestTracingEventsDocumented(t *testing.T) {
+	root := repoRoot(t)
+	doc := readFile(t, filepath.Join(root, "docs", "tracing.md"))
+	eventPrefix := regexp.MustCompile(`^(api|engine|session|turn|tool|provider|process)\.`)
+
+	// The catalog is the source of truth for the check direction we care
+	// about: every event in code must appear in the doc.
+	events := make(map[string]bool)
+	add := func(name string) {
+		if eventPrefix.MatchString(name) {
+			events[name] = true
+		}
+	}
+
+	for _, dir := range []string{filepath.Join(root, "internal"), filepath.Join(root, "cmd")} {
+		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				return err
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.CallExpr:
+					sel, ok := node.Fun.(*ast.SelectorExpr)
+					if !ok || sel.Sel.Name != "Event" {
+						return true
+					}
+					if id, ok := sel.X.(*ast.Ident); !ok || id.Name != "tracing" || len(node.Args) < 3 {
+						return true
+					}
+					if lit, ok := node.Args[2].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if name, err := strconv.Unquote(lit.Value); err == nil {
+							add(name)
+						}
+					}
+				case *ast.AssignStmt:
+					// tool.result/tool.error/tool.denied/tool.cancelled are
+					// selected at runtime from a local `event` variable.
+					mentionsEvent := false
+					for _, lhs := range node.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok && id.Name == "event" {
+							mentionsEvent = true
+						}
+					}
+					if !mentionsEvent {
+						return true
+					}
+					for _, rhs := range node.Rhs {
+						if lit, ok := rhs.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if name, err := strconv.Unquote(lit.Value); err == nil {
+								add(name)
+							}
+						}
+					}
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
+	}
+
+	for _, required := range []string{"tool.result", "tool.error", "tool.denied", "tool.cancelled"} {
+		if !events[required] {
+			t.Fatalf("event extraction missed %q; dynamic outcome detection broke", required)
+		}
+	}
+	if len(events) == 0 {
+		t.Fatal("parsed zero trace events")
+	}
+	for name := range events {
+		if !strings.Contains(doc, "`"+name+"`") {
+			t.Errorf("docs/tracing.md does not document trace event %q", name)
+		}
+	}
+
+	// Guard against a doc entry that no longer exists in code. Exclude the
+	// synthetic span markers that tracekit emits itself.
+	for _, m := range regexp.MustCompile("`([a-z]+\\.[a-z_.]+)`").FindAllStringSubmatch(doc, -1) {
+		name := m[1]
+		if name == "span.start" || name == "span.end" || name == "detail.trace_id" {
+			continue
+		}
+		if eventPrefix.MatchString(name) && !events[name] {
+			t.Errorf("docs/tracing.md documents trace event %q, but no tracing.Event call emits it", name)
+		}
+	}
+}

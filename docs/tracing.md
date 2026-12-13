@@ -58,8 +58,22 @@ with `name` and `dur`.
 | --- | --- |
 | `api.request` | `method`, `path`, `status`, `dur`, `client` |
 | `api.panic` | `method`, `path`, `panic` |
+| `api.sse.subscribe` | `session`, `after`, `replayed`, `truncated` |
+| `api.sse.disconnect` | `session`, `after`, `delivered`, `replayed`, `dur`, `error`（写失败时） |
+| `api.sse.drop` | `session`, `id` |
 
 4xx requests are emitted at `warn`, 5xx and panics at `error`.
+
+SSE is the one long-lived request class, so it has its own lifecycle events. A
+fresh subscription emits `api.sse.subscribe` with `after=0`; a reconnect emits
+the same event with the client's `Last-Event-ID` (`after>0`), the number of
+events replayed from the retained window and whether that cursor fell outside
+it (`truncated`). `api.sse.disconnect` closes the loop with the number of
+events actually delivered, the replay count and the connection duration; a
+write failure raises the level to `warn` and adds `error`. When a subscriber's
+live buffer is full, the event is dropped rather than blocking the turn loop
+and `api.sse.drop` records `session` plus the dropped `id`, so reconnect storms
+and slow consumers are both visible in the trace stream.
 
 ### Session / turn lifecycle
 
@@ -120,6 +134,12 @@ contains the expected events with a non-zero trace id:
 - `internal/api/trace_integration_test.go` — HTTP request trace propagation, `X-Trace-Id`,
   submit → engine/tool correlation, session create/cancel, tool error and audit
   `detail.trace_id` join
+- `internal/api/trace_sse_test.go` — `api.sse.subscribe` / `api.sse.disconnect`
+  on a real break-and-resume cycle, including `after`, `replayed` and `truncated`
+  fields
+- `internal/docs/docs_test.go` — `TestTracingEventsDocumented` parses every
+  `tracing.Event` call site and fails if this catalog is missing an emitted
+  event
 - `internal/session/trace_test.go` — session/turn lifecycle plus create/status/enqueue/claim/finish
   failure paths
 - `internal/tools/trace_test.go` — tool success, error, denial, cancellation and handler
