@@ -33,6 +33,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P38 API surface snapshot: `internal/api/contract_p38_test.go` captures the
+  public HTTP surface into the committed golden
+  `internal/api/testdata/api-surface.golden.json` — success status/content type,
+  exact `Allow` headers, response JSON shapes (including nullable fields and
+  RFC3339 timestamps), SSE handshake/event schemas and representative error
+  envelopes. On drift the test writes leaf-level
+  `out/contract-surface/api-surface-report.{json,md}` and fails; intentional
+  changes are accepted with `make contract-surface-update`. Adds the
+  `contract-surface` / `contract-surface-update` make targets and documents the
+  workflow in `docs/api-contract.md` §1.4.
 - P37 benchmark refresh: refreshed the three latency baselines with 20
   single-shot samples each — cold start (`-mode startup`), turn dispatch
   (`-mode dispatch`, `POST /turns` → `turn.started(status=running)`) and context

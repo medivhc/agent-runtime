@@ -1,0 +1,856 @@
+{
+  "version": 1,
+  "routes": {
+    "GET /v1/audit/verify": {
+      "method": "GET",
+      "path": "/v1/audit/verify",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "broken_seq": {
+            "type": "number"
+          },
+          "checked": {
+            "type": "number"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /v1/healthz": {
+      "method": "GET",
+      "path": "/v1/healthz",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "status": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /v1/sessions": {
+      "method": "GET",
+      "path": "/v1/sessions",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET",
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "next_after": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": {
+                "client_id": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object",
+                  "fields": {
+                    "source": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "model": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "system_prompt": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "workspace": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/sessions/{id}": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "client_id": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "fields": {
+              "source": {
+                "type": "string"
+              }
+            }
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage": {
+            "type": "object",
+            "fields": {
+              "cached_tokens": {
+                "type": "number"
+              },
+              "completion_tokens": {
+                "type": "number"
+              },
+              "cost_usd": {
+                "type": "number"
+              },
+              "prompt_tokens": {
+                "type": "number"
+              },
+              "reasoning_tokens": {
+                "type": "number"
+              },
+              "total_tokens": {
+                "type": "number"
+              }
+            }
+          },
+          "workspace": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "GET /v1/sessions/{id}/audit": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}/audit",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": {
+                "action": {
+                  "type": "string"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "object",
+                  "fields": {
+                    "client_id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "outcome": {
+                  "type": "string"
+                },
+                "seq": {
+                  "type": "number"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "tool_call_id": {
+                  "type": "string"
+                },
+                "ts": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "turn_id": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/sessions/{id}/events": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}/events",
+      "status": 200,
+      "content_type": "text/event-stream",
+      "allow": [
+        "GET"
+      ],
+      "sse_headers": {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no"
+      },
+      "sse_events": {
+        "message.delta": {
+          "type": "object",
+          "fields": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "text": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          }
+        },
+        "tool.finished": {
+          "type": "object",
+          "fields": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "duration_ms": {
+              "type": "number"
+            },
+            "name": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "tool_call_id": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          }
+        },
+        "tool.started": {
+          "type": "object",
+          "fields": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "name": {
+              "type": "string"
+            },
+            "tool_call_id": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          }
+        },
+        "turn.finished": {
+          "type": "object",
+          "fields": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "error_code": {
+              "type": "string"
+            },
+            "finish_reason": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          }
+        },
+        "turn.started": {
+          "type": "object",
+          "fields": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "status": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/sessions/{id}/messages": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}/messages",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": {
+                "content": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "seq": {
+                  "type": "number"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "tool_call_id": {
+                  "type": "string"
+                },
+                "tool_calls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "fields": {
+                      "arguments": {
+                        "type": "object",
+                        "fields": {
+                          "content": {
+                            "type": "string"
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "turn_id": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/sessions/{id}/turns": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}/turns",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET",
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "turns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "fields": {
+                "finish_reason": {
+                  "type": "string"
+                },
+                "finished_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "input": {
+                  "type": "string"
+                },
+                "queued_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "seq": {
+                  "type": "number"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "started_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "GET /v1/version": {
+      "method": "GET",
+      "path": "/v1/version",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "build_date": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "number"
+          },
+          "version": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "POST /v1/sessions": {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 201,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET",
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "fields": {
+              "source": {
+                "type": "string"
+              }
+            }
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "system_prompt": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "POST /v1/sessions/{id}/cancel": {
+      "method": "POST",
+      "path": "/v1/sessions/{id}/cancel",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "cancelled_turns": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "POST /v1/sessions/{id}/complete": {
+      "method": "POST",
+      "path": "/v1/sessions/{id}/complete",
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "client_id": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "POST /v1/sessions/{id}/turns": {
+      "method": "POST",
+      "path": "/v1/sessions/{id}/turns",
+      "status": 202,
+      "content_type": "application/json; charset=utf-8",
+      "allow": [
+        "GET",
+        "POST"
+      ],
+      "schema": {
+        "type": "object",
+        "fields": {
+          "queue_position": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "errors": {
+    "bad_request": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}/events",
+      "status": 400,
+      "content_type": "application/json; charset=utf-8",
+      "code": "bad_request",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "idempotency_conflict": {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 409,
+      "content_type": "application/json; charset=utf-8",
+      "code": "idempotency_conflict",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "invalid_request": {
+      "method": "POST",
+      "path": "/v1/sessions",
+      "status": 400,
+      "content_type": "application/json; charset=utf-8",
+      "code": "invalid_request",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "method_not_allowed": {
+      "method": "DELETE",
+      "path": "/v1/healthz",
+      "status": 405,
+      "content_type": "application/json; charset=utf-8",
+      "code": "method_not_allowed",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "not_found": {
+      "method": "GET",
+      "path": "/v1/p38-surface-missing",
+      "status": 404,
+      "content_type": "application/json; charset=utf-8",
+      "code": "not_found",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "session_not_found": {
+      "method": "GET",
+      "path": "/v1/sessions/{id}",
+      "status": 404,
+      "content_type": "application/json; charset=utf-8",
+      "code": "session_not_found",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "unauthorized": {
+      "method": "GET",
+      "path": "/v1/healthz",
+      "status": 401,
+      "content_type": "application/json; charset=utf-8",
+      "code": "unauthorized",
+      "retryable": false,
+      "schema": {
+        "type": "object",
+        "fields": {
+          "error": {
+            "type": "object",
+            "fields": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

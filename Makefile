@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
+.PHONY: help build test contract contract-surface contract-surface-update vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
 
 help:
-	@echo "targets: build test contract vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
+	@echo "targets: build test contract contract-surface contract-surface-update vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -25,6 +25,15 @@ test:
 
 contract:
 	AGENT_RUNTIME_CONTRACT_STRICT=1 $(GO) test ./... -count=1
+
+# Compare the wire-level API surface against the committed golden snapshot.
+# Drift writes out/contract-surface/api-surface-report.{json,md} and fails.
+contract-surface:
+	$(GO) test ./internal/api -run TestP38ContractAPISurfaceSnapshot -count=1
+
+# Accept an intentional API surface change after reviewing the diff report.
+contract-surface-update:
+	UPDATE_API_SURFACE=1 $(GO) test ./internal/api -run TestP38ContractAPISurfaceSnapshot -count=1
 
 vet:
 	$(GO) vet ./...

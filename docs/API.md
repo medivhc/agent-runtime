@@ -4,6 +4,8 @@
 > 依据：[`docs/DESIGN.md`](./DESIGN.md) 第 8 节（HTTP API）、第 4.9 节（`internal/api`）。
 >
 > - 可执行契约：[`internal/api/contract_test.go`](../internal/api/contract_test.go)
+> - API 表面快照（P38）：[`internal/api/testdata/api-surface.golden.json`](../internal/api/testdata/api-surface.golden.json)、
+>   回归说明见 [`docs/api-contract.md`](./api-contract.md) §1.4
 > - 端到端联调：[`internal/api/e2e_contract_test.go`](../internal/api/e2e_contract_test.go)、[`docs/e2e.md`](./e2e.md)
 > - 实现差距：[`docs/api-contract-gaps.md`](./api-contract-gaps.md)。
 > - 快速上手与错误处理示例：[`docs/quickstart.md`](quickstart.md)。
@@ -40,6 +42,7 @@
 | 每客户端请求与会话并发配额 | ✅ `429 client_quota_exceeded` / 引擎排队 |
 | SSE 断点续传边界 | ✅ `Last-Event-ID` / `after_event_id` / 截断提示 |
 | P21 失败路径契约 | ✅ provider / tools / session / store / engine 超时与恢复用例 |
+| API 表面 schema 快照（P38） | ✅ golden 快照 + 漂移报告（`make contract-surface`） |
 
 ---
 
