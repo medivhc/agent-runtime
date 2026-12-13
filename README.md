@@ -331,6 +331,8 @@ TOKEN=$(cat <data_dir>/api-token)   # 只确认能读取，不要把明文贴到
 - 性能基准（首 token / 并发）：[`docs/benchmarks.md`](docs/benchmarks.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - API 请求/响应契约（P26/P27/P28）：[`docs/api-contract.md`](docs/api-contract.md)
+- HTTP 错误码与边界快照：[`internal/api/testdata/error-contract.golden.json`](internal/api/testdata/error-contract.golden.json)
+- CLI 退出码与 stderr 快照：[`cmd/agent-runtime/testdata/cli-exit-contract.golden.json`](cmd/agent-runtime/testdata/cli-exit-contract.golden.json)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 沙箱产品验收记录：[`docs/sandbox-acceptance.md`](docs/sandbox-acceptance.md)

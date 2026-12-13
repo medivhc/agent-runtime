@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract contract-surface contract-surface-update vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
+.PHONY: help build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-cli contract-cli-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
 
 help:
-	@echo "targets: build test contract contract-surface contract-surface-update vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
+	@echo "targets: build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-cli contract-cli-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -34,6 +34,22 @@ contract-surface:
 # Accept an intentional API surface change after reviewing the diff report.
 contract-surface-update:
 	UPDATE_API_SURFACE=1 $(GO) test ./internal/api -run TestP38ContractAPISurfaceSnapshot -count=1
+
+# Compare the HTTP error-code/boundary snapshot and the CLI exit-code snapshot
+# against their committed golden files.
+contract-errors:
+	$(GO) test ./internal/api -run TestP42ContractErrorSnapshot -count=1
+
+contract-errors-update:
+	UPDATE_ERROR_CONTRACT=1 $(GO) test ./internal/api -run TestP42ContractErrorSnapshot -count=1
+
+contract-cli:
+	$(GO) test ./cmd/agent-runtime -run TestP42ContractCLIExitSnapshot -count=1
+
+contract-cli-update:
+	UPDATE_CLI_EXIT_CONTRACT=1 $(GO) test ./cmd/agent-runtime -run TestP42ContractCLIExitSnapshot -count=1
+
+contract-snapshots: contract-surface contract-errors contract-cli
 
 vet:
 	$(GO) vet ./...

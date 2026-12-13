@@ -1,0 +1,223 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "version",
+      "args": [
+        "version"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003cbuildinfo\u003e\n",
+      "stderr": ""
+    },
+    {
+      "name": "version_flag",
+      "args": [
+        "-version"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003cbuildinfo\u003e\n",
+      "stderr": ""
+    },
+    {
+      "name": "version_long_flag",
+      "args": [
+        "--version"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003cbuildinfo\u003e\n",
+      "stderr": ""
+    },
+    {
+      "name": "no_args",
+      "args": [],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "\u003cusage\u003e"
+    },
+    {
+      "name": "help",
+      "args": [
+        "help"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "\u003cusage\u003e"
+    },
+    {
+      "name": "help_flag",
+      "args": [
+        "-h"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "\u003cusage\u003e"
+    },
+    {
+      "name": "help_long_flag",
+      "args": [
+        "--help"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "\u003cusage\u003e"
+    },
+    {
+      "name": "unknown_subcommand",
+      "args": [
+        "bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "\u003cusage\u003eagent-runtime: unknown subcommand \"bogus\"\n"
+    },
+    {
+      "name": "unknown_flag_serve",
+      "args": [
+        "serve",
+        "--bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag provided but not defined: -bogus\nUsage of serve:\n  -allow-remote\n    \tallow listening on a non-loopback address\n  -config string\n    \tpath to config.json\nagent-runtime: flag provided but not defined: -bogus\n"
+    },
+    {
+      "name": "unknown_flag_run",
+      "args": [
+        "run",
+        "--bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag provided but not defined: -bogus\nusage: agent-runtime run [flags] \u003ctask...\u003e\n\n  -config string\n    \tpath to config.json\n  -model string\n    \tmodel name (default: provider.model, else demo-model)\n  -provider string\n    \tprovider type override\n  -timeout duration\n    \toverall timeout (default 10m0s)\n  -title string\n    \tsession title\n  -workspace string\n    \tworkspace directory (default \".\")\nagent-runtime: flag provided but not defined: -bogus\n"
+    },
+    {
+      "name": "unknown_flag_replay",
+      "args": [
+        "replay",
+        "--bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag provided but not defined: -bogus\nusage: agent-runtime replay [flags]\n\n  -config string\n    \tpath to config.json\n  -format string\n    \toutput format: text|json (default \"text\")\n  -out string\n    \twrite the transcript here instead of stdout\n  -session string\n    \tsession id to replay\nagent-runtime: flag provided but not defined: -bogus\n"
+    },
+    {
+      "name": "unknown_flag_doctor",
+      "args": [
+        "doctor",
+        "--bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag provided but not defined: -bogus\nusage: agent-runtime doctor [flags]\n\n  -config string\n    \tpath to config.json\nagent-runtime: flag provided but not defined: -bogus\n"
+    },
+    {
+      "name": "unknown_flag_token",
+      "args": [
+        "token",
+        "--bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag provided but not defined: -bogus\nusage: agent-runtime token [flags] \u003clist|add|rotate|remove\u003e\n\n  list     list client ids and token fingerprints (never tokens)\n  add      generate and print a token for -client\n  rotate   replace the current token for -client, keeping -keep tokens valid\n  remove   remove every token for -client\n\n  -client string\n    \tclient id (default \"default\")\n  -config string\n    \tpath to config.json\n  -data-dir string\n    \tdata directory (default: config data_dir)\n  -keep int\n    \trotate: number of tokens to keep valid (including the new one) (default 2)\nagent-runtime: flag provided but not defined: -bogus\n"
+    },
+    {
+      "name": "run_missing_task",
+      "args": [
+        "run",
+        "--workspace",
+        "\u003ctmp\u003e"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "usage: agent-runtime run [flags] \u003ctask...\u003e\n\n  -config string\n    \tpath to config.json\n  -model string\n    \tmodel name (default: provider.model, else demo-model)\n  -provider string\n    \tprovider type override\n  -timeout duration\n    \toverall timeout (default 10m0s)\n  -title string\n    \tsession title\n  -workspace string\n    \tworkspace directory (default \".\")\nagent-runtime: run: missing task; pass the prompt as positional arguments\n"
+    },
+    {
+      "name": "replay_unknown_format",
+      "args": [
+        "replay",
+        "--format",
+        "bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "agent-runtime: replay: unknown --format \"bogus\" (want text or json)\n"
+    },
+    {
+      "name": "token_missing_action",
+      "args": [
+        "token"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "usage: agent-runtime token [flags] \u003clist|add|rotate|remove\u003e\n\n  list     list client ids and token fingerprints (never tokens)\n  add      generate and print a token for -client\n  rotate   replace the current token for -client, keeping -keep tokens valid\n  remove   remove every token for -client\n\n  -client string\n    \tclient id (default \"default\")\n  -config string\n    \tpath to config.json\n  -data-dir string\n    \tdata directory (default: config data_dir)\n  -keep int\n    \trotate: number of tokens to keep valid (including the new one) (default 2)\nagent-runtime: token: missing action\n"
+    },
+    {
+      "name": "token_unexpected_args",
+      "args": [
+        "token",
+        "list",
+        "a",
+        "b"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "usage: agent-runtime token [flags] \u003clist|add|rotate|remove\u003e\n\n  list     list client ids and token fingerprints (never tokens)\n  add      generate and print a token for -client\n  rotate   replace the current token for -client, keeping -keep tokens valid\n  remove   remove every token for -client\n\n  -client string\n    \tclient id (default \"default\")\n  -config string\n    \tpath to config.json\n  -data-dir string\n    \tdata directory (default: config data_dir)\n  -keep int\n    \trotate: number of tokens to keep valid (including the new one) (default 2)\nagent-runtime: token: unexpected arguments [a b]\n"
+    },
+    {
+      "name": "serve_non_loopback_refused",
+      "args": [
+        "serve",
+        "--config",
+        "\u003ctmp\u003e/non-loopback.json"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "agent-runtime: config: refusing non-loopback listen \"0.0.0.0:0\" without --allow-remote\n"
+    },
+    {
+      "name": "serve_malformed_config",
+      "args": [
+        "serve",
+        "--config",
+        "\u003ctmp\u003e/malformed.json"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "agent-runtime: config: decode \"\u003ctmp\u003e/malformed.json\": unexpected EOF\n"
+    },
+    {
+      "name": "serve_unknown_config_field",
+      "args": [
+        "serve",
+        "--config",
+        "\u003ctmp\u003e/unknown-field.json"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "agent-runtime: config: decode \"\u003ctmp\u003e/unknown-field.json\": json: unknown field \"bogus\"\n"
+    },
+    {
+      "name": "doctor_malformed_config",
+      "args": [
+        "doctor",
+        "--config",
+        "\u003ctmp\u003e/malformed.json"
+      ],
+      "exit_code": 1,
+      "stdout": "[fail] config: config: decode \"\u003ctmp\u003e/malformed.json\": unexpected EOF\n",
+      "stderr": "agent-runtime: config: decode \"\u003ctmp\u003e/malformed.json\": unexpected EOF\n"
+    },
+    {
+      "name": "doctor_unknown_config_field",
+      "args": [
+        "doctor",
+        "--config",
+        "\u003ctmp\u003e/unknown-field.json"
+      ],
+      "exit_code": 1,
+      "stdout": "[fail] config: config: decode \"\u003ctmp\u003e/unknown-field.json\": json: unknown field \"bogus\"\n",
+      "stderr": "agent-runtime: config: decode \"\u003ctmp\u003e/unknown-field.json\": json: unknown field \"bogus\"\n"
+    }
+  ]
+}

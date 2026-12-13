@@ -32,10 +32,19 @@ import (
 )
 
 func main() {
-	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-runtime:", err)
-		os.Exit(1)
+	os.Exit(exitCode(run(os.Args[1:])))
+}
+
+// exitCode is the process exit-status contract: 0 for handled success, 1 for
+// any error returned by run. The error text is printed exactly once, prefixed
+// with "agent-runtime:", so scripts and service managers can treat every
+// non-zero status the same way while still matching the reported cause.
+func exitCode(err error) int {
+	if err == nil {
+		return 0
 	}
+	fmt.Fprintln(os.Stderr, "agent-runtime:", err)
+	return 1
 }
 
 func run(args []string) error {

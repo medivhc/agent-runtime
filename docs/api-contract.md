@@ -597,6 +597,13 @@ diff，而不是只留下一条泛化的测试失败。
 | `internal_error` | 500 | 未分类内部错误 |
 | `unavailable` | 503 | Provider/vault 等暂时不可用 |
 
+可在线路上触发的错误码、错误体字段集、副作用头和数值边界由 P42 golden 快照
+[`internal/api/testdata/error-contract.golden.json`](../internal/api/testdata/error-contract.golden.json)
+固定：1 MiB 请求体（恰好 / +1 字节）、分页 `limit`（省略 / 0 / 负数 / 200 / 201）、
+`after_seq` int64 溢出、队列 cap 与 cap+1、429 配额。漂移报告写入
+`out/contract-surface/error-contract/`，有意变更用 `make contract-errors-update`。
+CLI 侧的退出码与 stderr 形状由 `make contract-cli` 固定。
+
 ---
 
 ## 5. 运行契约测试
@@ -611,6 +618,11 @@ go test ./internal/api -run Contract -count=1
 # API 表面快照回归对比（失败时写 out/contract-surface/ 报告）
 make contract-surface
 
+# HTTP 错误码/边界与 CLI 退出码快照
+make contract-errors
+make contract-cli
+make contract-snapshots   # 上面三个一起跑
+
 # 对已运行实例做黑盒检查
 AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
 AGENT_RUNTIME_TOKEN=$(cat ~/.agent-runtime/api-token) \
@@ -624,7 +636,8 @@ go test ./internal/api -run 'TestP26|Contract' -count=1
 1. `internal/api/contract_p26_test.go` 的字段集合断言；
 2. 本文对应端点的表格与示例；
 3. 若影响通用语义，更新 [`docs/API.md`](./API.md)；
-4. 审阅 `make contract-surface` 的漂移报告，确认是兼容变更后运行
-   `make contract-surface-update` 并提交新的 golden。
+4. 审阅 `make contract-snapshots` 的漂移报告，确认是兼容变更后运行
+   `make contract-surface-update` / `make contract-errors-update` /
+   `make contract-cli-update` 并提交新的 golden。
 
 否则 `go test ./internal/api -run TestP26` 会直接失败，避免文档与实现再次漂移。

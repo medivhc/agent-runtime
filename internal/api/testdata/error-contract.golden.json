@@ -1,0 +1,361 @@
+{
+  "version": 1,
+  "errors": [
+    {
+      "name": "unauthorized",
+      "request": "GET /v1/healthz (no bearer token)",
+      "status": 401,
+      "code": "unauthorized",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "headers": {
+        "WWW-Authenticate": "Bearer realm=\"agent-runtime\""
+      }
+    },
+    {
+      "name": "invalid_request_malformed_json",
+      "request": "POST /v1/sessions",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "invalid_request_unknown_field",
+      "request": "POST /v1/sessions",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "invalid_request_limit_syntax",
+      "request": "GET /v1/sessions?limit=not-a-number",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "invalid_request_limit_trailing_garbage",
+      "request": "GET /v1/sessions?limit=1x",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "invalid_request_nested_cursor",
+      "request": "GET /v1/sessions/{id}/turns?after_seq=abc",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "invalid_request_after_seq_overflow",
+      "request": "GET /v1/sessions/{id}/turns?after_seq=9223372036854775808",
+      "status": 400,
+      "code": "invalid_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "bad_request_sse_cursor",
+      "request": "GET /v1/sessions/{id}/events (Last-Event-ID: not-a-number)",
+      "status": 400,
+      "code": "bad_request",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "session_not_found",
+      "request": "GET /v1/sessions/{missing}",
+      "status": 404,
+      "code": "session_not_found",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "not_found",
+      "request": "GET /v1/{unknown}",
+      "status": 404,
+      "code": "not_found",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "method_not_allowed",
+      "request": "DELETE /v1/sessions",
+      "status": 405,
+      "code": "method_not_allowed",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "headers": {
+        "Allow": "GET, POST"
+      }
+    },
+    {
+      "name": "idempotency_conflict",
+      "request": "POST /v1/sessions/{id}/turns (reused Idempotency-Key)",
+      "status": 409,
+      "code": "idempotency_conflict",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "session_terminal",
+      "request": "POST /v1/sessions/{completed}/turns",
+      "status": 409,
+      "code": "session_terminal",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "body_bytes_over_limit",
+      "request": "POST /v1/sessions (body = 1 MiB + 1)",
+      "status": 413,
+      "code": "payload_too_large",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "queue_depth_over_cap",
+      "request": "POST /v1/sessions/{id}/turns (queue depth + 1)",
+      "status": 409,
+      "code": "queue_full",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "client_quota_exceeded",
+      "request": "GET /v1/healthz (per-client slot held by SSE)",
+      "status": 429,
+      "code": "client_quota_exceeded",
+      "retryable": true,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ],
+      "headers": {
+        "Retry-After": "1",
+        "X-Client-Limit": "1"
+      }
+    }
+  ],
+  "boundaries": [
+    {
+      "name": "body_bytes_at_limit",
+      "request": "POST /v1/sessions (body = 1 MiB)",
+      "status": 201,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "body_bytes_over_limit",
+      "request": "POST /v1/sessions (body = 1 MiB + 1)",
+      "status": 413,
+      "code": "payload_too_large",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    },
+    {
+      "name": "sessions_limit_omitted",
+      "request": "GET /v1/sessions",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "sessions_limit_zero",
+      "request": "GET /v1/sessions?limit=0",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "sessions_limit_negative",
+      "request": "GET /v1/sessions?limit=-1",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "sessions_limit_at_max",
+      "request": "GET /v1/sessions?limit=200",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "sessions_limit_over_max",
+      "request": "GET /v1/sessions?limit=201",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "turns_after_seq_negative",
+      "request": "GET /v1/sessions/{id}/turns?after_seq=-1",
+      "status": 200,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "queue_depth_at_cap",
+      "request": "POST /v1/sessions/{id}/turns (queue depth = cap)",
+      "status": 202,
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8"
+    },
+    {
+      "name": "queue_depth_over_cap",
+      "request": "POST /v1/sessions/{id}/turns (queue depth + 1)",
+      "status": 409,
+      "code": "queue_full",
+      "retryable": false,
+      "content_type": "application/json; charset=utf-8",
+      "body_keys": [
+        "error"
+      ],
+      "error_keys": [
+        "code",
+        "message",
+        "retryable"
+      ]
+    }
+  ]
+}
