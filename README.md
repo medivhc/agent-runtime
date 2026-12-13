@@ -155,6 +155,7 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 性能基准（首 token / 并发）：[`docs/benchmarks.md`](docs/benchmarks.md)
 - 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
+- API 请求/响应契约（P26）：[`docs/api-contract.md`](docs/api-contract.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)
 - 工具沙箱：[`docs/sandbox.md`](docs/sandbox.md)
 - 沙箱产品验收记录：[`docs/sandbox-acceptance.md`](docs/sandbox-acceptance.md)

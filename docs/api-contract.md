@@ -1,0 +1,529 @@
+# agent-runtime API 请求/响应契约（P26）
+
+> 状态：**已落地**（2026-12-13，P26；分支 `p26-contract-tests`）。
+> 可执行契约：[`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)。
+> 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
+> [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
+>
+> 本文固定核心端点的**线上字段集合、JSON 类型、ID 前缀和时间格式**。行为语义
+> （状态机、幂等、SSE、取消传播）仍以 `docs/API.md` 和契约测试为准。
+
+---
+
+## 1. 覆盖范围
+
+`contract_p26_test.go` 对以下端点做请求/响应形状断言：
+
+| 端点 | 测试 | 断言重点 |
+|---|---|---|
+| `GET /v1/healthz` | `TestP26ContractHealthAndVersion` | 只有 `status`，值为 `ok` |
+| `GET /v1/version` | `TestP26ContractHealthAndVersion` | 四个固定字段与类型 |
+| `POST /v1/sessions` | `TestP26ContractCreateSession` | 201、字段回显、`ses_` 前缀、严格 JSON、必填校验 |
+| `GET /v1/sessions/{id}` | `TestP26ContractSessionDetailAndList` | 会话字段 + `usage` 六字段 |
+| `GET /v1/sessions` | `TestP26ContractSessionDetailAndList` | `sessions` 包封、`next_after`、非法 `status` |
+| `POST /v1/sessions/{id}/turns` | `TestP26ContractTurnSubmitAndList` | 202、`turn_id`/`status`/`queue_position` |
+| `GET /v1/sessions/{id}/turns` | `TestP26ContractTurnSubmitAndList` | `turns` 包封、turn 字段与 `next_after_seq` |
+| `GET /v1/sessions/{id}/messages` | `TestP26ContractMessages` | `messages` 包封、role/seq/时间字段 |
+| `GET /v1/sessions/{id}/audit` | `TestP26ContractAuditListAndVerify` | `events` 包封、事件字段、`detail` 为合法 JSON |
+| `GET /v1/audit/verify` | `TestP26ContractAuditListAndVerify` | `ok`/`checked`/`broken_seq`/`reason` |
+| `POST /v1/sessions/{id}/cancel` | `TestP26ContractCancelAndComplete` | 只有 `cancelled_turns` |
+| `POST /v1/sessions/{id}/complete` | `TestP26ContractCancelAndComplete` | 完成态、`completed_at`、重复 complete 幂等 |
+| 错误与路由 | `TestP26ContractErrorEnvelopeAndRouting` | 404/405/400 统一错误体与 `Allow` 头 |
+
+---
+
+## 2. 通用约定
+
+### 2.1 连接与鉴权
+
+| 项 | 取值 |
+|---|---|
+| Base URL | `http://127.0.0.1:7419`（默认，仅 loopback） |
+| 鉴权 | `Authorization: Bearer <api-token>` |
+| 请求类型 | `application/json; charset=utf-8` |
+| 响应类型 | `application/json; charset=utf-8` |
+| 时间格式 | RFC3339Nano，UTC |
+| 请求体上限 | 1 MiB |
+
+除 `GET /v1/healthz` 的存活语义外，所有 `/v1/*` 端点都要求 Bearer token。缺失或
+错误 token 返回 `401 unauthorized`。
+
+### 2.2 JSON 解码
+
+- 请求体使用严格解码：未知字段、重复 JSON 值、类型不匹配均返回
+  `400 invalid_request`。
+- 请求体超过 `limits.max_request_body_bytes` 返回 `413 payload_too_large`。
+- 响应只包含本文列出的字段；可选字段为空时按 `omitempty` 省略，而不是返回
+  `null`（显式指针字段如 `completed_at` 也只在其有值时出现）。
+
+### 2.3 标识与时间
+
+- ID 前缀：`ses_`（会话）、`turn_`（轮次）、`msg_`（消息）、`call_`（工具调用）。
+- 调用方不应依赖前缀之外的 ID 格式。
+- 所有时间字段都是 RFC3339Nano UTC 文本，例如
+  `2026-12-13T06:30:00.123456789Z`。
+
+### 2.4 列表包封与分页
+
+| 端点 | 包封 | 游标 |
+|---|---|---|
+| `GET /v1/sessions` | `{"sessions":[...]}` | `next_after`（session id） |
+| `GET /v1/sessions/{id}/turns` | `{"turns":[...]}` | `next_after_seq` |
+| `GET /v1/sessions/{id}/messages` | `{"messages":[...]}` | `next_after_seq` |
+| `GET /v1/sessions/{id}/audit` | `{"events":[...]}` | `next_after_seq` |
+
+- `next_after*` 仅在请求显式传了 `limit` 且本页恰好装满时返回；字段省略表示没有
+  下一页。
+- `GET /v1/sessions` 的 `limit` 默认 50、最大 200；其余列表端点的 `limit` 省略或
+  `<= 0` 表示不限制。
+
+### 2.5 错误体
+
+所有错误使用同一包封，且只包含以下三个字段：
+
+```json
+{
+  "error": {
+    "code": "session_not_found",
+    "message": "session not found",
+    "retryable": false
+  }
+}
+```
+
+`code` 供程序判断，`message` 已脱敏、可直接展示，`retryable` 表示调用方能否用相同
+请求重试。
+
+---
+
+## 3. 端点契约
+
+### 3.1 `GET /v1/healthz`
+
+存活检查，不查询数据库。
+
+**请求**：无参数、无请求体。
+
+**响应 200**：仅一个字段。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `status` | string | 固定为 `ok` |
+
+```json
+{"status": "ok"}
+```
+
+---
+
+### 3.2 `GET /v1/version`
+
+**请求**：无参数、无请求体。
+
+**响应 200**：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `version` | string | 构建版本，例如 `0.8.0` |
+| `commit` | string | 构建 commit；未注入时为空串 |
+| `build_date` | string | 构建时间；未注入时为空串 |
+| `schema_version` | integer | SQLite 迁移版本，`>= 1` |
+
+```json
+{
+  "version": "0.8.0",
+  "commit": "75d2938",
+  "build_date": "2026-12-13T00:00:00Z",
+  "schema_version": 3
+}
+```
+
+---
+
+### 3.3 `POST /v1/sessions`
+
+创建会话。
+
+**请求**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `title` | string | 否 | 会话标题 |
+| `provider` | string | 是 | 非空；例如 `openai` |
+| `model` | string | 是 | 非空；例如 `gpt-5.6-terra` |
+| `system_prompt` | string | 否 | 系统提示 |
+| `workspace` | string | 是 | 非空；会话工作区 |
+| `metadata` | object | 否 | 任意 JSON 对象 |
+
+```json
+{
+  "title": "修一个 bug",
+  "provider": "openai",
+  "model": "gpt-5.6-terra",
+  "system_prompt": "你是……",
+  "workspace": "/home/me/ws/project",
+  "metadata": {"source": "nexus", "task_id": "t-123"}
+}
+```
+
+**响应 201**：
+
+| 字段 | 类型 | 出现条件 | 说明 |
+|---|---|---|---|
+| `id` | string | 总是 | `ses_` 前缀 |
+| `title` | string | 总是 | 回显请求值，可为空串 |
+| `status` | string | 总是 | 新建会话为 `idle` |
+| `provider` | string | 总是 | 回显请求值 |
+| `model` | string | 总是 | 回显请求值 |
+| `system_prompt` | string | 非空时 | 回显请求值 |
+| `workspace` | string | 总是 | 回显请求值 |
+| `client_id` | string | 总是 | 服务端从 token 解析，默认 `default` |
+| `metadata` | object | 请求提供时 | 回显请求值 |
+| `created_at` | string | 总是 | RFC3339Nano |
+| `updated_at` | string | 总是 | RFC3339Nano |
+
+创建响应不包含 `usage`、`parent_session`、`completed_at`。
+
+```json
+{
+  "id": "ses_...",
+  "title": "修一个 bug",
+  "status": "idle",
+  "provider": "openai",
+  "model": "gpt-5.6-terra",
+  "system_prompt": "你是……",
+  "workspace": "/home/me/ws/project",
+  "client_id": "default",
+  "metadata": {"source": "nexus", "task_id": "t-123"},
+  "created_at": "2026-12-13T06:30:00.123456789Z",
+  "updated_at": "2026-12-13T06:30:00.123456789Z"
+}
+```
+
+**错误**：`400 invalid_request`（未知字段/必填缺失/类型错误）、
+`413 payload_too_large`、`409 idempotency_conflict`（带 `Idempotency-Key` 时）。
+
+---
+
+### 3.4 `GET /v1/sessions/{id}`
+
+会话详情，附带 usage 汇总。
+
+**响应 200**：会话字段同 §3.3，另加**总是出现**的 `usage`。
+
+| `usage` 字段 | 类型 | 说明 |
+|---|---|---|
+| `prompt_tokens` | integer | `>= 0` |
+| `completion_tokens` | integer | `>= 0` |
+| `cached_tokens` | integer | `>= 0` |
+| `reasoning_tokens` | integer | `>= 0` |
+| `total_tokens` | integer | `>= 0` |
+| `cost_usd` | number | `>= 0` |
+
+```json
+{
+  "usage": {
+    "prompt_tokens": 1234,
+    "completion_tokens": 567,
+    "cached_tokens": 0,
+    "reasoning_tokens": 0,
+    "total_tokens": 1801,
+    "cost_usd": 0.0123
+  }
+}
+```
+
+**错误**：`404 session_not_found`。
+
+---
+
+### 3.5 `GET /v1/sessions`
+
+会话列表。
+
+**查询参数**：
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `status` | string | 可选；必须是已知会话状态 |
+| `limit` | integer | 默认 50、最大 200 |
+| `after` | string | 上一页最后一个 session id |
+
+**响应 200**：
+
+| 字段 | 类型 | 出现条件 |
+|---|---|---|
+| `sessions` | array | 总是 |
+| `next_after` | string | 显式分页且本页装满时 |
+
+`sessions[]` 的字段与 §3.3 响应相同；列表项不包含 `usage`。
+
+```json
+{
+  "sessions": [
+    {
+      "id": "ses_...",
+      "title": "修一个 bug",
+      "status": "idle",
+      "provider": "openai",
+      "model": "gpt-5.6-terra",
+      "workspace": "/home/me/ws/project",
+      "client_id": "default",
+      "created_at": "2026-12-13T06:30:00.123456789Z",
+      "updated_at": "2026-12-13T06:30:00.123456789Z"
+    }
+  ],
+  "next_after": "ses_..."
+}
+```
+
+**错误**：`400 invalid_request`（`status` 或 `limit` 非法）。
+
+---
+
+### 3.6 `POST /v1/sessions/{id}/turns`
+
+提交用户输入，异步入队，不等待模型完成。
+
+**请求**：
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `input` | string | 是 | 用户输入 |
+
+```json
+{"input": "请修复 ..."}
+```
+
+**响应 202**：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `turn_id` | string | `turn_` 前缀 |
+| `status` | string | 固定为 `queued` |
+| `queue_position` | integer | 从 0 开始的队列位置，`>= 0` |
+
+```json
+{"turn_id": "turn_...", "status": "queued", "queue_position": 0}
+```
+
+**错误**：`400 invalid_request`、`404 session_not_found`、
+`409 session_terminal` / `queue_full`。
+
+---
+
+### 3.7 `GET /v1/sessions/{id}/turns`
+
+轮次列表，按 `seq` 升序。
+
+**查询参数**：`limit`、`after_seq`。
+
+**响应 200**：
+
+| 字段 | 类型 | 出现条件 |
+|---|---|---|
+| `turns` | array | 总是 |
+| `next_after_seq` | integer | 显式分页且本页装满时 |
+
+`turns[]` 字段：
+
+| 字段 | 类型 | 出现条件 | 说明 |
+|---|---|---|---|
+| `id` | string | 总是 | `turn_` 前缀 |
+| `session_id` | string | 总是 | 所属会话 |
+| `seq` | integer | 总是 | `>= 1`，会话内递增 |
+| `status` | string | 总是 | `queued`/`running`/`completed`/`failed`/`cancelled`/`interrupted` |
+| `input` | string | 总是 | 用户输入 |
+| `finish_reason` | string | 有值时 | provider 归一化结束原因 |
+| `error_code` | string | 有值时 | 失败码 |
+| `error_message` | string | 有值时 | 失败信息 |
+| `queued_at` | string | 总是 | RFC3339Nano |
+| `started_at` | string | 有值时 | RFC3339Nano |
+| `finished_at` | string | 有值时 | RFC3339Nano |
+
+```json
+{
+  "turns": [
+    {
+      "id": "turn_...",
+      "session_id": "ses_...",
+      "seq": 1,
+      "status": "queued",
+      "input": "请修复 ...",
+      "queued_at": "2026-12-13T06:30:00.123456789Z"
+    }
+  ]
+}
+```
+
+**错误**：`400 invalid_request`、`404 session_not_found`。
+
+---
+
+### 3.8 `GET /v1/sessions/{id}/messages`
+
+消息列表，按 `seq` 升序；`after_seq` 用于断线补齐。
+
+**查询参数**：`limit`、`after_seq`。
+
+**响应 200**：
+
+| 字段 | 类型 | 出现条件 |
+|---|---|---|
+| `messages` | array | 总是 |
+| `next_after_seq` | integer | 显式分页且本页装满时 |
+
+`messages[]` 字段：
+
+| 字段 | 类型 | 出现条件 | 说明 |
+|---|---|---|---|
+| `id` | string | 总是 | `msg_` 前缀 |
+| `session_id` | string | 总是 | 所属会话 |
+| `turn_id` | string | 有值时 | 所属轮次 |
+| `seq` | integer | 总是 | `>= 1`，会话内递增 |
+| `role` | string | 总是 | `system`/`user`/`assistant`/`tool` |
+| `content` | string | 总是 | 文本内容，可为空串 |
+| `name` | string | 有值时 | `role=tool` 时的工具名 |
+| `tool_call_id` | string | 有值时 | `role=tool` 时回填 |
+| `tool_calls` | array | 有值时 | assistant 消息携带的工具调用 |
+| `created_at` | string | 总是 | RFC3339Nano |
+
+**错误**：`400 invalid_request`、`404 session_not_found`。
+
+---
+
+### 3.9 `GET /v1/sessions/{id}/audit`
+
+会话审计分页，按审计链 `seq` 升序。
+
+**查询参数**：`limit`、`after_seq`。
+
+**响应 200**：
+
+| 字段 | 类型 | 出现条件 |
+|---|---|---|
+| `events` | array | 总是 |
+| `next_after_seq` | integer | 显式分页且本页装满时 |
+
+`events[]` 字段：
+
+| 字段 | 类型 | 出现条件 | 说明 |
+|---|---|---|---|
+| `seq` | integer | 总是 | `>= 1`，审计链递增 |
+| `ts` | string | 总是 | RFC3339Nano |
+| `session_id` | string | 有值时 | 关联会话 |
+| `turn_id` | string | 有值时 | 关联轮次 |
+| `tool_call_id` | string | 有值时 | 关联工具调用 |
+| `actor` | string | 总是 | 例如 `api`、`engine` |
+| `action` | string | 总是 | 例如 `session.create`、`tool.start` |
+| `outcome` | string | 总是 | 例如 `ok`、`denied`、`error` |
+| `target` | string | 有值时 | 审计目标 |
+| `detail` | object | 总是 | 已脱敏；不含凭据明文 |
+
+**错误**：`400 invalid_request`、`404 session_not_found`。
+
+---
+
+### 3.10 `GET /v1/audit/verify`
+
+校验审计哈希链。
+
+**响应 200**：仅以下四个字段。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `ok` | boolean | 链是否完整 |
+| `checked` | integer | 校验事件数，空库为 0 |
+| `broken_seq` | integer | 断点序号；`ok=true` 时为 0 |
+| `reason` | string | 失败原因；成功时为空串 |
+
+```json
+{"ok": true, "checked": 42, "broken_seq": 0, "reason": ""}
+```
+
+---
+
+### 3.11 `POST /v1/sessions/{id}/cancel`
+
+取消当前 running turn 与所有 queued turn。
+
+**请求**：无请求体。
+
+**响应 200**：仅一个字段。
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cancelled_turns` | integer | 实际取消的 turn 数，`>= 0` |
+
+```json
+{"cancelled_turns": 1}
+```
+
+**错误**：`404 session_not_found`。
+
+---
+
+### 3.12 `POST /v1/sessions/{id}/complete`
+
+标记会话完成；会话进入不可再提交 turn 的终态。
+
+**请求**：无请求体。
+
+**响应 200**：会话对象（字段同 §3.3），其中：
+
+- `status` 为 `completed`；
+- `completed_at` 出现且为 RFC3339Nano；
+- `usage` 不出现（该端点不聚合 usage）。
+
+重复 complete 幂等返回 200 与相同终态。
+
+**错误**：`404 session_not_found`；对已完成后会话提交 turn 返回
+`409 session_terminal`。
+
+---
+
+## 4. 错误码
+
+| `code` | HTTP | 场景 |
+|---|---|---|
+| `unauthorized` | 401 | token 缺失/错误 |
+| `invalid_request` | 400 | JSON、字段、分页参数错误 |
+| `bad_request` | 400 | SSE `Last-Event-ID`/`after_event_id` 非法 |
+| `payload_too_large` | 413 | 请求体超过上限 |
+| `session_not_found` | 404 | 会话不存在 |
+| `turn_not_found` | 404 | 轮次不存在 |
+| `not_found` | 404 | 未知路由 |
+| `method_not_allowed` | 405 | 路由存在但方法不支持；带 `Allow` 头 |
+| `idempotency_conflict` | 409 | 同 key 不同请求 |
+| `session_terminal` | 409 | 会话已 `completed`/`cancelled` |
+| `queue_full` | 409 | 会话排队 turn 达上限 |
+| `client_quota_exceeded` | 429 | 客户端 in-flight 请求超限；带 `Retry-After` |
+| `internal_error` | 500 | 未分类内部错误 |
+| `unavailable` | 503 | Provider/vault 等暂时不可用 |
+
+---
+
+## 5. 运行契约测试
+
+```bash
+# 只跑 P26 请求/响应形状测试
+go test ./internal/api -run 'TestP26' -count=1 -v
+
+# 整个 API 契约套件（行为 + 形状）
+go test ./internal/api -run Contract -count=1
+
+# 对已运行实例做黑盒检查
+AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
+AGENT_RUNTIME_TOKEN=$(cat ~/.agent-runtime/api-token) \
+go test ./internal/api -run 'TestP26|Contract' -count=1
+```
+
+## 6. 变更规则
+
+新增、删除或重命名上述字段时，必须在同一个 PR 内同时更新：
+
+1. `internal/api/contract_p26_test.go` 的字段集合断言；
+2. 本文对应端点的表格与示例；
+3. 若影响通用语义，更新 [`docs/API.md`](./API.md)。
+
+否则 `go test ./internal/api -run TestP26` 会直接失败，避免文档与实现再次漂移。
