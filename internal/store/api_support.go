@@ -67,8 +67,7 @@ func (s *Store) ListTurns(ctx context.Context, sessionID string, afterSeq int64,
 		limit = -1
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, session_id, seq, status, input_text, finish_reason,
-		       error_code, error_message, queued_at, started_at, finished_at
+		SELECT `+turnColumns+`
 		FROM turns
 		WHERE session_id = ? AND seq > ?
 		ORDER BY seq
@@ -92,6 +91,7 @@ func (s *Store) ListTurns(ctx context.Context, sessionID string, afterSeq int64,
 	return out, nil
 }
 
+// scanTurnRow decodes one turn row in turnColumns order.
 func scanTurnRow(scanner interface{ Scan(...any) error }) (TurnRow, error) {
 	var (
 		t          TurnRow
@@ -101,38 +101,23 @@ func scanTurnRow(scanner interface{ Scan(...any) error }) (TurnRow, error) {
 		startedAt  sql.NullString
 		finishedAt sql.NullString
 	)
-	err := scanner.Scan(
+	if err := scanner.Scan(
 		&t.ID, &t.SessionID, &t.Seq, &t.Status, &t.Input, &finish,
 		&code, &message, &t.QueuedAt, &startedAt, &finishedAt,
-	)
-	if err != nil {
+	); err != nil {
 		return TurnRow{}, err
 	}
-	if finish.Valid {
-		v := finish.String
-		t.FinishReason = &v
-	}
-	if code.Valid {
-		v := code.String
-		t.ErrorCode = &v
-	}
-	if message.Valid {
-		v := message.String
-		t.ErrorMessage = &v
-	}
-	if startedAt.Valid {
-		v := startedAt.String
-		t.StartedAt = &v
-	}
-	if finishedAt.Valid {
-		v := finishedAt.String
-		t.FinishedAt = &v
-	}
+	t.FinishReason = optionalString(finish)
+	t.ErrorCode = optionalString(code)
+	t.ErrorMessage = optionalString(message)
+	t.StartedAt = optionalString(startedAt)
+	t.FinishedAt = optionalString(finishedAt)
 	return t, nil
 }
 
 // QueuePosition returns the zero-based position of a queued turn among the
-// queued turns of its session (ordered by seq).
+// queued turns of its session (ordered by seq). An unknown or non-queued turn
+// has no predecessor and reports 0.
 func (s *Store) QueuePosition(ctx context.Context, sessionID, turnID string) (int, error) {
 	var before int
 	err := s.db.QueryRowContext(ctx, `
@@ -142,9 +127,6 @@ func (s *Store) QueuePosition(ctx context.Context, sessionID, turnID string) (in
 		  AND q.status = 'queued'
 		  AND q.seq < (SELECT seq FROM turns WHERE id = ?)`,
 		sessionID, turnID).Scan(&before)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
-	}
 	if err != nil {
 		return 0, fmt.Errorf("store: queue position: %w", err)
 	}

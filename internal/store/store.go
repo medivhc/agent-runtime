@@ -59,6 +59,15 @@ func ParseTime(s string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
+// optionalString converts a nullable text column into the row's pointer field.
+func optionalString(v sql.NullString) *string {
+	if !v.Valid {
+		return nil
+	}
+	s := v.String
+	return &s
+}
+
 // Store is the SQLite-backed persistence root.
 type Store struct {
 	db   *sql.DB
