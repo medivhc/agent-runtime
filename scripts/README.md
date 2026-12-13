@@ -1,0 +1,155 @@
+# scripts
+
+仓库里的运维/验收脚本。每个脚本都可以单独运行，不在运行时依赖别的脚本；
+全部示例都以仓库根目录为当前目录。
+
+| 脚本 | 用途 | 耗时 / 依赖 |
+|---|---|---|
+| [`quickstart.sh`](#quickstartsh) | 验证 README 安装路径：构建 → `version` → `doctor` | 秒级；需要 Go 1.22+ |
+| [`release-gate.sh`](#release-gatesh) | 一键发布门禁：格式/构建/vet/测试/契约/模块/验收/演示/归档 | 数分钟；需要 Go + `bash` + `tar` + `sha256sum` |
+| [`release.sh`](#releasesh) | 构建跨平台发布归档 + `SHA256SUMS` + `release.json` | 分钟级；需要 Go + `tar` |
+| [`install-windows-service.ps1`](#install-windows-serviceps1) | 用 `sc.exe` 把 agent-runtime 注册为 Windows 服务 | 秒级；需要 Windows + 管理员 PowerShell |
+
+Makefile 里对应的快捷入口：
+
+```bash
+make quickstart        # bash scripts/quickstart.sh
+make release           # bash scripts/release.sh
+make release-gate      # bash scripts/release-gate.sh
+make release-gate-fast # RELEASE_GATE_FAST=1 bash scripts/release-gate.sh
+```
+
+## quickstart.sh
+
+在 `mktemp -d` 创建的临时目录里构建二进制，用临时的 data_dir / workspace 跑
+`version` 与 `doctor`，然后断言 `agent.db` 已创建、`api-token` 非空且权限为 `600`。
+不会读写 `~/.agent-runtime`。
+
+```bash
+# 默认：成功后清理临时目录
+bash scripts/quickstart.sh
+
+# 保留临时目录，便于排查失败
+QUICKSTART_KEEP=1 bash scripts/quickstart.sh
+```
+
+预期输出（末尾）：
+
+```text
+database:  /tmp/agent-runtime-quickstart.XXXXXX/data/agent.db
+api token: /tmp/agent-runtime-quickstart.XXXXXX/data/api-token (mode 600)
+
+quickstart: PASS
+```
+
+退出码 `0` 且打印 `quickstart: PASS` 才算通过；任一断言失败会打印 `FAIL: ...` 并以非零退出。
+环境变量：`QUICKSTART_KEEP=1` 保留工作目录；`go` 需在 `PATH` 中（脚本不会自动找
+`/usr/local/go/bin`）。
+
+## release-gate.sh
+
+顺序执行 11 个阶段，任一阶段失败后其余阶段标记 `skipped`，最后写报告：
+
+```bash
+# 完整门禁（默认）：fmt build vet test contract modules quickstart
+#                       acceptance demo release report
+bash scripts/release-gate.sh
+
+# 快速门禁：跳过 acceptance / demo / release，适合提交前自检
+RELEASE_GATE_FAST=1 bash scripts/release-gate.sh
+
+# 只跳过归档阶段（例如不需要交叉构建）
+RELEASE_GATE_SKIP_RELEASE=1 bash scripts/release-gate.sh
+```
+
+产物（均被 gitignore）：
+
+```text
+out/release-gate/release-gate-report.md     # 人能读的阶段汇总
+out/release-gate/release-gate-report.json   # 机器读的阶段结果
+out/release-gate/logs/<stage>.log           # 每个阶段的完整输出
+```
+
+预期：所有阶段 `pass` 时脚本退出 `0` 并在报告表末尾给出总耗时；失败时退出非零，
+先看 `out/release-gate/logs/<stage>.log`。常用环境变量：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `RELEASE_GATE_FAST=1` | `0` | 跳过 acceptance / demo / release |
+| `RELEASE_GATE_SKIP_RELEASE=1` | `0` | 只跳过 release 归档阶段 |
+| `RELEASE_GATE_OUT` | `out/release-gate` | 报告与日志根目录 |
+| `RELEASE_GATE_TARGETS` | `release.sh` 默认值 | 透传发布目标 |
+| `RELEASE_GATE_ACCEPTANCE_AGENT_PORT` / `_MOCK_PORT` | `18619` / `18620` | 验收端口 |
+| `RELEASE_GATE_DEMO_AGENT_PORT` / `_MOCK_PORT` | `18629` / `18630` | 发布演示端口 |
+| `RELEASE_GATE_KEEP=1` | `0` | 保留解包后的产物 |
+
+阶段定义与判定条件见 [`docs/release-gate.md`](../docs/release-gate.md) §3。
+
+## release.sh
+
+用 `-ldflags` 注入 `VERSION` / commit / build_date，交叉编译所有目标，打包成
+`dist/agent-runtime_<version>_<os>_<arch>.tar.gz`，并生成 `dist/SHA256SUMS` 与
+`dist/release.json` 清单。
+
+```bash
+# 默认目标：linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+bash scripts/release.sh
+
+# 只构建部分目标，或改输出目录 / 版本
+RELEASE_TARGETS="linux/amd64 darwin/arm64" bash scripts/release.sh
+RELEASE_DIR=/tmp/agent-runtime-dist bash scripts/release.sh
+RELEASE_VERSION=0.0.0-test bash scripts/release.sh
+```
+
+预期输出（末尾）：
+
+```text
+release artifacts:
+total ... dist
+
+SHA256SUMS:
+<hash>  agent-runtime_<version>_linux_amd64.tar.gz
+...
+manifest: .../dist/release.json
+```
+
+校验并试用归档：
+
+```bash
+cd dist
+sha256sum -c SHA256SUMS
+tar -xzf agent-runtime_<version>_linux_amd64.tar.gz
+./agent-runtime version      # 打印注入的 VERSION / commit / build_date
+./agent-runtime doctor       # 在临时 data_dir 中验证安装
+```
+
+环境变量：`RELEASE_DIR`、`RELEASE_VERSION`、`RELEASE_COMMIT`、`RELEASE_BUILD_DATE`、
+`RELEASE_TARGETS`。版本号只来自 [`VERSION`](../VERSION)，流程见
+[`RELEASE.md`](../RELEASE.md)。
+
+## install-windows-service.ps1
+
+内置的 `agent-runtime service install` 直接调用 SCM，是推荐路径；本脚本给统一使用
+`sc.exe` 的运维环境使用，参数校验、`binPath` 拼装与启动方式与内置命令一致。
+
+```powershell
+# 以管理员身份打开 PowerShell，在仓库根目录或任意位置执行
+.\scripts\install-windows-service.ps1 -Config C:\agent-runtime\config.json
+
+# 自定义服务名和二进制路径
+.\scripts\install-windows-service.ps1 -Name agent-runtime `
+  -Config C:\agent-runtime\config.json -ExePath C:\agent-runtime\agent-runtime.exe
+```
+
+参数：`-Config`（必填，配置文件绝对/相对路径）、`-Name`（默认 `agent-runtime`）、
+`-ExePath`（默认仓库根目录下的 `agent-runtime.exe`）。
+
+预期：`sc.exe query` 显示服务 `RUNNING`。
+
+```powershell
+sc.exe query agent-runtime
+# STATE : 4 RUNNING
+```
+
+同名服务已存在时脚本会报错，先执行 `sc.exe delete agent-runtime`。卸载/更新与
+systemd 服务方式见 [`docs/PLATFORMS.md`](../docs/PLATFORMS.md)。
