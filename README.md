@@ -203,3 +203,4 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 端到端集成联调：[`docs/e2e.md`](docs/e2e.md)
 - API 契约测试：[`internal/api/contract_test.go`](internal/api/contract_test.go)
 - 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)
+- 重构记录（engine 文件拆分）：[`docs/refactor-notes.md`](docs/refactor-notes.md)
