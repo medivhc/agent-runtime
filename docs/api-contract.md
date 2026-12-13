@@ -602,7 +602,16 @@ diff，而不是只留下一条泛化的测试失败。
 固定：1 MiB 请求体（恰好 / +1 字节）、分页 `limit`（省略 / 0 / 负数 / 200 / 201）、
 `after_seq` int64 溢出、队列 cap 与 cap+1、429 配额。漂移报告写入
 `out/contract-surface/error-contract/`，有意变更用 `make contract-errors-update`。
-CLI 侧的退出码与 stderr 形状由 `make contract-cli` 固定。
+
+P43 边界快照
+[`internal/api/testdata/error-boundaries.golden.json`](../internal/api/testdata/error-boundaries.golden.json)
+固定 P42 相邻的边界：`limit` int64 溢出为 400、显式 `+` 号与 `after_seq` 最大 int64
+仍是 200、超限请求体即使 JSON 未闭合也先返回 413、空闲会话取消后仍可提交（202）、
+`HEAD /v1/healthz` 按 GET/HEAD 规则返回 200。漂移报告写入
+`out/contract-surface/error-boundaries/`，有意变更用
+`make contract-errors-boundaries-update`。CLI 侧的退出码与 stderr 形状由
+`make contract-cli` 固定；子命令 `-h` 退出 0、flag 缺值、`--` 终止符、`--format`
+大小写与 `token rotate --keep<=0` 等边界由 `make contract-cli-boundaries` 固定。
 
 ---
 
@@ -620,8 +629,10 @@ make contract-surface
 
 # HTTP 错误码/边界与 CLI 退出码快照
 make contract-errors
+make contract-errors-boundaries
 make contract-cli
-make contract-snapshots   # 上面三个一起跑
+make contract-cli-boundaries
+make contract-snapshots   # 上面五个一起跑
 
 # 对已运行实例做黑盒检查
 AGENT_RUNTIME_BASE_URL=http://127.0.0.1:7419 \
@@ -638,6 +649,7 @@ go test ./internal/api -run 'TestP26|Contract' -count=1
 3. 若影响通用语义，更新 [`docs/API.md`](./API.md)；
 4. 审阅 `make contract-snapshots` 的漂移报告，确认是兼容变更后运行
    `make contract-surface-update` / `make contract-errors-update` /
-   `make contract-cli-update` 并提交新的 golden。
+   `make contract-errors-boundaries-update` / `make contract-cli-update` /
+   `make contract-cli-boundaries-update` 并提交新的 golden。
 
 否则 `go test ./internal/api -run TestP26` 会直接失败，避免文档与实现再次漂移。

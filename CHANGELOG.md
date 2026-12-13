@@ -9,6 +9,22 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P43 contract: added boundary snapshots adjacent to the P42 error/exit
+  contract. HTTP
+  [`internal/api/testdata/error-boundaries.golden.json`](internal/api/testdata/error-boundaries.golden.json)
+  pins `limit` int64 overflow (400), an explicit `+` sign and the max int64
+  `after_seq` cursor (200), an over-limit unterminated JSON body (413 before
+  decode), cancel-then-submit on an idle session (202), and `HEAD` on a
+  GET-only route (200). CLI
+  [`cmd/agent-runtime/testdata/cli-exit-boundaries.golden.json`](cmd/agent-runtime/testdata/cli-exit-boundaries.golden.json)
+  pins subcommand `-h`/`--help` (exit 0, usage on stderr, no error line), a flag
+  missing its value, the `--` terminator with no task, case-sensitive
+  `replay --format`, `version` with trailing arguments, and
+  `token rotate --keep<=0`. Drift reports go to
+  `out/contract-surface/{error-boundaries,cli-exit-boundaries}/`; update with
+  `make contract-errors-boundaries-update` /
+  `make contract-cli-boundaries-update`, or run all five with
+  `make contract-snapshots`.
 - P42 contract: added two golden snapshots that pin the failure surfaces the
   P38 success snapshot does not cover. HTTP
   [`internal/api/testdata/error-contract.golden.json`](internal/api/testdata/error-contract.golden.json)
@@ -29,6 +45,11 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
+- P43 contract: `exitCode` now treats `flag.ErrHelp` as success. An explicit
+  subcommand help request (`agent-runtime serve -h`, `run --help`,
+  `token -h`, ...) prints the subcommand usage and exits 0 without the
+  `agent-runtime: flag: help requested` error line, matching the documented
+  exit-code table. All other errors still print once and exit 1.
 - AR-next docs: reviewed tracekit instrumentation coverage and aligned docs with
   the implementation. `TestTracekitIntegrationKeyEvents` now also enforces the
   coverage contract: the end-to-end path must emit every key event of at least

@@ -182,17 +182,21 @@ agent-runtime <serve|run|replay|doctor|token|service|version> [flags]
 
 | 退出码 | 场景 |
 |---|---|
-| `0` | 命令成功；`version`/`help`/无参数、`doctor` 全项通过、`token` 操作完成 |
-| `1` | 任何被报告的错误：flag/参数错误、配置加载或校验失败、鉴权/存储/网络失败、`doctor` 有 `[fail]` 项 |
+| `0` | 命令成功；`version`/`help`/无参数、子命令显式 `-h`/`--help`、`doctor` 全项通过、`token` 操作完成 |
+| `1` | 任何被报告的错误：flag/参数错误（含 flag 缺值、`--` 后无任务、未知 action）、配置加载或校验失败、鉴权/存储/网络失败、`doctor` 有 `[fail]` 项 |
 
 错误文本只打印一次到 stderr，前缀固定为 `agent-runtime: `；`doctor` 还会在
 stdout 输出逐项检查结果。脚本用 `$?` 判断时只需区分 0 / 非 0，具体原因匹配 stderr
 的固定前缀与错误码。CLI 退出码与 stderr 形状由 golden 快照
 [`cmd/agent-runtime/testdata/cli-exit-contract.golden.json`](../cmd/agent-runtime/testdata/cli-exit-contract.golden.json)
-固定；有意修改后运行：
+固定；边界用例（子命令 `-h` 退出 0、flag 缺值、`--` 终止符、`--format` 大小写、
+`token rotate --keep<=0` 等）由
+[`cmd/agent-runtime/testdata/cli-exit-boundaries.golden.json`](../cmd/agent-runtime/testdata/cli-exit-boundaries.golden.json)
+固定。有意修改后运行：
 
 ```bash
 make contract-cli-update
+make contract-cli-boundaries-update
 ```
 
 ### `serve`

@@ -252,7 +252,10 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 [`internal/api/fail_test.go`](../internal/api/fail_test.go)。可在线路上触发的错误码、
 错误体字段集与数值边界由 golden 快照
 [`internal/api/testdata/error-contract.golden.json`](../internal/api/testdata/error-contract.golden.json)
-固定（`make contract-errors`）。
+固定（`make contract-errors`）；相邻边界（`limit` int64 溢出、显式 `+`、`after_seq`
+最大 int64、超限且未闭合的 JSON、空闲会话 cancel 后提交、`HEAD`）由
+[`internal/api/testdata/error-boundaries.golden.json`](../internal/api/testdata/error-boundaries.golden.json)
+固定（`make contract-errors-boundaries`）。
 
 | `code` | HTTP | 说明 |
 |---|---|---|
@@ -670,6 +673,7 @@ go test ./internal/api -run Contract -v
 | `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
 | `TestContractErrorCodes` | §3.4 | 文档中的错误码与 HTTP 状态/可重试标志一致 |
 | `TestP42ContractErrorSnapshot` | §3.4/§3.2 | 错误码、错误体字段、副作用头与边界值（1 MiB 请求体、分页 limit 0/负数/200/201、`after_seq` 溢出、队列满、429 配额）的 golden 快照；`make contract-errors-update` 接受有意变更 |
+| `TestP43ContractErrorBoundarySnapshot` | §3.4/§3.2 | P42 相邻边界：`limit` int64 溢出 400、显式 `+` 与 `after_seq` 最大 int64 为 200、超限未闭合 JSON 为 413、空闲 cancel 后提交 202、`HEAD` 200；`make contract-errors-boundaries-update` 接受有意变更 |
 
 非 `Contract` 前缀的门禁用例（同样随 `go test ./...` 执行）覆盖多客户端身份与配额
 （`TestMulticlientSessionsCarryClientIdentity`、`TestPerClientRequestQuota`）、跨进程幂等预留
