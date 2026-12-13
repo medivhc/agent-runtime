@@ -11,6 +11,9 @@ therefore benchmark an old baseline and current `main`.
 
 ```bash
 TRIALS=5 bench/regression/run.sh
+
+# 3 rounds, 5 fresh-process trials per round (P29 refresh)
+TRIALS=3 TRIALS_PER_ROUND=5 bench/regression/run.sh
 ```
 
 `run.sh` builds the current binary, checks out `BASELINE_REF` (default

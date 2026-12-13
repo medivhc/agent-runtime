@@ -1,19 +1,20 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29）
 
-> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28）· 分支：P8 `p8-bench-regression`，
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
-> P23 `p23-perf-profile-iter`，P28 `p16-parallel`
+> P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
-> P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`
+> P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
+> P29 基线为 `cd5745f`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
 > P23 补全启动延迟与取消延迟并做一处 WAL 调优，P28 在 P24–P27 合入后做健康
-> 磁盘复测。
+> 磁盘复测，P29 在 P27/P28 合入后做 3×5 复测。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
-> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28 只做测量（见 §12）。**
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28/P29 只做测量（见 §12/§13）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
-> P23 的启动/吞吐/取消完整 profile 见 §11；P28 的最新对照见 §12。
+> P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新对照见 §13。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -55,9 +56,13 @@ P8 的对照需要同一份压测器驱动两个不同版本的二进制，因�
 > **P12 修复（2026-12-12）**：并发同 key 已用进程内 key gate 串行化，10 轮复测
 > `duplicate_sessions` 全为 0，见 §8。
 >
-> **P28 最新对照（2026-12-13，main `74b4226`）**：本节的 current 列是 P8 时代
+> **P28 对照（2026-12-13，main `74b4226`）**：本节的 current 列是 P8 时代
 > （v0.7.0）数字。P23 的 WAL 调优已把 create P95 从约 49 ms 降到约 12 ms；
-> P24–P27 未改运行时，最新复测见 §12，引用结论时请以 §12 为准。
+> P24–P27 未改运行时，复测见 §12。
+>
+> **P29 最新对照（2026-12-13，main `cd5745f`）**：3 轮 × 5 trials；create P95
+> 6.98 ms、stream-8 TTFT P95 21.65 ms、stream-32 turn P95 130.12 ms。默认配额块
+> 的完整-run 漂移经受控 A/B 确认不是代码回归。引用结论时请以 §13 为准。
 
 ---
 
@@ -223,6 +228,9 @@ TRIALS=5 bench/regression/run.sh
 # 自定义输出目录 / 轮数 / 基线
 OUT=/tmp/opencode/p8-final TRIALS=5 BASELINE_REF=d1559c0 bench/regression/run.sh
 
+# 3 轮 × 每轮 5 trials（P29 起支持 TRIALS_PER_ROUND）
+OUT=/tmp/opencode/p29-final TRIALS=3 TRIALS_PER_ROUND=5 bench/regression/run.sh
+
 # 复用已经构建好的二进制（不重新 go build）
 SKIP_BUILD=1 OUT=/tmp/opencode/p8-final bench/regression/run.sh
 ```
@@ -233,8 +241,9 @@ SKIP_BUILD=1 OUT=/tmp/opencode/p8-final bench/regression/run.sh
 2. 用 `git worktree add --detach` 把 `BASELINE_REF` 检出到 `$OUT/build/agent-runtime`，
    构建 `agent-runtime-baseline`，然后移除 worktree；
 3. 逐轮交替跑 `create-64`、`stream-1`、`stream-8`、`stream-32`，以及 current 的
-   `stream-8-shipped-default`；
-4. 用 `bench/regression/merge.py` 合并每轮单 trial JSON；
+   `stream-8-shipped-default`；`TRIALS` 是轮数，`TRIALS_PER_ROUND` 是每轮 trial
+   数（默认 1，P29 的 3×5 复测使用 5）；
+4. 用 `bench/regression/merge.py` 合并每轮的 trial JSON；
 5. 用 `bench/regression/summarize.py` 生成 `$OUT/summary.md`。
 
 > 当前 `go.mod` 将 tracekit 固定到 `v0.2.0`，不需要同级 checkout。只有构建
@@ -961,7 +970,109 @@ OUT=/tmp/p16-bench
 
 ---
 
-## 13. 变更记录
+## 13. P29：P27/P28 合入后的 3×5 复测（2026-12-13）
+
+> 分支 `p29-perf-bench`（从 `origin/main` `cd5745f` 新建，已含 P27/P28 契约
+> 测试与文档）。主机：20 vCPU、go1.23.1；测量窗口 `load average` 约 7–14，
+> 根分区 98% 使用（剩余约 4.6 GiB）。共享主机噪声仍大，绝对值只作回归信号。
+>
+> 目的：刷新 P27/P28 合入后的主对照，并检查相对上一轮 §12（`74b4226`）是否
+> 有 **>10%** 的时间型回归。
+>
+> 方法：`TRIALS=3 TRIALS_PER_ROUND=5 bench/regression/run.sh`；每轮 5 个
+> fresh-process trials，baseline/current 相邻交替。表中数字为“每轮先取 5 个
+> trial 的中位数，再对 3 轮取中位数”。所有场景 `errors=0`。
+
+### 13.1 主对照
+
+| 场景 | 指标 | baseline `d1559c0` | current `cd5745f` | Δ vs baseline | Δ vs 上轮 `74b4226` |
+|---|---|---:|---:|---:|---:|
+| create-64 | create P50 / P95 (ms) | 3.25 / 5.80 | 4.08 / 6.98 | +25.6% / +20.3% | -27.7% / -43.7% |
+| create-64 | 吞吐 P50 (creates/s) | 4418.2 | 3502.1 | -20.7% | +39.4% |
+| stream-1 | TTFT P50 / P95 (ms) | 13.14 / 13.14 | 13.38 / 13.38 | +1.9% / +1.9% | +1.9% / +1.9% |
+| stream-1 | turn P50 / P95 (ms) | 57.31 / 57.31 | 57.80 / 57.80 | +0.9% / +0.9% | +3.4% / +3.4% |
+| stream-1 | 吞吐 P50 (turns/s) | 17.4 | 17.3 | -0.8% | -3.4% |
+| stream-8 | TTFT P50 / P95 (ms) | 18.66 / 20.43 | 20.68 / 21.65 | +10.8% / +6.0% | -17.3% / -19.4% |
+| stream-8 | turn P50 / P95 (ms) | 66.01 / 68.01 | 69.22 / 70.35 | +4.9% / +3.4% | -11.1% / -11.1% |
+| stream-8 | 吞吐 P50 (turns/s) | 117.3 | 113.3 | -3.4% | +12.4% |
+| stream-32 | TTFT P50 / P95 (ms) | 54.71 / 194.35 | 52.57 / 69.85 | -3.9% / -64.1% | -24.4% / -19.0% |
+| stream-32 | turn P50 / P95 (ms) | 177.17 / 247.29 | 109.07 / 130.12 | -38.4% / -47.4% | -13.4% / -9.2% |
+| stream-32 | 吞吐 P50 (turns/s) | 129.2 | 243.8 | +88.7% | +10.9% |
+
+### 13.2 默认配额（单客户端）
+
+`stream-8-shipped-default` 使用全局 cap 8、每客户端 4 sessions / 16 requests。
+完整 3×5 run 的末尾块为：
+
+| 指标 | P28 `74b4226` | P29 完整 run | Δ vs P28 |
+|---|---:|---:|---:|
+| TTFT P50 / P95 (ms) | 45.32 / 74.38 | 56.76 / 87.70 | +25.2% / +17.9% |
+| turn P50 / P95 (ms) | 87.96 / 117.85 | 101.47 / 132.95 | +15.4% / +12.8% |
+| 吞吐 P50 (turns/s) | 67.8 | 60.1 | -11.4% |
+
+这是本轮唯一超过 10% 的“相对上轮”变化。定位结论与受控复测见下节。
+
+### 13.3 >10% 回归定位：默认配额块是测量漂移，不是代码回归
+
+先确认代码面：`git diff 74b4226..cd5745f` 对非测试源码没有运行时改动
+（仅 `README.md`、`CHANGELOG.md`、`docs/` 和 `internal/api/contract_p28_test.go`）。
+随后用 §12 的 `74b4226` 二进制与本次 `cd5745f` 二进制做同配置、3 轮 × 5 trials
+的交替 A/B（只跑 shipped-default）：
+
+| 二进制 | TTFT P50 / P95 (ms) | turn P50 / P95 (ms) | 吞吐 P50 (turns/s) |
+|---|---:|---:|---:|
+| P28 `74b4226` | 46.99 / 76.46 | 90.93 / 120.47 | 66.35 |
+| P29 `cd5745f` | 47.01 / 76.80 | 90.59 / 120.81 | 66.13 |
+| Δ | +0.0% / +0.4% | -0.4% / +0.3% | -0.3% |
+
+两个二进制在受控 A/B 中一致；相对 P28 文档值（45.32 / 74.38）也只差约
++3.7% / +3.3%，在共享主机噪声内。因此完整 run 的 shipped-default 块
+（56.76 / 87.70）是测量窗口的漂移，不应触发运行时改动。
+
+**修复建议（按优先级）**：
+
+1. **不改运行时**：本轮没有证据表明默认配额路径退化；不要用完整 run 末尾的
+   shipped-default 单块触发代码修改。
+2. **压测流程**：shipped-default 只有 current、没有 baseline 交错，最容易受
+   时间漂移影响。建议后续让它与固定参考二进制交替，或在主套件前后各跑一次
+   取中位数；若隔离复测与交错 A/B 相差 >10%，自动标记为需重跑。
+3. **可观测性**：在 `bench/regression` 的 JSON/log 中记录每个 block 的起止时间
+   与 `load average`，便于下次直接区分“真实回归”和“共享主机突发”。
+4. **create-64 的基线差异**：相对 v0.4.0 仍有 +25.6% P50 / +20.3% P95、
+   吞吐 -20.7%，这是每次 create 多写审计事件的既有端点成本；相对上轮已改善
+   27.7% / 43.7%，继续在文档中按“功能成本”记录即可。
+5. 若未来 A/B 仍能稳定复现默认配额退化，再 profile `internal/api` 的准入、
+   每客户端配额和 SSE 首包路径；当前不需要改代码。
+
+### 13.4 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+# 3 轮 × 每轮 5 trials（本轮新增 TRIALS_PER_ROUND）
+TRIALS=3 TRIALS_PER_ROUND=5 OUT=/tmp/opencode/p29-bench \
+  ./bench/regression/run.sh
+
+# 仅复测 shipped-default；旧/新二进制交替，各 3 轮 × 5 trials
+OUT=/tmp/opencode/p29-bench
+"$OUT/bench-regression" -bin /path/to/p28-binary -trials 5 \
+  -deltas 20 -delay-ms 2 -first-delay-ms 10 \
+  -mode=stream -sessions=8 -cap-mode=ga -max-concurrent-sessions=8 \
+  -per-client-sessions=4 -per-client-requests=16 \
+  -json-out "$OUT/ab/old-r1.json"
+# 对 current 二进制与 r2/r3 重复，再用 merge.py / summarize.py 汇总。
+```
+
+---
+
+## 14. 变更记录
+
+- **P29（2026-12-13）**：P27/P28 合入后，在共享主机负载 7–14、根分区 98%
+  的条件下以 3 轮 × 5 trials 刷新 create-64 与 stream-1/8/32。create P95 降至
+  6.98 ms，相对上轮 `74b4226` 改善 43.7%；stream-1 在噪声内；stream-8
+  TTFT P95 -19.4%、turn P95 -11.1%；stream-32 TTFT P95 -19.0%、turn P95
+  -9.2%、吞吐 +10.9%。默认配额块在完整 run 末尾出现 >10% 漂移，受控 A/B 证明
+  `74b4226` 与 `cd5745f` 一致，不是代码回归；本轮不改运行时，只在
+  `bench/regression/run.sh` 增加 `TRIALS_PER_ROUND` 以复现 3×5。详见 §13。
 
 - **P28（2026-12-13）**：P24–P27 合入后、在健康磁盘上以 3 轮 × 5 trials 复测
   create-64 与 stream-1/8/32。create P95 约 12 ms（远低于 §0 的约 49 ms），

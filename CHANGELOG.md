@@ -9,6 +9,13 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P29 benchmark refresh: a 3-round × 5-trial run on `cd5745f` confirms no
+  >10% regression versus `74b4226` in create-64, stream-1/8/32. The
+  shipped-default block drifted in the co-run, but a controlled A/B of the
+  `74b4226` and `cd5745f` binaries is identical (TTFT +0.0%, turn -0.4%,
+  throughput -0.3%), so no runtime change was made. `bench/regression/run.sh`
+  now accepts `TRIALS_PER_ROUND` for reproducible 3×5 runs. See
+  [`docs/benchmarks.md`](docs/benchmarks.md) §13.
 - P28 contract matrix: `TestP28ContractEndpointMatrix` asserts success status,
   JSON content type and top-level field sets for 12 routes in one table.
   `TestP28ContractErrorMatrix` covers 401/400/404/405/409/413, including every
