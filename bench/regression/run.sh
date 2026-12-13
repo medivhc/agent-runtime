@@ -12,7 +12,12 @@
 # Usage:
 #   TRIALS=5 bench/regression/run.sh
 #   OUT=/tmp/opencode/p8-results TRIALS=3 bench/regression/run.sh
+#   TRIALS=3 TRIALS_PER_ROUND=5 bench/regression/run.sh
 #   SKIP_BUILD=1 OUT=... bench/regression/run.sh   # reuse existing binaries
+#
+# TRIALS is the number of interleaved rounds; TRIALS_PER_ROUND is the number of
+# fresh-process trials inside each round (default 1, matching P8). A 3x5 refresh
+# uses TRIALS=3 TRIALS_PER_ROUND=5.
 #
 # The mock provider adds first_delay_ms before the first token and delay_ms
 # between the following tokens, so TTFT includes a fixed, identical model
@@ -23,6 +28,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${OUT:-/tmp/opencode/p8-bench-results}
 TRIALS=${TRIALS:-5}
+TRIALS_PER_ROUND=${TRIALS_PER_ROUND:-1}
 BASELINE_REF=${BASELINE_REF:-d1559c0}
 CURRENT_REF=${CURRENT_REF:-HEAD}
 DELTAS=${DELTAS:-20}
@@ -95,7 +101,7 @@ run_round() {
     *) echo "unknown revision $rev" >&2; exit 1 ;;
   esac
   mkdir -p "$OUT/$rev"
-  "$HARNESS" -bin "$bin" -trials 1 \
+  "$HARNESS" -bin "$bin" -trials "$TRIALS_PER_ROUND" \
     -deltas "$DELTAS" -delay-ms "$DELAY_MS" -first-delay-ms "$FIRST_DELAY_MS" \
     -json-out "$OUT/$rev/$name-r$round.json" "$@" \
     > "$OUT/$rev/$name-r$round.log" 2>&1
