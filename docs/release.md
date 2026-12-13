@@ -41,7 +41,12 @@ make test           # go test ./... -count=1
 make contract       # AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./... -count=1
 make check          # gofmt + go vet + test
 make cross          # Windows amd64/arm64、Android arm64、Linux arm64 交叉编译
+make release-gate   # 发布门禁：质量 + 契约 + 模块 + 验收 + demo + 归档校验
+make release-gate-fast  # 快速门禁：跳过 acceptance / demo / release
 ```
+
+`make release-gate` 的阶段、报告字段与 tracekit 模块校验方式见
+[`docs/release-gate.md`](./release-gate.md)。
 
 ## 3. 发布产物
 
@@ -74,7 +79,19 @@ dist/
 SHA-256。归档内包含二进制、`README.md`、`CHANGELOG.md`、`RELEASE_NOTES.md`、
 `VERSION`、`config.example.json` 和 `docs/`。
 
-发布前检查：
+发布前检查可以一次跑完：
+
+```bash
+make release-gate
+```
+
+它依次执行 `make check` 的等价项、严格契约、模块校验、`make quickstart`、
+`make acceptance`、`make release-demo`，再调用 `scripts/release.sh` 构建归档并
+校验 `SHA256SUMS` / `release.json`、解包产物、运行 `version` 和 `doctor`。
+报告写入 `out/release-gate/release-gate-report.{md,json}`，阶段与判定见
+[`docs/release-gate.md`](./release-gate.md)。
+
+也可以按需单独执行：
 
 ```bash
 make check
@@ -132,9 +149,10 @@ out/release-demo/release-demo.md
 ## 5. 发布流程
 
 1. 更新 `VERSION` 与 `CHANGELOG.md`，必要时补充 `RELEASE_NOTES.md`
-2. `make check`
-3. `make quickstart && make acceptance && make release-demo`
-4. `make release`
+2. `make release-gate`（全绿后保留 `out/release-gate/` 报告）
+3. 必要时单独复跑 `make quickstart && make acceptance && make release-demo`
+4. `make release`（`release-gate` 已在 `out/release-gate/artifacts/` 构建并校验过
+   归档；正式发布仍写入 `dist/`）
 5. 归档 `dist/*.tar.gz`、`SHA256SUMS`、`release.json`
 6. 在目标机器上解压后运行 `agent-runtime version` 与 `agent-runtime doctor`
 7. 在候选 commit 上打注释标签（本版本 v0.8.0）并推送：
@@ -146,7 +164,9 @@ out/release-demo/release-demo.md
 
 ## 6. GA 检查清单（P7）
 
-正式 GA 发布前必须逐项执行 [`docs/ga-checklist.md`](./ga-checklist.md)：
+正式 GA 发布前必须逐项执行 [`docs/ga-checklist.md`](./ga-checklist.md)；
+可自动化的质量、契约、模块、验收和归档主路径由
+[`make release-gate`](./release-gate.md) 一次执行并留证：
 
 - 鉴权：多客户端 token、热轮换、失败关闭、审计脱敏
 - 配额：全局 + 每客户端请求/会话并发，429 与排队行为

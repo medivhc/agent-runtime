@@ -9,6 +9,13 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P25 release gate: `scripts/release-gate.sh` / `make release-gate` runs
+  gofmt/build/vet/test, strict API contracts, module verification, quickstart,
+  acceptance, release demo and archive checks (SHA256SUMS, release.json,
+  unpacked `version`/`doctor`) in one command, writing a Markdown + JSON report
+  under `out/release-gate/`. `make release-gate-fast` skips the heavy stages.
+  Module verification handles tracekit's path-redirected module explicitly.
+  See [`docs/release-gate.md`](docs/release-gate.md).
 - P24 standalone build: tracekit is pinned to `v0.2.0` and resolved from the
   tagged GitHub module
   (`replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0`) instead of

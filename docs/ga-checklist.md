@@ -12,7 +12,9 @@
 - [ ] `go test ./... -count=1`
 - [ ] `go test -race ./... -count=1`（至少覆盖 `internal/api`、`internal/engine`）
 - [ ] `AGENT_RUNTIME_CONTRACT_STRICT=1 go test ./internal/api -run Contract -count=1`
-- [ ] 依赖审计：`go mod verify`、`go mod tidy` 后无 diff
+- [ ] 依赖审计：`make release-gate` 的 `modules` 阶段通过（含 tracekit 重定向
+      校验和比对），且 `go mod tidy` 后无 diff。`go mod verify` 对重定向模块的
+      已知限制见 [`release-gate.md`](./release-gate.md) §4
 - [ ] 无新增 `TODO` / `FIXME` 阻塞项；已知限制写入文档
 
 ## 2. 鉴权与多客户端
@@ -58,6 +60,8 @@
 
 ## 6. 验收与发布产物
 
+- [ ] `make release-gate` 全绿，报告 `out/release-gate/release-gate-report.md`
+      已归档（含验收、demo、归档校验和与解包 `version`/`doctor` 证据）。
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → SSE 断线重连 → audit，报告无失败项）
 - [ ] `make release-demo`（多客户端鉴权、配额、轮换与端到端 turn，输出与

@@ -83,7 +83,9 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
 补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
 
 版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
-跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`；v0.8.0 发布说明见
+跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`。发布前可用
+`make release-gate` 一次执行质量、契约、模块、产品验收、发布演示和归档校验，
+报告写入 `out/release-gate/`；快速模式为 `make release-gate-fast`。v0.8.0 发布说明见
 [`RELEASE_NOTES.md`](RELEASE_NOTES.md)，平台支持矩阵见
 [`docs/PLATFORMS.md`](docs/PLATFORMS.md)，发布流程与验收清单见
 [`docs/release.md`](docs/release.md)，GA 准入门槛见
@@ -146,6 +148,7 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - v0.8.0 发布说明：[`RELEASE_NOTES.md`](RELEASE_NOTES.md)
 - 升级与回滚：[`docs/upgrade.md`](docs/upgrade.md)
 - 发布工程与验收：[`docs/release.md`](docs/release.md)
+- 发布门禁（一键质量 + 验收 + 归档校验）：[`docs/release-gate.md`](docs/release-gate.md)
 - 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
 - 发布演示（v0.8.0）：[`examples/release-demo/README.md`](examples/release-demo/README.md)
 - 产品视角验收报告：[`docs/product-acceptance.md`](docs/product-acceptance.md)

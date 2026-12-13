@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract vet fmt check cross quickstart acceptance release-demo release clean
+.PHONY: help build test contract vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
 
 help:
-	@echo "targets: build test contract vet fmt check cross quickstart acceptance release-demo release clean"
+	@echo "targets: build test contract vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -54,6 +54,15 @@ release-demo:
 
 release:
 	bash scripts/release.sh
+
+# Full release gate: fmt/build/vet/test/contract/modules, quickstart,
+# acceptance, release demo and archive verification.
+release-gate:
+	bash scripts/release-gate.sh
+
+# Fast pre-commit gate: skip acceptance, demo and archive stages.
+release-gate-fast:
+	RELEASE_GATE_FAST=1 bash scripts/release-gate.sh
 
 clean:
 	rm -rf bin dist
