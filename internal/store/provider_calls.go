@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 // ProviderCallRow is one persisted model invocation. Rows are inserted when the
@@ -50,6 +53,14 @@ func (s *Store) InsertProviderCall(ctx context.Context, r ProviderCallRow) error
 	if err != nil {
 		return fmt.Errorf("store: insert provider call %q: %w", r.ID, err)
 	}
+	tracing.Event(ctx, tracing.LevelDebug, "store.provider_call.start",
+		tracing.Str("call", r.ID),
+		tracing.Str("session", r.SessionID),
+		tracing.Str("turn", r.TurnID),
+		tracing.Str("provider", r.Provider),
+		tracing.Str("model", r.Model),
+		tracing.Str("status", status),
+	)
 	return nil
 }
 
@@ -95,6 +106,22 @@ func (s *Store) FinishProviderCall(ctx context.Context, r ProviderCallRow) error
 	if n == 0 {
 		return ErrNotFound
 	}
+	level := tracing.LevelInfo
+	if status != "succeeded" {
+		level = tracing.LevelWarn
+	}
+	tracing.Event(ctx, level, "store.provider_call.finish",
+		tracing.Str("call", r.ID),
+		tracing.Str("status", status),
+		tracing.Int("prompt_tokens", int64(r.PromptTokens)),
+		tracing.Int("completion_tokens", int64(r.CompletionTokens)),
+		tracing.Int("cached_tokens", int64(r.CachedTokens)),
+		tracing.Int("reasoning_tokens", int64(r.ReasoningTokens)),
+		tracing.Str("cost_usd", strconv.FormatFloat(r.CostUSD, 'f', 6, 64)),
+		tracing.Int("latency_ms", r.LatencyMS),
+		tracing.Bool("estimated", r.EstimatedUsage),
+		tracing.Str("error_code", r.ErrorCode),
+	)
 	return nil
 }
 

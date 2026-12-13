@@ -92,8 +92,30 @@ and slow consumers are both visible in the trace stream.
 | Event | Fields |
 | --- | --- |
 | `tool.call` | `tool`, `call` |
-| `tool.result` | `tool`, `call`, `outcome`, `is_error`, `truncated`, `dur`, `code` |
+| `tool.result` | `tool`, `call`, `outcome`, `is_error`, `truncated`, `arg_bytes`, `result_bytes`, `dur`, `code` |
+| `tool.limit` | `tool`, `call`, `kind`, `bytes`, `limit` |
 | `tool.error` / `tool.denied` / `tool.cancelled` | same as `tool.result` |
+
+`tool.result` doubles as the per-call metric event: `arg_bytes` is the raw
+argument payload size before schema validation, `result_bytes` is the redacted
+content size after truncation. `tool.limit` is emitted at `warn` only when a
+call hits the argument limit (`kind=arguments`) or has its result truncated
+(`kind=result`), with the original `bytes` and the effective `limit`.
+
+### Store persistence / recovery
+
+| Event | Fields |
+| --- | --- |
+| `store.provider_call.start` | `call`, `session`, `turn`, `provider`, `model`, `status` |
+| `store.provider_call.finish` | `call`, `status`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens`, `cost_usd`, `latency_ms`, `estimated`, `error_code` |
+| `store.usage` | `session`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `reasoning_tokens`, `cost_usd` |
+| `store.recover` | `turns`, `repaired_tools`, `queued_sessions`, `dur` |
+
+`store.provider_call.start` and `store.usage` are `debug`; `store.provider_call.finish`
+is `info` for `succeeded` and `warn` otherwise. Token counts and `cost_usd`
+(rendered with six decimals) come from the persisted usage row, so dashboards
+can alert on spend without reading SQLite. `store.recover` reports the startup
+recovery counts plus transaction duration.
 
 ### Provider calls (external HTTP)
 
@@ -146,7 +168,10 @@ contains the expected events with a non-zero trace id:
   so dashboards and alerts cannot drift from the emitted field names
 - `internal/session/trace_test.go` — session/turn lifecycle plus create/status/enqueue/claim/finish
   failure paths
-- `internal/tools/trace_test.go` — tool success, error, denial, cancellation and handler
-  context propagation
+- `internal/tools/trace_test.go` — tool success, error, denial, cancellation, handler
+  context propagation, plus per-call `arg_bytes`/`result_bytes` metrics and
+  `tool.limit` on argument/result limits
+- `internal/store/observability_test.go` — provider-call usage metrics,
+  `store.usage` and `store.recover` counts on a real SQLite store
 - `internal/provider/openai/trace_test.go` — non-streaming, streaming and error provider calls
 - `internal/engine/recovery_test.go` — startup recovery + worker scheduling events
