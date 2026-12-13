@@ -209,6 +209,8 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 
 - `GET /v1/sessions` 的 `limit` 默认 50、最大 200（由 `session.Manager` 套用）；
   超过 200 时按 200 返回，需要翻页时请传 `<= 200` 的正数 `limit`。
+- `limit`/`after_seq` 必须完整解析为十进制整数（可带符号）；空值取默认。
+  `limit=1x`、超出 `int64` 等写法返回 `400 invalid_request`，不会被截断成合法值。
 - `turns`/`messages`/`audit` 的 `limit` 可选；省略或 `<= 0` 表示不限制，返回全部匹配行。
   生产客户端应显式传 `limit` 分页，避免一次拉取过多历史。
 - 列表响应包封为 `{"sessions": [...]}` / `{"turns": [...]}` / `{"messages": [...]}` /
@@ -242,7 +244,10 @@ curl -sS -H "Authorization: Bearer $TOKEN" \
 DESIGN 只固定了 `session_not_found` 这一例；下表为最终实现。每个码都有显式契约测试：
 HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_errors_test.go)，
 无法稳定从线上触发的 `internal_error` / `unavailable` / `turn_not_found` 见
-[`internal/api/fail_test.go`](../internal/api/fail_test.go)。
+[`internal/api/fail_test.go`](../internal/api/fail_test.go)。可在线路上触发的错误码、
+错误体字段集与数值边界由 golden 快照
+[`internal/api/testdata/error-contract.golden.json`](../internal/api/testdata/error-contract.golden.json)
+固定（`make contract-errors`）。
 
 | `code` | HTTP | 说明 |
 |---|---|---|
@@ -659,6 +664,7 @@ go test ./internal/api -run Contract -v
 | `TestContractIdempotencyConcurrentConflictResponse` | §3.1 | 并发不同 body 同 key：恰好 1 个 201，其余 409 且错误体一致 |
 | `TestContractTurnFailureSurfacesErrorCode` | §4.3/§8.2 | provider 错误归一化为 `error_code`，SSE/落盘一致 |
 | `TestContractErrorCodes` | §3.4 | 文档中的错误码与 HTTP 状态/可重试标志一致 |
+| `TestP42ContractErrorSnapshot` | §3.4/§3.2 | 错误码、错误体字段、副作用头与边界值（1 MiB 请求体、分页 limit 0/负数/200/201、`after_seq` 溢出、队列满、429 配额）的 golden 快照；`make contract-errors-update` 接受有意变更 |
 
 非 `Contract` 前缀的门禁用例（同样随 `go test ./...` 执行）覆盖多客户端身份与配额
 （`TestMulticlientSessionsCarryClientIdentity`、`TestPerClientRequestQuota`）、跨进程幂等预留

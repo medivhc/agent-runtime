@@ -9,6 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P42 contract: added two golden snapshots that pin the failure surfaces the
+  P38 success snapshot does not cover. HTTP
+  [`internal/api/testdata/error-contract.golden.json`](internal/api/testdata/error-contract.golden.json)
+  records every client-observable error code (status, code, `retryable`,
+  content type, envelope field set, `Allow`/`WWW-Authenticate`/`Retry-After`/
+  `X-Client-Limit`) plus the numeric edges: 1 MiB body at vs one byte over the
+  limit, pagination `limit` omitted/0/negative/200/201 and `after_seq` int64
+  overflow, queue depth at cap vs over, and 429 quota with a held SSE slot.
+  CLI [`cmd/agent-runtime/testdata/cli-exit-contract.golden.json`](cmd/agent-runtime/testdata/cli-exit-contract.golden.json)
+  records `$?` and normalized stdout/stderr for success, usage/flag/argument
+  errors, and config load/validation failures. Both fail on drift with a report
+  under `out/contract-surface/`; update with `make contract-errors-update` /
+  `make contract-cli-update`, or run all three with `make contract-snapshots`.
 - P41 docs iteration: added [`scripts/README.md`](scripts/README.md) with a
   copy-pasteable run example, expected output, environment variables and exit
   behavior for every script in `scripts/` (`quickstart.sh`,
@@ -47,6 +60,11 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Fixed
 
+- P42 contract: `limit` / `after_seq` query parameters are now parsed with
+  `strconv.Atoi` / `strconv.ParseInt` instead of `fmt.Sscanf`, so trailing
+  garbage (`limit=1x`) and int64 overflow return `400 invalid_request` as
+  documented instead of being silently truncated to a valid value. Behavior for
+  omitted, `0`, negative, at-max and over-max `limit` is unchanged.
 - P36 docs/examples audit: ran every README/example command against the current
   tree (build, quickstart, curl, sse-client, resume, demo, lifecycle,
   acceptance, release-demo, cross-compile) and corrected the docs that had

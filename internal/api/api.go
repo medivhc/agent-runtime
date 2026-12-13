@@ -557,8 +557,8 @@ func queryInt(r *http.Request, name string, def int) (int, error) {
 	if raw == "" {
 		return def, nil
 	}
-	var v int
-	if _, err := fmt.Sscanf(raw, "%d", &v); err != nil {
+	v, err := strconv.Atoi(raw)
+	if err != nil {
 		return 0, fmt.Errorf("%w: %s must be an integer", errBadRequest, name)
 	}
 	return v, nil
@@ -569,8 +569,8 @@ func queryInt64(r *http.Request, name string, def int64) (int64, error) {
 	if raw == "" {
 		return def, nil
 	}
-	var v int64
-	if _, err := fmt.Sscanf(raw, "%d", &v); err != nil {
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
 		return 0, fmt.Errorf("%w: %s must be an integer", errBadRequest, name)
 	}
 	return v, nil
