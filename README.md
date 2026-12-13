@@ -5,94 +5,132 @@
 把"运行一个可靠的 AI agent"所需的一切打包成一个跨平台二进制：工具沙箱、凭据代理、
 会话持久化、审计日志。可跑在任意设备上，被 nexus 网络编排（`nexus publish` 直接发布）。
 
-## 设计目标
+> 第一次使用？按 [安装](#安装) → [首次运行](#首次运行) → [核心场景](#核心场景) 的顺序走一遍；
+> 遇到问题直接看 [故障排查](#故障排查)。设计与实现细节在文末。
 
-1. **单二进制**：无 Python/Node 依赖，scp 过去就能跑
-2. **工具沙箱**：工具调用跑在受控环境（工作区白名单、命令过滤、资源限额）
-3. **凭据代理（规划）**：目标是由本地 vault 按授权发放短期租约，agent 不直接持有明文密钥；
-   当前 provider key 仍通过环境变量注入，工具侧租约/egress 尚未接入（见 docs/DESIGN.md §4.6）。
-4. **会话持久化**：会话/工具调用历史落盘，可续跑、可回放（借鉴 platoon 的录制回放思想）
-5. **审计**：每次工具调用、凭据取用都有结构化日志
-6. **编排**：暴露 HTTP API，接受上层（nexus/人）派发的任务
+## 目录
 
-## 技术选型（W-01 复核）
+- [安装](#安装)
+- [首次运行](#首次运行)
+- [核心场景](#核心场景)
+- [故障排查](#故障排查)
+- [设计与实现](#设计与实现)
+- [发布与版本](#发布与版本)
+- [工作包](#工作包)
+- [文档与契约](#文档与契约)
 
-- Go 1.22+，依赖最小化
-- 模型调用层抽象 LLMProvider 接口（OpenAI 兼容协议起步）
-- 本地存储 SQLite（modernc.org/sqlite 纯 Go 驱动，免 cgo）
+## 安装
 
-## 五分钟上手（无需 API key）
+agent-runtime 是单个静态链接的二进制：没有 Python/Node 运行时依赖，SQLite 使用纯 Go
+驱动，`CGO_ENABLED=0` 即可构建。要求 Go 1.22+ 才能从源码构建；使用发布归档则不需要
+Go 工具链。
+
+### 从源码构建
 
 ```bash
-# 1. 构建（发布构建用 make build，会注入 VERSION/commit/build_date）
-go build -o agent-runtime ./cmd/agent-runtime
+# 开发构建（版本信息为开发值）
+CGO_ENABLED=0 go build -o agent-runtime ./cmd/agent-runtime
 ./agent-runtime version
 
-# 2. 检查环境：配置、SQLite schema、API token、工作区、provider、沙箱
-./agent-runtime doctor
-
-# 3. 一键验收：serve -> API -> SSE（含断线重连）-> audit，生成验收报告
-bash examples/acceptance/run.sh
-
-# 4. v0.8.0 发布演示：多客户端 token、热轮换、每客户端配额、端到端 turn
-bash examples/release-demo/run.sh --check
-
-# 5. 跑一遍完整生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
-bash examples/lifecycle/run.sh
-
-# 6. 看一次简单 demo（SSE 流式 + write_file + 审计）
-bash examples/demo/run.sh
+# 发布构建：注入 VERSION / commit / build_date
+make build
 ```
 
-`scripts/quickstart.sh`（或 `make quickstart`）会用临时 data_dir 重复上面第 1–2 步，
-确保 README 的安装路径在干净环境里可用。`examples/acceptance/run.sh` 用真实二进制、
-HTTP/SSE 和 SQLite 跑 `serve → API → SSE → audit`，并在流中途断开连接后用
-`Last-Event-ID` 重连，默认把 JSON/Markdown 验收报告写到
-`out/acceptance/`（见 [`examples/acceptance/README.md`](examples/acceptance/README.md)）。
-`examples/release-demo/run.sh` 聚焦 v0.8.0 发布能力，并把输出与
-[`expected-output.txt`](examples/release-demo/expected-output.txt) 对比（见
-[`examples/release-demo/README.md`](examples/release-demo/README.md)）。
-`examples/lifecycle/run.sh` 演示取消与崩溃恢复，10 秒左右跑完（见
-[`examples/lifecycle/README.md`](examples/lifecycle/README.md)）；
-`examples/demo/run.sh` 演示流式与工具调用（见
-[`examples/demo/README.md`](examples/demo/README.md)）。这些示例都在本地启动确定性的
-OpenAI 兼容 mock provider，不需要联网或密钥。
+### 使用发布归档
 
-## 接入真实模型
+```bash
+make release                          # 或 bash scripts/release.sh
+cd dist
+sha256sum -c SHA256SUMS --ignore-missing
+tar -xzf agent-runtime_<version>_linux_amd64.tar.gz
+./agent-runtime version
+./agent-runtime doctor
+```
+
+归档覆盖 Linux（amd64/arm64）、Windows（amd64/arm64，解压为 `agent-runtime.exe`）、
+macOS（构建支持）与 Android/Termux（复用 `linux_arm64` 归档）；安装矩阵与
+systemd / SCM 服务方式见 [`docs/PLATFORMS.md`](docs/PLATFORMS.md)。
+
+Windows 推荐使用内置 SCM 集成安装服务：
+
+```powershell
+.\agent-runtime.exe service install --config C:\agent-runtime\config.json
+sc.exe query agent-runtime
+```
+
+如果团队统一用 `sc.exe`，可用 [`scripts/install-windows-service.ps1`](scripts/install-windows-service.ps1)，
+调用示例见 [`scripts/README.md`](scripts/README.md)。
+
+## 首次运行
+
+### 1. 体检：`doctor`
+
+`doctor` 会加载配置、创建数据目录、执行 SQLite 迁移、生成 `api-token`（`0600`），
+并逐项检查 workspace、provider 与沙箱能力：
+
+```bash
+./agent-runtime doctor
+
+# 指定配置文件或临时数据目录
+./agent-runtime doctor --config ./config.json
+AGENT_RUNTIME_DATA_DIR=/tmp/agent-runtime-data ./agent-runtime doctor
+```
+
+只要有一项 `[fail]`，先按 [故障排查](#故障排查) 处理，不要继续启动服务。
+
+### 2. 启动服务并自检
+
+```bash
+# 不传 --config 时使用内置默认值；provider.base_url 为空时是“仅恢复模式”，
+# 不调用模型，只提供 API/审计/恢复，适合先验证安装。
+./agent-runtime serve --config ./config.json
+
+# 另开一个终端：token 在首次启动时写入 data_dir
+TOKEN=$(cat ~/.agent-runtime/api-token)
+BASE=http://127.0.0.1:7419
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/healthz"
+curl -sS -H "Authorization: Bearer $TOKEN" "$BASE/v1/version"
+curl -sS "$BASE/metrics" | head        # Prometheus 指标，不需要 token
+```
+
+服务默认只监听回环地址 `127.0.0.1:7419`；对外监听必须显式加 `--allow-remote`，并自行
+准备 token、防火墙与 TLS 终止层。
+
+### 3. 用脚本验证安装路径
+
+`scripts/quickstart.sh` 在临时 data_dir 中重跑“构建 → version → doctor”，不会碰
+`~/.agent-runtime`：
+
+```bash
+bash scripts/quickstart.sh              # 或 make quickstart
+QUICKSTART_KEEP=1 bash scripts/quickstart.sh   # 保留临时目录便于排查
+```
+
+成功时最后一行是 `quickstart: PASS`。其余脚本（发布门禁、发布归档、Windows 服务）
+的运行示例见 [`scripts/README.md`](scripts/README.md)。
+
+## 核心场景
+
+### 场景 1：接入真实模型，跑一次性任务
 
 ```bash
 export OPENAI_API_KEY=sk-...
 cp config.example.json config.json      # 按需修改 base_url / model / sandbox
+./agent-runtime doctor --config config.json
 ./agent-runtime serve --config config.json
 
-TOKEN=$(cat ~/.agent-runtime/api-token)
-curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7419/v1/healthz
-```
-
-也可以不起 HTTP 服务，直接跑一次性任务：
-
-```bash
+# 不起 HTTP 服务，直接跑一次性任务
 ./agent-runtime run --workspace ./scratch "在 hello.txt 里写入一句话"
-./agent-runtime replay                 # 列出已落盘会话
+./agent-runtime replay                  # 列出已落盘会话
 ./agent-runtime replay -session ses_... # 查看转录
 ```
 
-配置字段、环境变量覆盖与 CLI 用法见 [`docs/config.md`](docs/config.md)；完整的可复制
-样例是 [`config.example.json`](config.example.json)。Provider 超时、重试次数和指数退避
+配置字段、环境变量覆盖与 CLI 用法见 [`docs/config.md`](docs/config.md)；完整样例是
+[`config.example.json`](config.example.json)。Provider 超时、重试次数和指数退避
 均可通过配置文件或 `AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用
 补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
 
-版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
-跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`。发布前可用
-`make release-gate` 一次执行质量、契约、模块、产品验收、发布演示和归档校验，
-报告写入 `out/release-gate/`；快速模式为 `make release-gate-fast`。v0.8.0 发布说明见
-[`RELEASE_NOTES.md`](RELEASE_NOTES.md)，平台支持矩阵见
-[`docs/PLATFORMS.md`](docs/PLATFORMS.md)，发布流程与验收清单见
-[`docs/release.md`](docs/release.md)，GA 准入门槛见
-[`docs/ga-checklist.md`](docs/ga-checklist.md)，升级/回滚见
-[`docs/upgrade.md`](docs/upgrade.md)。
-
-## HTTP API 速览
+### 场景 2：通过 HTTP API 提交 turn 并订阅 SSE
 
 `agent-runtime serve` 默认监听 `127.0.0.1:7419`。所有 `/v1/*` 端点（包括
 `healthz`/`version`）都要求 `Authorization: Bearer <api-token>`；token 首次启动时
@@ -124,7 +162,6 @@ curl -sS -X POST "$BASE/v1/sessions" -H "Authorization: Bearer $TOKEN" \
   -d '{"provider":"openai","model":"gpt-5.6-terra","workspace":"/tmp/ws"}'
 curl -sS -N -H "Authorization: Bearer $TOKEN" \
   "$BASE/v1/sessions/ses_.../events"
-curl -sS "$BASE/metrics" | head
 ```
 
 完整字段、错误码、分页与 SSE 语义见 [`docs/API.md`](docs/API.md)；P26/P27/P28 固定的
@@ -132,7 +169,7 @@ curl -sS "$BASE/metrics" | head
 [`docs/api-contract.md`](docs/api-contract.md)。指标目录、Prometheus 抓取配置与
 PromQL 示例见 [`docs/observability.md`](docs/observability.md)。
 
-## 工具沙箱与 `run_command`
+### 场景 3：启用工具沙箱与 `run_command`
 
 `run_command` 默认关闭。配置非空 allowlist 后才会注册：
 
@@ -163,17 +200,114 @@ Android/Termux 继承 Linux 能力，内核不支持时自动降级。能力与�
 [`docs/sandbox.md`](docs/sandbox.md)，平台安装矩阵见
 [`docs/PLATFORMS.md`](docs/PLATFORMS.md)。
 
-检查本机能力：
+检查本机能力并跑通允许/拒绝两条路径：
 
 ```bash
-go run ./cmd/agent-runtime doctor
-```
-
-离线演示允许和拒绝两条路径：
-
-```bash
+./agent-runtime doctor
 DEMO_SANDBOX=1 bash examples/demo/run.sh
 ```
+
+### 场景 4：端到端验收与发布演示
+
+以下脚本都会构建真实二进制、启动本地确定性 mock provider，不需要联网或密钥：
+
+```bash
+# serve -> API -> SSE（含断线重连）-> audit，报告写入 out/acceptance/
+bash examples/acceptance/run.sh
+
+# v0.8.0 发布能力：多客户端 token、热轮换、每客户端配额、端到端 turn
+bash examples/release-demo/run.sh --check
+
+# 10 秒级生命周期：session -> tool call -> cancel -> 崩溃恢复 -> 续跑
+bash examples/lifecycle/run.sh
+
+# 最小 demo：SSE 流式 + write_file + 审计
+bash examples/demo/run.sh
+```
+
+发布前跑一次完整门禁（格式、构建、vet、测试、契约、模块、产品验收、发布演示、
+归档校验），报告与逐阶段日志写入 `out/release-gate/`：
+
+```bash
+bash scripts/release-gate.sh
+RELEASE_GATE_FAST=1 bash scripts/release-gate.sh   # 快速模式：跳过验收/演示/归档
+```
+
+验收脚本的端口、环境变量与产物位置见 [`scripts/README.md`](scripts/README.md)，
+门禁的阶段定义见 [`docs/release-gate.md`](docs/release-gate.md)，
+各示例细节见 [`examples/acceptance/README.md`](examples/acceptance/README.md)、
+[`examples/release-demo/README.md`](examples/release-demo/README.md)、
+[`examples/lifecycle/README.md`](examples/lifecycle/README.md) 与
+[`examples/demo/README.md`](examples/demo/README.md)。
+
+### 场景 5：发布归档与脚本门禁
+
+构建跨平台归档（含 `SHA256SUMS` / `release.json`）、校验并试用：
+
+```bash
+bash scripts/release.sh                 # 或 make release
+cd dist && sha256sum -c SHA256SUMS
+```
+
+每个 `scripts/` 脚本都有独立的可复制运行示例与预期输出：
+[`scripts/README.md`](scripts/README.md)。
+
+## 故障排查
+
+先收集三项基线，再按症状定位：
+
+```bash
+./agent-runtime version
+./agent-runtime doctor --config ./config.json
+TOKEN=$(cat <data_dir>/api-token)   # 只确认能读取，不要把明文贴到日志
+```
+
+| 症状 | 先查 | 处理 | 详见 |
+|---|---|---|---|
+| `serve` 立即退出，stderr 有 `config:`；或 `doctor` 的 `[fail] config` | 配置文件 JSON、未知字段、明文 API key | 对照字段说明修正后重跑 `doctor`；确认没有残留 `AGENT_RUNTIME_*` 覆盖 | [`docs/config.md`](docs/config.md) §2 |
+| 任意 `/v1/*` 返回 `401 unauthorized` | `Authorization: Bearer <token>` 与当前 `data_dir` | 从正确的 `data_dir` 取 token；`token rotate` 后调用方需换新 token | [`docs/troubleshooting.md`](docs/troubleshooting.md) §2 |
+| `404 session_not_found` / `405 method_not_allowed` | 会话 id 前缀 `ses_`、路径是否带 `/v1`、响应 `Allow` 头 | 用 `GET /v1/sessions?limit=50` 找 id；按 `Allow` 改方法 | [`docs/troubleshooting.md`](docs/troubleshooting.md) §3 |
+| `serve` 报端口占用或拒绝监听 | `listen`、`--allow-remote` | 换端口；对外监听需显式 `--allow-remote` 并配好 token/TLS | [`docs/faq.md`](docs/faq.md) Q3 |
+| 模型请求超时 / 频繁重试 | `provider.timeout`、`max_retries`、`retry_backoff` | 按 `AGENT_RUNTIME_PROVIDER_*` 调整；流式中断语义见流式文档 | [`docs/streaming.md`](docs/streaming.md) |
+| 工具调用被拒绝（`denied`） | `sandbox.command_allowlist`、路径是否在 workspace 内 | 补 allowlist；不要用符号链接逃逸工作区 | [`docs/sandbox.md`](docs/sandbox.md) |
+| 验收 / 发布门禁失败 | `out/acceptance/`、`out/release-gate/logs/<stage>.log` | 从失败阶段的日志与 JSON 报告定位 | [`docs/release-gate.md`](docs/release-gate.md) §4 |
+
+数据与产物位置：SQLite 与 token 在 `<data_dir>`（默认 `~/.agent-runtime`）；验收报告在
+`out/acceptance/`；门禁报告在 `out/release-gate/`；发布归档在 `dist/`（均被 gitignore）。
+完整症状清单见 [`docs/troubleshooting.md`](docs/troubleshooting.md)，高频问题见
+[`docs/faq.md`](docs/faq.md)。
+
+## 设计与实现
+
+### 设计目标
+
+1. **单二进制**：无 Python/Node 依赖，scp 过去就能跑
+2. **工具沙箱**：工具调用跑在受控环境（工作区白名单、命令过滤、资源限额）
+3. **凭据代理（规划）**：目标是由本地 vault 按授权发放短期租约，agent 不直接持有明文密钥；
+   当前 provider key 仍通过环境变量注入，工具侧租约/egress 尚未接入（见 docs/DESIGN.md §4.6）。
+4. **会话持久化**：会话/工具调用历史落盘，可续跑、可回放（借鉴 platoon 的录制回放思想）
+5. **审计**：每次工具调用、凭据取用都有结构化日志
+6. **编排**：暴露 HTTP API，接受上层（nexus/人）派发的任务
+
+### 技术选型（W-01 复核）
+
+- Go 1.22+，依赖最小化
+- 模型调用层抽象 LLMProvider 接口（OpenAI 兼容协议起步）
+- 本地存储 SQLite（modernc.org/sqlite 纯 Go 驱动，免 cgo）
+
+总体设计见 [`docs/DESIGN.md`](docs/DESIGN.md)。
+
+## 发布与版本
+
+版本号记录在 [`VERSION`](VERSION)，变更见 [`CHANGELOG.md`](CHANGELOG.md)。发布构建与
+跨平台归档（含 `SHA256SUMS` / `release.json`）使用 `make release`。发布前可用
+`make release-gate` 一次执行质量、契约、模块、产品验收、发布演示和归档校验，
+报告写入 `out/release-gate/`；快速模式为 `make release-gate-fast`。v0.8.0 发布说明见
+[`RELEASE_NOTES.md`](RELEASE_NOTES.md)，平台支持矩阵见
+[`docs/PLATFORMS.md`](docs/PLATFORMS.md)，发布流程与验收清单见
+[`docs/release.md`](docs/release.md)，GA 准入门槛见
+[`docs/ga-checklist.md`](docs/ga-checklist.md)，升级/回滚见
+[`docs/upgrade.md`](docs/upgrade.md)。
 
 ## 工作包
 
@@ -190,13 +324,11 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 - 发布手册（逐步清单 + 自动化校验）：[`RELEASE.md`](RELEASE.md)
 - 发布工程与验收：[`docs/release.md`](docs/release.md)
 - 发布门禁（一键质量 + 验收 + 归档校验）：[`docs/release-gate.md`](docs/release-gate.md)
+- 常用脚本运行示例：[`scripts/README.md`](scripts/README.md)
 - 常见问题（FAQ，12 条）：[`docs/faq.md`](docs/faq.md)
 - 故障排查手册（症状/诊断/处理）：[`docs/troubleshooting.md`](docs/troubleshooting.md)
-- 一键验收 demo：[`examples/acceptance/README.md`](examples/acceptance/README.md)
-- 发布演示（v0.8.0）：[`examples/release-demo/README.md`](examples/release-demo/README.md)
 - 产品视角验收报告：[`docs/product-acceptance.md`](docs/product-acceptance.md)
 - 性能基准（首 token / 并发）：[`docs/benchmarks.md`](docs/benchmarks.md)
-- 会话生命周期 demo：[`examples/lifecycle/README.md`](examples/lifecycle/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - API 请求/响应契约（P26/P27/P28）：[`docs/api-contract.md`](docs/api-contract.md)
 - 流式响应与取消：[`docs/streaming.md`](docs/streaming.md)

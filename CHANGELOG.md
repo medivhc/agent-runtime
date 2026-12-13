@@ -7,8 +7,21 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ## [Unreleased]
 
+### Added
+
+- P41 docs iteration: added [`scripts/README.md`](scripts/README.md) with a
+  copy-pasteable run example, expected output, environment variables and exit
+  behavior for every script in `scripts/` (`quickstart.sh`,
+  `release-gate.sh`, `release.sh`, `install-windows-service.ps1`).
+
 ### Changed
 
+- P41 docs iteration: reordered `README.md` along the user journey — 安装 →
+  首次运行 → 核心场景 → 故障排查 — with quickstart `PASS` expectation,
+  first-run `doctor`/`serve` self-check, core scenarios (one-shot run, HTTP +
+  SSE, sandbox, acceptance demos, release archives) and a symptom/diagnosis/fix
+  troubleshooting table. Design, release and doc index sections moved to the
+  end. No code or behavior changes.
 - P40-par refactor: cleaned up duplication in `internal/store` and
   `internal/tools` without changing exported APIs or behavior. Store now shares
   `sessionColumns`/`turnColumns`, `scanSessionRow`/`scanTurnRow`,
