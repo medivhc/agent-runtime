@@ -29,6 +29,15 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
+- AR-next docs: reviewed tracekit instrumentation coverage and aligned docs with
+  the implementation. `TestTracekitIntegrationKeyEvents` now also enforces the
+  coverage contract: the end-to-end path must emit every key event of at least
+  three of its four categories (API, session, engine, tool), and it logs the
+  covered count. README gained a tracekit scenario (config, `X-Trace-Id`,
+  NDJSON join, category table, troubleshooting row); `docs/API.md` now scopes
+  `X-Trace-Id` to `/v1/*` (errors included, `/metrics` excluded) and describes
+  the audit `detail.trace_id` join; `docs/tracing.md` documents the integration
+  coverage matrix. No runtime behavior changed.
 - P41 perf bench refresh: re-ran the three P37 latency baselines (cold start,
   turn dispatch and context assembly) on `828cac2` with 40 interleaved samples
   plus a 20-sample confirmation run, using the P37 branch binary as the

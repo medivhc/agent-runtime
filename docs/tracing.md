@@ -44,10 +44,12 @@ All values are emitted with the active span's `trace`/`span` ids; spans are
 propagated through `context.Context`, so nested work (session -> tool ->
 provider) shares one trace id.
 
-Every HTTP request starts an `api.request` span. Its trace id is returned in the
-`X-Trace-Id` response header (omitted when tracing is disabled) and merged into
-each API audit record's `detail.trace_id`, so a response, its audit history and
-the NDJSON events can be joined by one id.
+Every `/v1/*` request (including auth and validation failures) starts an
+`api.request` span. Its trace id is returned in the `X-Trace-Id` response header
+(omitted when tracing is disabled) and merged into each API audit record's
+`detail.trace_id`, so a response, its audit history and the NDJSON events can be
+joined by one id. `/metrics` is outside `/v1` and is not part of the request
+trace.
 
 When a request queues a turn, the engine keeps that request's span and hands it
 to the asynchronous session worker. `engine.turn.start`, `turn.finish`,
@@ -151,6 +153,28 @@ recovery counts plus transaction duration.
 | `engine.turn.finish_failed` | `session`, `turn`, `error`（error） |
 | `engine.cancel` | `session`, `reason`, `turns`, `running`, `queued`, `dur`, `error` |
 
+## Integration coverage
+
+The end-to-end test drives one real HTTP request path per category and requires
+at least three categories to be complete, so a refactor cannot drop a whole
+class of instrumentation while the remaining assertions still pass:
+
+| Category | Key events asserted end to end | Test |
+| --- | --- | --- |
+| API | `api.request` (success and 404/warn) | `internal/api/trace_integration_test.go` |
+| Session / turn | `session.create`, `session.cancel` | `internal/api/trace_integration_test.go` |
+| Engine | `engine.turn.start`, `engine.cancel` | `internal/api/trace_integration_test.go` |
+| Tool | `tool.call`, `tool.error` | `internal/api/trace_integration_test.go` |
+| Provider | `provider.request` / `response` / `retry` / `error` | `internal/provider/openai/trace_test.go` |
+| Store | `store.provider_call.*`, `store.usage`, `store.recover` | `internal/store/observability_test.go` |
+| SSE | `api.sse.subscribe` / `disconnect` / `drop` | `internal/api/trace_sse_test.go` |
+| Process | `process.start` | `cmd/agent-runtime` `run()`; catalog/field docs tests |
+
+The four end-to-end categories (API, session, engine, tool) share one trace id
+from `POST /v1/sessions/{id}/turns`; provider, store and SSE events are covered
+by their package tests because they need a real HTTP provider, a real SQLite
+store or a long-lived stream.
+
 ## Tests
 
 Instrumentation is covered by deterministic tests that initialize a tracer in a
@@ -159,8 +183,8 @@ contains the expected events with a non-zero trace id:
 
 - `internal/tracing/tracing_test.go` — sink, span propagation, env config, no-op mode
 - `internal/api/trace_integration_test.go` — HTTP request trace propagation, `X-Trace-Id`,
-  submit → engine/tool correlation, session create/cancel, tool error and audit
-  `detail.trace_id` join
+  submit → engine/tool correlation, session create/cancel, tool error, audit
+  `detail.trace_id` join, and the >=3-category coverage contract
 - `internal/api/trace_sse_test.go` — `api.sse.subscribe` / `api.sse.disconnect`
   on a real break-and-resume cycle, including `after`, `replayed` and `truncated`
   fields

@@ -252,6 +252,38 @@ cd dist && sha256sum -c SHA256SUMS
 每个 `scripts/` 脚本都有独立的可复制运行示例与预期输出：
 [`scripts/README.md`](scripts/README.md)。
 
+### 场景 6：追踪（tracekit）与审计关联
+
+进程内置 tracekit：事件先写入内存 ring，再由后台协程落成 NDJSON，请求路径不阻塞在
+I/O 上。默认开启，写到 `./out/tracekit-<start>-<seq>.ndjson`：
+
+```bash
+# 自定义目录 / 级别，或完全关闭
+AGENT_TRACE_DIR=/var/log/agent-runtime AGENT_TRACE_LEVEL=debug ./agent-runtime serve
+AGENT_TRACE=off ./agent-runtime serve
+
+# 每个 /v1/* 响应都带 trace id（关闭追踪时省略）
+TOKEN=$(cat ~/.agent-runtime/api-token)
+curl -sS -D - -o /dev/null -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:7419/v1/healthz | grep -i x-trace-id
+
+# 用同一个 id 查 NDJSON；审计记录 detail.trace_id 与响应头一致
+grep -h '0x<trace-id>' /var/log/agent-runtime/tracekit-*.ndjson
+```
+
+当前埋点覆盖的类别（端到端集成测试断言至少 3 类完整覆盖，实际覆盖 4 类）：
+
+| 类别 | 关键事件 |
+|---|---|
+| HTTP API | `api.request`、`api.panic`、`api.sse.subscribe`/`disconnect`/`drop` |
+| 会话 / turn | `session.create`、`session.status`、`session.cancel`、`turn.enqueue`、`turn.finish` |
+| 引擎调度 / 恢复 | `engine.start`、`engine.worker.*`、`engine.turn.start`、`engine.cancel`、`engine.recover` |
+| 工具 | `tool.call`、`tool.result`、`tool.error`/`denied`/`cancelled`、`tool.limit` |
+| Provider / 存储 / 进程 | `provider.*`、`store.*`、`process.start`（分别由各自包测试覆盖） |
+
+完整字段目录、级别约定与配置见 [`docs/tracing.md`](docs/tracing.md)；Prometheus 指标见
+[`docs/observability.md`](docs/observability.md)。
+
 ## 故障排查
 
 先收集三项基线，再按症状定位：
@@ -270,9 +302,11 @@ TOKEN=$(cat <data_dir>/api-token)   # 只确认能读取，不要把明文贴到
 | `serve` 报端口占用或拒绝监听 | `listen`、`--allow-remote` | 换端口；对外监听需显式 `--allow-remote` 并配好 token/TLS | [`docs/faq.md`](docs/faq.md) Q3 |
 | 模型请求超时 / 频繁重试 | `provider.timeout`、`max_retries`、`retry_backoff` | 按 `AGENT_RUNTIME_PROVIDER_*` 调整；流式中断语义见流式文档 | [`docs/streaming.md`](docs/streaming.md) |
 | 工具调用被拒绝（`denied`） | `sandbox.command_allowlist`、路径是否在 workspace 内 | 补 allowlist；不要用符号链接逃逸工作区 | [`docs/sandbox.md`](docs/sandbox.md) |
+| 响应缺少 `X-Trace-Id`，或 `AGENT_TRACE_DIR` 下没有 NDJSON | `AGENT_TRACE` 是否为 `off`/`false`/`0`/`no`；目录写权限 | 去掉关闭开关；给 trace 目录可写权限后重启 | [`docs/tracing.md`](docs/tracing.md) |
 | 验收 / 发布门禁失败 | `out/acceptance/`、`out/release-gate/logs/<stage>.log` | 从失败阶段的日志与 JSON 报告定位 | [`docs/release-gate.md`](docs/release-gate.md) §4 |
 
-数据与产物位置：SQLite 与 token 在 `<data_dir>`（默认 `~/.agent-runtime`）；验收报告在
+数据与产物位置：SQLite 与 token 在 `<data_dir>`（默认 `~/.agent-runtime`）；tracekit
+NDJSON 在 `AGENT_TRACE_DIR`（默认 `./out`）；验收报告在
 `out/acceptance/`；门禁报告在 `out/release-gate/`；发布归档在 `dist/`（均被 gitignore）。
 完整症状清单见 [`docs/troubleshooting.md`](docs/troubleshooting.md)，高频问题见
 [`docs/faq.md`](docs/faq.md)。

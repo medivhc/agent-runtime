@@ -60,7 +60,7 @@
 | 时间格式 | RFC3339Nano，UTC（例：`2026-12-11T15:00:00.123456789Z`） |
 | ID 前缀 | `ses_` / `turn_` / `msg_` / `call_` / `lease_` |
 | 请求体上限 | 1 MiB（`limits.max_request_body_bytes`） |
-| 追踪 | 响应头 `X-Trace-Id`；审计 `detail.trace_id`（见 [`tracing.md`](tracing.md)） |
+| 追踪 | `/v1/*` 响应头 `X-Trace-Id`（关闭追踪时省略）；审计 `detail.trace_id`（见 [`tracing.md`](tracing.md)） |
 
 **默认只监听 loopback。** 非 loopback 监听需要显式 `--allow-remote` 并配置 token；
 MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理。
@@ -91,8 +91,13 @@ MVP 不内置 TLS，远程访问建议通过 nexus 隧道或本机反向代理�
 
 - JSON 使用**严格解码**：未知字段返回 `400`（DESIGN §4.9）。
 - 请求体超过上限返回 `413`。
-- 每个请求生成一个 trace 跨度，响应头 `X-Trace-Id` 返回其 trace id（关闭追踪时省略）；
-  API 审计记录的 `detail.trace_id` 与之一致，可关联 NDJSON tracekit 事件。
+- 每个 `/v1/*` 请求（包括 401/404/405/413 等错误响应）生成一个 trace 跨度，响应头
+  `X-Trace-Id` 返回其 trace id；`AGENT_TRACE=off` 时省略该头。`/metrics` 不在 `/v1`
+  下，不参与请求跨度。
+- API 审计记录（包括未鉴权请求的 `api.request`）在 `detail.trace_id` 写入同一个 id，
+  可把响应、`GET /v1/sessions/{id}/audit` 历史与 NDJSON tracekit 事件按 id 串起来；
+  异步 turn 的 `engine.*`/`tool.*`/`provider.*` 事件沿用提交请求的 trace id（进程内
+  交接，重启后恢复的 turn 另起 trace）。
 - 未知路由返回 `404 not_found`，方法不匹配返回 `405 method_not_allowed` 并带 `Allow`
   头；两者都使用下面的统一错误体，不再返回 Go `ServeMux` 的纯文本。
 - 响应统一使用下面的错误体（成功响应不使用 `error` 字段）。
@@ -669,7 +674,7 @@ go test ./internal/api -run Contract -v
 非 `Contract` 前缀的门禁用例（同样随 `go test ./...` 执行）覆盖多客户端身份与配额
 （`TestMulticlientSessionsCarryClientIdentity`、`TestPerClientRequestQuota`）、跨进程幂等预留
 （`TestIdempotentReservationAcrossServers`）、事件 hub 边界（`TestEventHubResumeBoundaries`）
-以及 tracekit 关联（`TestTracekitIntegrationKeyEvents`）。
+以及 tracekit 关联（`TestTracekitIntegrationKeyEvents` 断言 API/会话/引擎/工具四类关键事件，且至少 3 类完整覆盖）。
 
 ---
 
