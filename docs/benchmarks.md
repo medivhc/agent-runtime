@@ -1,18 +1,19 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28）
 
-> 日期：2026-12-12（P8–P18）· 2026-12-13（P23）· 分支：P8 `p8-bench-regression`，
+> 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
-> P23 `p23-perf-profile-iter`
+> P23 `p23-perf-profile-iter`，P28 `p16-parallel`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
-> P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`
+> P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
-> P23 补全启动延迟与取消延迟并做一处 WAL 调优。
+> P23 补全启动延迟与取消延迟并做一处 WAL 调优，P28 在 P24–P27 合入后做健康
+> 磁盘复测。
 > **P8/P11 只做测量；P13 的唯一代码改动是 `internal/audit` 缓存哈希链头（见 §9）；
-> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）。**
+> P23 的唯一运行时改动是 `wal_autocheckpoint`（见 §11）；P28 只做测量（见 §12）。**
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
-> P23 的启动/吞吐/取消完整 profile 见 §11。
+> P23 的启动/吞吐/取消完整 profile 见 §11；P28 的最新对照见 §12。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -53,6 +54,10 @@ P8 的对照需要同一份压测器驱动两个不同版本的二进制，因�
 > session（32 请求最坏 32 个、64 请求最坏 55 个）。详见 §7。
 > **P12 修复（2026-12-12）**：并发同 key 已用进程内 key gate 串行化，10 轮复测
 > `duplicate_sessions` 全为 0，见 §8。
+>
+> **P28 最新对照（2026-12-13，main `74b4226`）**：本节的 current 列是 P8 时代
+> （v0.7.0）数字。P23 的 WAL 调优已把 create P95 从约 49 ms 降到约 12 ms；
+> P24–P27 未改运行时，最新复测见 §12，引用结论时请以 §12 为准。
 
 ---
 
@@ -882,7 +887,86 @@ go test -run '^$' -bench 'Benchmark(Fresh|Warm)OpenMigrate' -benchtime 10x ./int
 
 ---
 
-## 12. 变更记录
+## 12. P28：P24–P27 合入后的健康磁盘复测（2026-12-13）
+
+> 分支 `p16-parallel`（从 `origin/main` `74b4226` 新建，已含 P23 WAL 调优与
+> P24–P27）。主机：20 vCPU、go1.23.1；测量期间 1 分钟负载约 2–12，根分区
+> 96% 使用（剩余约 9.8 GiB）。共享主机仍有明显噪声，绝对值只作回归信号。
+>
+> 目的：确认 P24–P27（独立构建、契约测试、文档同步）没有引入新的时间型回退，
+> 并在相对健康的磁盘上刷新一组与 v0.4.0 的对照数字。
+>
+> 方法：沿用 `bench/regression` 与 `BASELINE_REF=d1559c0`；每个场景 3 轮，
+> **每轮 5 trials**，baseline/current 相邻交替。表中数字为“每轮先取 5 个 trial
+> 的中位数，再对 3 轮取中位数”。所有场景 `errors=0`。
+
+### 12.1 结果
+
+| 场景 | 指标 | baseline `d1559c0` | current `74b4226` | Δ |
+|---|---|---:|---:|---:|
+| create-64 | create P50 / P95 (ms) | 3.81 / 7.83 | 5.65 / 12.39 | +48.3% / +58.2% |
+| create-64 | 吞吐 P50 (creates/s) | 3030.8 | 2512.4 | -17.1% |
+| stream-1 | TTFT P50 (ms) | 12.96 | 13.13 | +1.3% |
+| stream-1 | turn P50 (ms) | 55.90 | 55.90 | 0.0% |
+| stream-1 | 吞吐 P50 (turns/s) | 17.9 | 17.9 | 0.0% |
+| stream-8 | TTFT P50 / P95 (ms) | 24.36 / 26.00 | 25.00 / 26.86 | +2.6% / +3.3% |
+| stream-8 | turn P50 / P95 (ms) | 72.45 / 74.35 | 77.83 / 79.10 | +7.4% / +6.4% |
+| stream-8 | 吞吐 P50 (turns/s) | 107.4 | 100.8 | -6.2% |
+| stream-32 | TTFT P50 / P95 (ms) | 73.89 / 121.64 | 69.57 / 86.24 | -5.8% / -29.1% |
+| stream-32 | turn P50 / P95 (ms) | 134.70 / 178.66 | 125.95 / 143.36 | -6.5% / -19.8% |
+| stream-32 | 吞吐 P50 (turns/s) | 173.9 | 219.8 | +26.4% |
+
+P7 默认策略下的单客户端表现（current，global cap 8、per-client 4 sessions /
+16 requests）：
+
+| 指标 | 值 |
+|---|---:|
+| TTFT P50 / P95 (ms) | 45.32 / 74.38 |
+| turn P50 / P95 (ms) | 87.96 / 117.85 |
+| 吞吐 P50 (turns/s) | 67.8 |
+| errors | 0 |
+
+### 12.2 解读
+
+- **create-64 相对 v0.4.0 仍有审计成本**：current 每次 create 有 3 个写事务
+  （session INSERT、`api.request`、`session.create`），v0.4.0 的 create handler
+  不写审计。因 WAL 调优已生效，P95 约 12 ms，远低于 §0 记录的约 49 ms；
+  吞吐约为 v0.4.0 的 0.83×。
+- **stream-1 与 baseline 持平**（TTFT +1.3%、turn 0%）。TTFT 含 mock provider
+  固定的 10 ms 首延迟，服务端开销约 3 ms。
+- **stream-8 在噪声内**：TTFT +2.6%、turn +7.4%、吞吐 -6.2%；逐轮 TTFT P50 范围
+  baseline 19.9–33.8 ms、current 22.1–32.1 ms，区间重叠明显。
+- **stream-32 仍明显好于 v0.4.0**：TTFT P95 -29%、turn P95 -20%、吞吐 +26%，
+  与 P23 降低 checkpoint 频率的结论一致；本轮 32 worker 的绝对负载高于 P23，
+  但配对方向稳定。
+- 本轮未复测 startup / cancel / create-2000；它们沿用 §11 的 P23 结论。
+
+### 12.3 复现
+
+```bash
+export PATH=/usr/local/go/bin:$PATH
+# 快速信号（3 轮 × 1 trial，run.sh 默认每轮单 trial）
+TRIALS=3 OUT=/tmp/p16-bench ./bench/regression/run.sh
+
+# 本节数字（3 轮 × 5 trials）：复用 run.sh 构建的同一对二进制，
+# 对每个场景执行其 run_round 命令并把 -trials 设为 5，例如 stream-1：
+OUT=/tmp/p16-bench
+"$OUT/bench-regression" -bin "$OUT/agent-runtime-baseline" -trials 5 \
+  -deltas 20 -delay-ms 2 -first-delay-ms 10 \
+  -json-out "$OUT/baseline/stream-1-r1.json" -mode=stream -sessions=1
+# current 追加 -cap-mode=ga -max-concurrent-sessions=8 \
+#   -per-client-sessions=0 -per-client-requests=0；
+# 重复 r1..r3 后用 merge.py / summarize.py 汇总。
+```
+
+---
+
+## 13. 变更记录
+
+- **P28（2026-12-13）**：P24–P27 合入后、在健康磁盘上以 3 轮 × 5 trials 复测
+  create-64 与 stream-1/8/32。create P95 约 12 ms（远低于 §0 的约 49 ms），
+  相对 v0.4.0 吞吐约 0.83×；stream-1 持平，stream-8 在噪声内，stream-32
+  TTFT P95 -29%、吞吐 +26%。未改动运行时。详见 §12。
 
 - **P23（2026-12-13）**：补全启动延迟、请求吞吐、取消延迟的完整 profile；新增
   `bench/regression` 的 `startup`/`cancel` 模式与 `-reuse-dir`，以及 store 的
