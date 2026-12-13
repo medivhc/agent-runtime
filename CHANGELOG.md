@@ -9,16 +9,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P31 release docs: root [`RELEASE.md`](RELEASE.md) is a step-by-step release
-  runbook (pre-flight, versioning, full gate, artifacts, tagging, post-release
-  checks, rollback) and is validated by `TestReleaseRunbookConsistent`, which
-  keeps the version in sync with `VERSION`, checks every documented `make`
-  target still exists and requires at least 8 FAQ entries / 5 troubleshooting
-  sections. New [`docs/faq.md`](docs/faq.md) (12 Q&A) and
-  [`docs/troubleshooting.md`](docs/troubleshooting.md) (13 symptom/diagnosis/fix
-  sections) cover install, auth, SSE, idempotency, SQLite, sandbox, release and
-  Windows service issues. Root release docs are now included in the Markdown
-  link check.
 - P30 CLI contract tests: `cmd/agent-runtime/cli_contract_test.go` pins the
   non-HTTP surface that scripts depend on — `version`/`-version`/`--version`
   output and exit status, `help`/`-h`/`--help` and bare invocation usage,
