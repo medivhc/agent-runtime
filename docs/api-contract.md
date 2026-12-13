@@ -1,12 +1,14 @@
-# agent-runtime API 请求/响应契约（P26 / P27 / P28 / P33）
+# agent-runtime API 请求/响应契约（P26 / P27 / P28 / P33 / P34）
 
 > 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页 +
-> P28 端点/错误码/终页边界矩阵 + P33 超时/重连语义）。
+> P28 端点/错误码/终页边界矩阵 + P33 超时/重连语义 +
+> P34 全路由方法矩阵、错误路径与 SSE 握手）。
 > 可执行契约：
 > [`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)（REST 字段）、
 > [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）、
 > [`internal/api/contract_p28_test.go`](../internal/api/contract_p28_test.go)（端点矩阵、错误码矩阵、分页终页）、
-> [`internal/api/contract_p33_test.go`](../internal/api/contract_p33_test.go)（provider 超时、SSE 重连/坏游标）。
+> [`internal/api/contract_p33_test.go`](../internal/api/contract_p33_test.go)（provider 超时、SSE 重连/坏游标）、
+> [`internal/api/contract_p34_test.go`](../internal/api/contract_p34_test.go)（405 矩阵、错误路径、SSE 握手）。
 > 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
 > [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
 >
@@ -73,7 +75,25 @@
 `replayed` / `truncated`，`api.sse.disconnect` 记录 `delivered` / `dur`，
 慢消费者丢事件时发 `api.sse.drop`。字段目录见
 [`docs/tracing.md`](./tracing.md#http-api)，并由
-`TestTracingEventsDocumented` 做代码/文档一致性守卫。
+`TestTracingEventsDocumented` / `TestTracingFieldsDocumented` 做代码/文档一致性守卫。
+
+### 1.3 P34 方法与错误路径补齐
+
+[`internal/api/contract_p34_test.go`](../internal/api/contract_p34_test.go) 补齐
+P28 只抽样 5 条路由的 405 覆盖，以及 `POST /turns` 与 `GET /events` 的错误路径和
+SSE 握手缺口：
+
+| 场景 | 测试 | 断言重点 |
+|---|---|---|
+| 全路径 405 | `TestP34ContractMethodMatrix` | 11 条路径（13 个 method 组合）都返回统一错误体与精确、排序后的 `Allow` 头 |
+| turns/events 错误路径 | `TestP34ContractSessionRouteErrorPaths` | session 校验先于 body/游标；非法/未知/空 turn 输入为 `400 invalid_request`；404 不泄漏 SSE 头 |
+| SSE 握手 | `TestP34ContractSSEHandshakeHead` | 200 + `text/event-stream`、`no-cache`、`keep-alive`、`X-Accel-Buffering: no`，新流不带 truncated 头 |
+
+观测性核对：P33 的 `TestTracingEventsDocumented` 已守事件名；P34 新增
+`internal/docs/tracing_fields_test.go` 的 `TestTracingFieldsDocumented`，把每个
+事件静态发射的字段（以及 `fields...` 切片）与 `docs/tracing.md` 的字段列逐项
+比对。核对时发现 `session.recover` 行漏了 `repaired_tools` / `queued_sessions`，
+已补齐；当前所有事件字段与目录一致。
 
 ---
 
