@@ -1,7 +1,9 @@
 # agent-runtime API 请求/响应契约（P26）
 
-> 状态：**已落地**（2026-12-13，P26；分支 `p26-contract-tests`）。
-> 可执行契约：[`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)。
+> 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页契约）。
+> 可执行契约：
+> [`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)（REST 字段）、
+> [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）。
 > 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
 > [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
 >
@@ -29,6 +31,9 @@
 | `POST /v1/sessions/{id}/cancel` | `TestP26ContractCancelAndComplete` | 只有 `cancelled_turns` |
 | `POST /v1/sessions/{id}/complete` | `TestP26ContractCancelAndComplete` | 完成态、`completed_at`、重复 complete 幂等 |
 | `GET /v1/sessions/{id}/events`（SSE） | `TestContractSSE` / `TestContractSSEReconnectAfterBreak` | 事件名、`text/event-stream`、断点续传；data 字段见 [`API.md` §4.9](./API.md#49-get-v1sessionsideventssse) |
+| SSE 文本/tool 事件 data | `TestP27ContractSSETextEventFields` / `TestP27ContractSSEToolEventFields` | 事件名、data 字段集合、`turn_id` 对应、`id` 单调 |
+| 幂等重放 | `TestP27ContractIdempotentReplayIdentity` | 字节级重放、冲突错误体、副作用仅一次 |
+| 分页边界 | `TestP27ContractPaginationBoundaries` | turns/messages/audit/sessions 游标与跨页不重复 |
 | 错误与路由 | `TestP26ContractErrorEnvelopeAndRouting` | 404/405/400 统一错误体与 `Allow` 头 |
 
 ---
