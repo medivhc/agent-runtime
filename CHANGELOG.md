@@ -9,6 +9,12 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P30 CLI contract tests: `cmd/agent-runtime/cli_contract_test.go` pins the
+  non-HTTP surface that scripts depend on — `version`/`-version`/`--version`
+  output and exit status, `help`/`-h`/`--help` and bare invocation usage,
+  unknown-subcommand errors, unknown-flag errors for `serve`/`run`/`replay`/
+  `doctor`/`token`, and argument errors for `run`/`replay`/`token`. Tests fail
+  at the flag layer, so they never load a provider or touch the data directory.
 - P29b microbenchmarks: `internal/store/core_bench_test.go` covers session
   insert/get and message append/list; `internal/tools/bench_test.go` covers
   registry lookup/specs, schema validation and the full `Invoke` path for
