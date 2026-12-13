@@ -1,11 +1,9 @@
 # agent-runtime API 请求/响应契约（P26 / P27 / P28）
 
-> 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页 +
-> P28 端点/错误码/终页边界矩阵）。
+> 状态：**已落地**（2026-12-13，P26 资源字段 + P27 事件/幂等/分页契约）。
 > 可执行契约：
 > [`internal/api/contract_p26_test.go`](../internal/api/contract_p26_test.go)（REST 字段）、
-> [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）、
-> [`internal/api/contract_p28_test.go`](../internal/api/contract_p28_test.go)（端点矩阵、错误码矩阵、分页终页）。
+> [`internal/api/contract_p27_test.go`](../internal/api/contract_p27_test.go)（SSE、幂等、分页）。
 > 通用语义、鉴权与完整端点列表见 [`docs/API.md`](./API.md)；设计依据见
 > [`docs/DESIGN.md`](./DESIGN.md) 第 8 节。
 >
@@ -36,9 +34,6 @@
 | SSE 文本/tool 事件 data | `TestP27ContractSSETextEventFields` / `TestP27ContractSSEToolEventFields` | 事件名、data 字段集合、`turn_id` 对应、`id` 单调 |
 | 幂等重放 | `TestP27ContractIdempotentReplayIdentity` | 字节级重放、冲突错误体、副作用仅一次 |
 | 分页边界 | `TestP27ContractPaginationBoundaries` | turns/messages/audit/sessions 游标与跨页不重复 |
-| 12 端点成功矩阵 | `TestP28ContractEndpointMatrix` | 状态码、`Content-Type`、顶层字段集合 |
-| 错误码矩阵 | `TestP28ContractErrorMatrix` | 401/400/404/405/409/413 覆盖全部 session 路由与 `Allow` |
-| 分页终页边界 | `TestP28ContractPaginationBoundaries` | 末页空页、短页无游标、`limit=0`/超大 `limit`、非法参数 |
 | 错误与路由 | `TestP26ContractErrorEnvelopeAndRouting` | 404/405/400 统一错误体与 `Allow` 头 |
 
 ### 1.1 P28 分页与错误边界
