@@ -162,6 +162,7 @@ curl -sS -X POST "$BASE/v1/sessions" -H "Authorization: Bearer $TOKEN" \
   -d '{"provider":"openai","model":"gpt-5.6-terra","workspace":"/tmp/ws"}'
 curl -sS -N -H "Authorization: Bearer $TOKEN" \
   "$BASE/v1/sessions/ses_.../events"
+curl -sS "$BASE/metrics" | head
 ```
 
 完整字段、错误码、分页与 SSE 语义见 [`docs/API.md`](docs/API.md)；P26/P27/P28 固定的
