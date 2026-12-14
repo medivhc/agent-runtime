@@ -55,9 +55,9 @@ CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build ./...
 - Windows、Android、Linux-arm64 的交叉编译与测试二进制编译；
 - 显式的“无 cgo”检查（`CGO_ENABLED=0 go list -deps ./...` 不得出现 `C`）。
 
-仓库的 `go.mod` 把同组织的 tracekit 固定到 `v0.2.0`：由于
+仓库的 `go.mod` 把同组织的 tracekit 固定到 `v0.5.0`：由于
 `medivhc/tracekit` 的模块路径没有域名，使用
-`replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0` 从 GitHub
+`replace medivhc/tracekit => github.com/medivhc/tracekit v0.5.0` 从 GitHub
 模块代理解析。单独 clone 本仓库即可构建，CI 不再需要额外克隆 tracekit。
 
 发布归档仍由 `make release` / [`release.md`](./release.md) 生成；Windows 目标

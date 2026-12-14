@@ -18,7 +18,7 @@ go build ./cmd/agent-runtime
 go test ./...
 ```
 
-> tracekit 已固定到带 tag 的 GitHub 模块（`v0.2.0`），不需要同级 checkout；
+> tracekit 已固定到带 tag 的 GitHub 模块（`v0.5.0`），不需要同级 checkout；
 > 单独 clone 本仓库即可构建。
 
 ## 1. 五分钟 demo（无需 API key）
