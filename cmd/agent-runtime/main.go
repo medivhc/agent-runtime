@@ -54,6 +54,13 @@ func exitCode(err error) int {
 }
 
 func run(args []string) error {
+	return runWithContext(context.Background(), args)
+}
+
+// runWithContext is run with a caller-supplied root context. The CLI uses a
+// background context; tests pass a cancelable context to exercise the same
+// graceful shutdown path as a signal or SCM stop.
+func runWithContext(parent context.Context, args []string) error {
 	if len(args) == 0 {
 		usage()
 		return nil
@@ -61,10 +68,19 @@ func run(args []string) error {
 
 	switch args[0] {
 	case "serve", "run", "replay", "doctor", "token", "service":
+		started := time.Now()
 		if err := tracing.Init(tracing.FromEnv()); err != nil {
 			return err
 		}
-		defer func() { _ = tracing.Close() }()
+		defer func() {
+			tracing.Event(context.Background(), tracing.LevelInfo, "process.stop",
+				tracing.Str("command", args[0]),
+				tracing.Str("version", buildinfo.Version),
+				tracing.Str("commit", buildinfo.Commit),
+				tracing.Dur("dur", time.Since(started)),
+			)
+			_ = tracing.Close()
+		}()
 		tracing.Event(context.Background(), tracing.LevelInfo, "process.start",
 			tracing.Str("command", args[0]),
 			tracing.Str("version", buildinfo.Version),
@@ -74,7 +90,7 @@ func run(args []string) error {
 
 	switch args[0] {
 	case "serve":
-		return runServe(args[1:])
+		return serveWithContext(parent, args[1:])
 	case "service":
 		return runService(args[1:])
 	case "run":
@@ -109,10 +125,6 @@ func usage() {
   token    list, add, rotate or remove API tokens
   service  install/uninstall/run as a Windows service
 `)
-}
-
-func runServe(args []string) error {
-	return serveWithContext(context.Background(), args)
 }
 
 // serveWithContext runs the HTTP API until ctx is cancelled. The Windows

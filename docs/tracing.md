@@ -138,6 +138,13 @@ recovery counts plus transaction duration.
 | Event | Fields |
 | --- | --- |
 | `process.start` | `command`, `version`, `commit` |
+| `process.stop` | `command`, `version`, `commit`, `dur` |
+
+Both events are emitted by `cmd/agent-runtime` `run()` for every traced
+subcommand. `process.stop` is written by the deferred teardown immediately
+before `tracing.Close()`, so it covers normal completion, command errors and the
+`serve` SIGTERM/SIGINT shutdown path; `dur` is the wall time since before
+`tracing.Init` (including tracer startup).
 
 ### Engine scheduling / recovery
 
@@ -168,12 +175,12 @@ class of instrumentation while the remaining assertions still pass:
 | Provider | `provider.request` / `response` / `retry` / `error` | `internal/provider/openai/trace_test.go` |
 | Store | `store.provider_call.*`, `store.usage`, `store.recover` | `internal/store/observability_test.go` |
 | SSE | `api.sse.subscribe` / `disconnect` / `drop` | `internal/api/trace_sse_test.go` |
-| Process | `process.start` | `cmd/agent-runtime` `run()`; catalog/field docs tests |
+| Process | `process.start`, `process.stop` | `cmd/agent-runtime/process_trace_test.go` |
 
 The four end-to-end categories (API, session, engine, tool) share one trace id
-from `POST /v1/sessions/{id}/turns`; provider, store and SSE events are covered
-by their package tests because they need a real HTTP provider, a real SQLite
-store or a long-lived stream.
+from `POST /v1/sessions/{id}/turns`; provider, store, SSE and process events are
+covered by their own tests because they need a real HTTP provider, a real
+SQLite store, a long-lived stream, or a real `run()`/`serve` shutdown.
 
 ## Tests
 
@@ -203,4 +210,6 @@ contains the expected events with a non-zero trace id:
 - `internal/store/observability_test.go` — provider-call usage metrics,
   `store.usage` and `store.recover` counts on a real SQLite store
 - `internal/provider/openai/trace_test.go` — non-streaming, streaming and error provider calls
+- `cmd/agent-runtime/process_trace_test.go` — `run()` emits `process.start` and a
+  deferred `process.stop` (command/version/commit/dur) on success and error paths
 - `internal/engine/recovery_test.go` — startup recovery + worker scheduling events

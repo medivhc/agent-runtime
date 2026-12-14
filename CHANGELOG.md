@@ -9,6 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P44 process lifecycle: `run()` now emits `process.stop` from its deferred
+  teardown, immediately before `tracing.Close()`. It covers normal completion,
+  command errors and `serve`'s SIGTERM/SIGINT (and Windows SCM) shutdown path,
+  with `command`, `version`, `commit` and `dur` fields matching the tracekit
+  process schema. Added `cmd/agent-runtime/process_trace_test.go` (success and
+  error paths, event order and fields) and synced `docs/tracing.md`, the
+  README event table and the new [`docs/TRACEKIT.md`](docs/TRACEKIT.md)
+  integration guide.
+- P44 tracekit v0.5.0 assessment: documented the upgrade surface in
+  [`docs/p44-tracekit-v05-upgrade.md`](docs/p44-tracekit-v05-upgrade.md).
+  The upgrade is a dependency-only change (`require`/`replace`/`go.sum`); a
+  worktree build and full test run against v0.5.0 passed without source
+  changes. The branch stays pinned to v0.2.0 so the upgrade can land
+  separately.
 - P43 contract: added boundary snapshots adjacent to the P42 error/exit
   contract. HTTP
   [`internal/api/testdata/error-boundaries.golden.json`](internal/api/testdata/error-boundaries.golden.json)
