@@ -25,7 +25,7 @@
 +github.com/medivhc/tracekit v0.5.0/go.mod h1:kkNoCyC6s+8jd0xOfHbzmPC9YwE8psdJWcsWnoqeI2w=
 ```
 
-本次分支**不执行升级**，只保留评估结果；升级作为独立变更提交，便于回滚。
+本次升级作为独立分支 `p45-tracekit-v05` 落地，便于回滚。
 
 ## 2. 兼容性分析
 

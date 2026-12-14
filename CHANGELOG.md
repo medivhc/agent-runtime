@@ -64,6 +64,10 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
+- P45 dependency upgrade: upgraded tracekit from `v0.2.0` to `v0.5.0`
+  (`require`/`replace`/`go.sum` only). `go build ./...`, `go vet ./...`,
+  `go test ./... -count=1` and the strict contract gate all pass without source
+  changes, matching the P44 assessment.
 - AR-next docs: reviewed tracekit instrumentation coverage and aligned docs with
   the implementation. `TestTracekitIntegrationKeyEvents` now also enforces the
   coverage contract: the end-to-end path must emit every key event of at least
