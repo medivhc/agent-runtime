@@ -5,6 +5,8 @@
 
 | 脚本 | 用途 | 耗时 / 依赖 |
 |---|---|---|
+| [`process-stop-smoke.sh`](#process-stop-smokesh) | 端到端验收：CLI 与 `serve` SIGTERM 路径都落 `process.start`/`process.stop` | 秒级；需要 Go + `curl` |
+
 | [`quickstart.sh`](#quickstartsh) | 验证 README 安装路径：构建 → `version` → `doctor` | 秒级；需要 Go 1.22+ |
 | [`release-gate.sh`](#release-gatesh) | 一键发布门禁：格式/构建/vet/测试/契约/模块/验收/演示/归档 | 数分钟；需要 Go + `bash` + `tar` + `sha256sum` |
 | [`release.sh`](#releasesh) | 构建跨平台发布归档 + `SHA256SUMS` + `release.json` | 分钟级；需要 Go + `tar` |
@@ -153,3 +155,20 @@ sc.exe query agent-runtime
 
 同名服务已存在时脚本会报错，先执行 `sc.exe delete agent-runtime`。卸载/更新与
 systemd 服务方式见 [`docs/PLATFORMS.md`](../docs/PLATFORMS.md)。
+
+
+## process-stop-smoke.sh
+
+构建二进制后验证 P44 的进程生命周期事件：成功与失败的 CLI 子命令、以及
+`serve` 收到 `SIGTERM` 时，NDJSON 中都能找到 `process.start` 与 `process.stop`
+（字段 `command`/`version`/`commit`/`dur`），且 stop 在 start 之后。
+
+```bash
+bash scripts/process-stop-smoke.sh
+
+# 保留临时目录
+PROCESS_STOP_KEEP=1 bash scripts/process-stop-smoke.sh
+```
+
+退出码 `0` 且打印 `process-stop smoke: PASS` 才算通过。脚本在临时目录构建，
+不读写 `~/.agent-runtime`；`PORT` 默认 `7499`，可通过 `PROCESS_STOP_PORT` 覆盖。

@@ -9,6 +9,11 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P46 release hardening: added release runbook section for the tracekit
+  `v0.5.0` dependency and rollback steps, plus an end-to-end smoke script
+  `scripts/process-stop-smoke.sh` that asserts `process.start`/`process.stop`
+  (with `command`/`version`/`commit`/`dur`) on both CLI success/error paths
+  and the `serve` SIGTERM path. Synced `docs/PLATFORMS.md` to v0.5.0.
 - P44 process lifecycle: `run()` now emits `process.stop` from its deferred
   teardown, immediately before `tracing.Close()`. It covers normal completion,
   command errors and `serve`'s SIGTERM/SIGINT (and Windows SCM) shutdown path,

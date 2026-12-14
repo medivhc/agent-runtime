@@ -1,6 +1,6 @@
 # TRACEKIT — agent-runtime 接入包
 
-> 依赖：`medivhc/tracekit v0.2.0`（`replace` 到 `github.com/medivhc/tracekit`）
+> 依赖：`medivhc/tracekit v0.5.0`（`replace` 到 `github.com/medivhc/tracekit`）
 > 基线：`origin/main`（P44）
 > 状态：已接入进程、会话/turn、引擎、工具、provider、存储与 HTTP API
 
@@ -114,7 +114,7 @@ go test ./cmd/agent-runtime ./internal/tracing ./internal/api \
 
 tracekit `v0.5.0` 的评估（依赖、API 差异、验证结果）见
 [`p44-tracekit-v05-upgrade.md`](p44-tracekit-v05-upgrade.md)。当前分支仍固定在
-`v0.2.0`，升级时同时更新 `go.mod` 的 `require` 与 `replace` 以及 `go.sum`。
+`v0.5.0`，升级时同时更新 `go.mod` 的 `require` 与 `replace` 以及 `go.sum`。
 
 ## 8. 数据红线
 

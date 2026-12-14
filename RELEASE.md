@@ -111,6 +111,40 @@ git push origin v0.8.0
    目录启动新版本，确认迁移成功、会话可查询、未完成 turn 可恢复。
 4. 记录验证结果到发布 issue / [`docs/ga-checklist.md`](docs/ga-checklist.md)。
 
+## 6a. tracekit 依赖与升级回滚
+
+agent-runtime 依赖 `medivhc/tracekit v0.5.0`（`go.mod` 中 `require` 与
+`replace` 都固定到该版本，`go.sum` 记录其哈希）。发布时请确认：
+
+1. `go.mod` 的两处版本号一致：
+
+   ```bash
+   grep 'medivhc/tracekit' go.mod
+   # require medivhc/tracekit v0.5.0
+   # replace medivhc/tracekit => github.com/medivhc/tracekit v0.5.0
+   ```
+
+2. 独立 clone 可直接构建，不需要 sibling `../tracekit` checkout：
+
+   ```bash
+   git clone <repo> /tmp/agent-runtime-verify && cd /tmp/agent-runtime-verify
+   go build ./... && go test ./internal/tracing -count=1
+   ```
+
+3. 从 v0.2.0 升级到 v0.5.0 是**依赖升级，无数据库/配置变更**，不需要额外迁移；
+   回滚到上一版本二进制时，同时恢复 `go.mod`/`go.sum` 对应版本并重新构建，
+   或直接部署上一版本归档。
+
+4. 升级失败时的回滚步骤：
+
+   - 停止当前进程；
+   - 恢复发布前备份的数据目录与配置（见第 7 节）；
+   - 部署上一版本归档并重新启动；
+   - 验证 `agent-runtime version`、`GET /v1/version` 与 `agent-runtime doctor`。
+
+tracekit 的事件 schema 仍为 v1，升级不影响已落盘的 NDJSON 分段；旧分段可继续被
+`tracekit query` / `bridge` 读取。
+
 ## 7. 回滚
 
 - 二进制回滚：重新部署上一版本归档即可；旧版本遇到更高 schema 会拒绝启动，

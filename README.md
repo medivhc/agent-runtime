@@ -360,6 +360,7 @@ NDJSON 在 `AGENT_TRACE_DIR`（默认 `./out`）；验收报告在
 - 发布工程与验收：[`docs/release.md`](docs/release.md)
 - 发布门禁（一键质量 + 验收 + 归档校验）：[`docs/release-gate.md`](docs/release-gate.md)
 - 常用脚本运行示例：[`scripts/README.md`](scripts/README.md)
+- 进程生命周期验收：[`scripts/process-stop-smoke.sh`](scripts/process-stop-smoke.sh)
 - 常见问题（FAQ，12 条）：[`docs/faq.md`](docs/faq.md)
 - 故障排查手册（症状/诊断/处理）：[`docs/troubleshooting.md`](docs/troubleshooting.md)
 - 产品视角验收报告：[`docs/product-acceptance.md`](docs/product-acceptance.md)
