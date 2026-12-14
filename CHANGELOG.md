@@ -9,7 +9,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-<<<<<<< HEAD
 - P44 process lifecycle: `run()` now emits `process.stop` from its deferred
   teardown, immediately before `tracing.Close()`. It covers normal completion,
   command errors and `serve`'s SIGTERM/SIGINT (and Windows SCM) shutdown path,
@@ -24,8 +23,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
   worktree build and full test run against v0.5.0 passed without source
   changes. The branch stays pinned to v0.2.0 so the upgrade can land
   separately.
-=======
->>>>>>> origin/p43-contract
 - P43 contract: added boundary snapshots adjacent to the P42 error/exit
   contract. HTTP
   [`internal/api/testdata/error-boundaries.golden.json`](internal/api/testdata/error-boundaries.golden.json)
