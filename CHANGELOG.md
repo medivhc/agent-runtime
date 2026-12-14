@@ -9,25 +9,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P46 release hardening: added release runbook section for the tracekit
-  `v0.5.0` dependency and rollback steps, plus an end-to-end smoke script
-  `scripts/process-stop-smoke.sh` that asserts `process.start`/`process.stop`
-  (with `command`/`version`/`commit`/`dur`) on both CLI success/error paths
-  and the `serve` SIGTERM path. Synced `docs/PLATFORMS.md` to v0.5.0.
-- P44 process lifecycle: `run()` now emits `process.stop` from its deferred
-  teardown, immediately before `tracing.Close()`. It covers normal completion,
-  command errors and `serve`'s SIGTERM/SIGINT (and Windows SCM) shutdown path,
-  with `command`, `version`, `commit` and `dur` fields matching the tracekit
-  process schema. Added `cmd/agent-runtime/process_trace_test.go` (success and
-  error paths, event order and fields) and synced `docs/tracing.md`, the
-  README event table and the new [`docs/TRACEKIT.md`](docs/TRACEKIT.md)
-  integration guide.
-- P44 tracekit v0.5.0 assessment: documented the upgrade surface in
-  [`docs/p44-tracekit-v05-upgrade.md`](docs/p44-tracekit-v05-upgrade.md).
-  The upgrade is a dependency-only change (`require`/`replace`/`go.sum`); a
-  worktree build and full test run against v0.5.0 passed without source
-  changes. The branch stays pinned to v0.2.0 so the upgrade can land
-  separately.
 - P43 contract: added boundary snapshots adjacent to the P42 error/exit
   contract. HTTP
   [`internal/api/testdata/error-boundaries.golden.json`](internal/api/testdata/error-boundaries.golden.json)
@@ -64,10 +45,11 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
-- P45 dependency upgrade: upgraded tracekit from `v0.2.0` to `v0.5.0`
-  (`require`/`replace`/`go.sum` only). `go build ./...`, `go vet ./...`,
-  `go test ./... -count=1` and the strict contract gate all pass without source
-  changes, matching the P44 assessment.
+- P43 contract: `exitCode` now treats `flag.ErrHelp` as success. An explicit
+  subcommand help request (`agent-runtime serve -h`, `run --help`,
+  `token -h`, ...) prints the subcommand usage and exits 0 without the
+  `agent-runtime: flag: help requested` error line, matching the documented
+  exit-code table. All other errors still print once and exit 1.
 - AR-next docs: reviewed tracekit instrumentation coverage and aligned docs with
   the implementation. `TestTracekitIntegrationKeyEvents` now also enforces the
   coverage contract: the end-to-end path must emit every key event of at least
