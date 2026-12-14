@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "serve_help_short",
+      "args": [
+        "serve",
+        "-h"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "Usage of serve:\n  -allow-remote\n    \tallow listening on a non-loopback address\n  -config string\n    \tpath to config.json\n"
+    },
+    {
+      "name": "serve_help_long",
+      "args": [
+        "serve",
+        "--help"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "Usage of serve:\n  -allow-remote\n    \tallow listening on a non-loopback address\n  -config string\n    \tpath to config.json\n"
+    },
+    {
+      "name": "run_help_short",
+      "args": [
+        "run",
+        "-h"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "usage: agent-runtime run [flags] \u003ctask...\u003e\n\n  -config string\n    \tpath to config.json\n  -model string\n    \tmodel name (default: provider.model, else demo-model)\n  -provider string\n    \tprovider type override\n  -timeout duration\n    \toverall timeout (default 10m0s)\n  -title string\n    \tsession title\n  -workspace string\n    \tworkspace directory (default \".\")\n"
+    },
+    {
+      "name": "token_help_short",
+      "args": [
+        "token",
+        "-h"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "usage: agent-runtime token [flags] \u003clist|add|rotate|remove\u003e\n\n  list     list client ids and token fingerprints (never tokens)\n  add      generate and print a token for -client\n  rotate   replace the current token for -client, keeping -keep tokens valid\n  remove   remove every token for -client\n\n  -client string\n    \tclient id (default \"default\")\n  -config string\n    \tpath to config.json\n  -data-dir string\n    \tdata directory (default: config data_dir)\n  -keep int\n    \trotate: number of tokens to keep valid (including the new one) (default 2)\n"
+    },
+    {
+      "name": "serve_config_missing_value",
+      "args": [
+        "serve",
+        "-config"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "flag needs an argument: -config\nUsage of serve:\n  -allow-remote\n    \tallow listening on a non-loopback address\n  -config string\n    \tpath to config.json\nagent-runtime: flag needs an argument: -config\n"
+    },
+    {
+      "name": "run_double_dash_missing_task",
+      "args": [
+        "run",
+        "--"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "usage: agent-runtime run [flags] \u003ctask...\u003e\n\n  -config string\n    \tpath to config.json\n  -model string\n    \tmodel name (default: provider.model, else demo-model)\n  -provider string\n    \tprovider type override\n  -timeout duration\n    \toverall timeout (default 10m0s)\n  -title string\n    \tsession title\n  -workspace string\n    \tworkspace directory (default \".\")\nagent-runtime: run: missing task; pass the prompt as positional arguments\n"
+    },
+    {
+      "name": "replay_format_case_sensitive",
+      "args": [
+        "replay",
+        "--format",
+        "JSON"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "agent-runtime: replay: unknown --format \"JSON\" (want text or json)\n"
+    },
+    {
+      "name": "version_ignores_trailing_args",
+      "args": [
+        "version",
+        "--bogus"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003cbuildinfo\u003e\n",
+      "stderr": ""
+    },
+    {
+      "name": "token_unknown_action",
+      "args": [
+        "token",
+        "--data-dir",
+        "\u003ctmp\u003e",
+        "bogus"
+      ],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "usage: agent-runtime token [flags] \u003clist|add|rotate|remove\u003e\n\n  list     list client ids and token fingerprints (never tokens)\n  add      generate and print a token for -client\n  rotate   replace the current token for -client, keeping -keep tokens valid\n  remove   remove every token for -client\n\n  -client string\n    \tclient id (default \"default\")\n  -config string\n    \tpath to config.json\n  -data-dir string\n    \tdata directory (default: config data_dir)\n  -keep int\n    \trotate: number of tokens to keep valid (including the new one) (default 2)\nagent-runtime: token: unknown action \"bogus\"\n"
+    },
+    {
+      "name": "token_rotate_keep_zero",
+      "args": [
+        "token",
+        "rotate",
+        "--keep",
+        "0",
+        "--data-dir",
+        "\u003ctmp\u003e"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003ctoken\u003e\n",
+      "stderr": ""
+    },
+    {
+      "name": "token_rotate_keep_negative",
+      "args": [
+        "token",
+        "rotate",
+        "--keep=-1",
+        "--data-dir",
+        "\u003ctmp\u003e"
+      ],
+      "exit_code": 0,
+      "stdout": "\u003ctoken\u003e\n",
+      "stderr": ""
+    }
+  ]
+}

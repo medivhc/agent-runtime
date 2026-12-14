@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-cli contract-cli-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
+.PHONY: help build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
 
 help:
-	@echo "targets: build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-cli contract-cli-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
+	@echo "targets: build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -49,7 +49,20 @@ contract-cli:
 contract-cli-update:
 	UPDATE_CLI_EXIT_CONTRACT=1 $(GO) test ./cmd/agent-runtime -run TestP42ContractCLIExitSnapshot -count=1
 
-contract-snapshots: contract-surface contract-errors contract-cli
+# P43 boundary snapshots: the adjacent edges of the P42 error/exit contract.
+contract-errors-boundaries:
+	$(GO) test ./internal/api -run TestP43ContractErrorBoundarySnapshot -count=1
+
+contract-errors-boundaries-update:
+	UPDATE_ERROR_BOUNDARIES=1 $(GO) test ./internal/api -run TestP43ContractErrorBoundarySnapshot -count=1
+
+contract-cli-boundaries:
+	$(GO) test ./cmd/agent-runtime -run TestP43ContractCLIExitBoundarySnapshot -count=1
+
+contract-cli-boundaries-update:
+	UPDATE_CLI_BOUNDARIES=1 $(GO) test ./cmd/agent-runtime -run TestP43ContractCLIExitBoundarySnapshot -count=1
+
+contract-snapshots: contract-surface contract-errors contract-errors-boundaries contract-cli contract-cli-boundaries
 
 vet:
 	$(GO) vet ./...

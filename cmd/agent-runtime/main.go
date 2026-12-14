@@ -36,11 +36,17 @@ func main() {
 }
 
 // exitCode is the process exit-status contract: 0 for handled success, 1 for
-// any error returned by run. The error text is printed exactly once, prefixed
-// with "agent-runtime:", so scripts and service managers can treat every
-// non-zero status the same way while still matching the reported cause.
+// any error returned by run. An explicit help request (`serve -h`,
+// `run --help`, ...) surfaces as flag.ErrHelp after the subcommand has already
+// printed its usage; it is a request, not a failure, so it exits 0 without the
+// "agent-runtime:" error line. Every other error is printed exactly once,
+// prefixed with "agent-runtime:", so scripts and service managers can treat
+// every non-zero status the same way while still matching the reported cause.
 func exitCode(err error) int {
 	if err == nil {
+		return 0
+	}
+	if errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, "agent-runtime:", err)
