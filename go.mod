@@ -5,7 +5,7 @@ go 1.22
 require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/sys v0.22.0
-	medivhc/tracekit v0.2.0
+	medivhc/tracekit v0.5.0
 	modernc.org/sqlite v1.34.5
 )
 
@@ -24,4 +24,4 @@ require (
 // tracekit's module path has no domain, so it cannot be fetched directly.
 // Resolve the pinned release from its GitHub module instead of a sibling
 // checkout; this keeps a standalone clone buildable.
-replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0
+replace medivhc/tracekit => github.com/medivhc/tracekit v0.5.0
