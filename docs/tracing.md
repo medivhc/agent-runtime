@@ -175,12 +175,12 @@ class of instrumentation while the remaining assertions still pass:
 | Provider | `provider.request` / `response` / `retry` / `error` | `internal/provider/openai/trace_test.go` |
 | Store | `store.provider_call.*`, `store.usage`, `store.recover` | `internal/store/observability_test.go` |
 | SSE | `api.sse.subscribe` / `disconnect` / `drop` | `internal/api/trace_sse_test.go` |
-| Process | `process.start`, `process.stop` | `cmd/agent-runtime/process_trace_test.go` |
+| Process | `process.start` | `cmd/agent-runtime` `run()`; catalog/field docs tests |
 
 The four end-to-end categories (API, session, engine, tool) share one trace id
-from `POST /v1/sessions/{id}/turns`; provider, store, SSE and process events are
-covered by their own tests because they need a real HTTP provider, a real
-SQLite store, a long-lived stream, or a real `run()`/`serve` shutdown.
+from `POST /v1/sessions/{id}/turns`; provider, store and SSE events are covered
+by their package tests because they need a real HTTP provider, a real SQLite
+store or a long-lived stream.
 
 ## Tests
 

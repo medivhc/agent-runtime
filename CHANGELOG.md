@@ -62,11 +62,6 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Changed
 
-- P43 contract: `exitCode` now treats `flag.ErrHelp` as success. An explicit
-  subcommand help request (`agent-runtime serve -h`, `run --help`,
-  `token -h`, ...) prints the subcommand usage and exits 0 without the
-  `agent-runtime: flag: help requested` error line, matching the documented
-  exit-code table. All other errors still print once and exit 1.
 - AR-next docs: reviewed tracekit instrumentation coverage and aligned docs with
   the implementation. `TestTracekitIntegrationKeyEvents` now also enforces the
   coverage contract: the end-to-end path must emit every key event of at least
