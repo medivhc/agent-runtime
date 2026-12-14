@@ -279,9 +279,12 @@ grep -h '0x<trace-id>' /var/log/agent-runtime/tracekit-*.ndjson
 | 会话 / turn | `session.create`、`session.status`、`session.cancel`、`turn.enqueue`、`turn.finish` |
 | 引擎调度 / 恢复 | `engine.start`、`engine.worker.*`、`engine.turn.start`、`engine.cancel`、`engine.recover` |
 | 工具 | `tool.call`、`tool.result`、`tool.error`/`denied`/`cancelled`、`tool.limit` |
-| Provider / 存储 / 进程 | `provider.*`、`store.*`、`process.start`（分别由各自包测试覆盖） |
+| Provider / 存储 / 进程 | `provider.*`、`store.*`、`process.start`/`process.stop`（分别由各自包测试覆盖） |
 
-完整字段目录、级别约定与配置见 [`docs/tracing.md`](docs/tracing.md)；Prometheus 指标见
+进程优雅关闭（正常返回、命令失败、`serve` 收到 `SIGTERM`/`SIGINT`）都会在
+`tracing.Close()` 前落一条 `process.stop`，带 `command`/`version`/`commit`/`dur`。
+完整字段目录、级别约定与配置见 [`docs/tracing.md`](docs/tracing.md)，接入包说明见
+[`docs/TRACEKIT.md`](docs/TRACEKIT.md)；Prometheus 指标见
 [`docs/observability.md`](docs/observability.md)。
 
 ## 故障排查
