@@ -38,8 +38,9 @@
 - [ ] 排队 turn 在 worker 释放后自动继续，最终状态为 `completed`/`failed`
 - [ ] 取消 running + queued turn 不会泄漏 worker、配额槽或 SQLite 锁
 - [ ] 压测：多客户端并发提交，观察无死锁、无重复执行、无事件乱序
-- [ ] 长稳：在目标部署运行 `bench/soak/run.sh` ≥24h，无请求错误、审计链校验
-      通过，内存与 SQLite/WAL 增长样本归档（见 [`bench/soak/README.md`](../bench/soak/README.md)）
+- [ ] 长稳：目标部署按运维周期运行 ≥24h soak，无请求错误、工作区/审计链校验通过、
+      优雅退出，并归档报告与原始样本（默认入口见 §6，工具说明见
+      [`bench/soak/README.md`](../bench/soak/README.md)）
 
 ## 4. SSE 断点续传边界
 
@@ -67,8 +68,11 @@
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → SSE 断线重连 → audit，报告无失败项）
 - [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证与 SIGTERM 优雅退出）
-- [ ] 目标环境按运维周期执行长稳（如 `SOAK_TURNS=0 SOAK_DURATION=24h`）并归档
-      `out/soak*/soak-report.{json,md}`
+- [ ] 目标环境按运维周期执行 ≥24h 长稳并归档报告：
+      `SOAK_TURNS=0 SOAK_DURATION=24h SOAK_WORKERS=4 SOAK_SAMPLE_INTERVAL=1m SOAK_OUT=out/soak-24h bash scripts/soak-smoke.sh`
+      → `out/soak-24h/soak-report.{json,md}`；若使用回归集成入口
+      `bench/soak/run.sh`，同时归档 `$OUT/soak.json`（逐样本序列）与
+      `$OUT/soak-report.md`（分工与参数见 [`bench/soak/README.md`](../bench/soak/README.md)）
 - [ ] `make release-demo`（多客户端鉴权、配额、轮换与端到端 turn，输出与
       `examples/release-demo/expected-output.txt` 一致）
 - [ ] `make release` 生成所有目标平台归档、`SHA256SUMS`、`release.json`

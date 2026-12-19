@@ -199,10 +199,13 @@ SOAK_OUT=out/soak-24h bash scripts/soak-smoke.sh
 `SOAK_DURATION`）、`SOAK_DURATION`（默认 `15s`）、`SOAK_WORKERS`（默认 `2`）、
 `SOAK_TURNS_PER_SESSION`（默认 `5`）、`SOAK_DELAY`（默认 `5ms`）、
 `SOAK_SAMPLE_INTERVAL`（默认 `500ms`）、`SOAK_WARMUP`（默认 `1s`）、
-`SOAK_TOOLS`（默认 `1`）、`SOAK_MAX_RSS_MB`（512）、
-`SOAK_MAX_RSS_GROWTH_MB`（128）、`SOAK_MAX_WAL_MB`（64）、
-`SOAK_SHUTDOWN_TIMEOUT`（10s）、`SOAK_KEEP`（默认 `0`）。完整参数与报告字段见
-[`bench/soak/README.md`](../bench/soak/README.md)。
+`SOAK_TOOLS`（默认 `1`）、`SOAK_TURN_TIMEOUT`（默认 `30s`）、
+`SOAK_MAX_RSS_MB`（512）、`SOAK_MAX_RSS_GROWTH_MB`（128）、
+`SOAK_MAX_WAL_MB`（64）、`SOAK_SHUTDOWN_TIMEOUT`（10s）、
+`SOAK_KEEP`（默认 `0`）。完整参数与报告字段见
+[`bench/soak/README.md`](../bench/soak/README.md)。另一个回归集成补充入口为
+`bench/soak/run.sh`（`bench/regression -mode soak`，逐样本 RSS/fd/DB/WAL/SHM
+序列与可选增长阈值），两者的分工与参数也见该 README。
 
 退出码 `0` 且打印 `soak smoke: PASS` 才算通过；失败时看终端 `soak: FAIL ...` 与
 报告的 `checks`/`failures`。报告默认写到 `out/soak/`（已忽略），不读写

@@ -9,6 +9,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P49 soak docs/acceptance alignment: documented both black-box soak entry
+  points introduced by the two P48 parallel merges (`make soak` /
+  `scripts/soak-smoke.sh` → standalone `bench/soak`, and `bench/soak/run.sh`
+  → `bench/regression -mode soak`), fixed the GA checklist's ambiguous/stale
+  long-run references, listed the missing `SOAK_TURN_TIMEOUT`, moved
+  `bench/soak/run.sh`'s default output to ignored `out/soak-regression`, and
+  added `TestSoakDocsMatchEntrypoints` to keep documented soak flags,
+  wrapper environment variables and script env vars in lock-step with code.
+  Re-ran both bounded soaks on `main` `94fb47b` and recorded results in
+  [`docs/benchmarks.md`](docs/benchmarks.md) §19. No runtime changes.
 - P48 soak acceptance: added `bench/soak` (black-box endurance harness for a
   real `agent-runtime serve` binary + deterministic SSE mock) and
   `scripts/soak-smoke.sh` / `make soak`. It runs concurrent sessions/turns

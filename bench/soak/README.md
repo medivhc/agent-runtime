@@ -83,3 +83,56 @@ The harness is single-process, single-host and uses the deterministic mock
 provider, so it measures runtime resource behavior (memory, SQLite/WAL, audit
 chain, graceful shutdown) rather than real model latency or multi-instance
 deployments.
+
+## Alternative entry point: `bench/soak/run.sh` (`bench/regression -mode soak`)
+
+This directory also contains `run.sh`, a wrapper around
+[`bench/regression`](../regression)'s `-mode soak`. It drives continuous
+create + SSE turns in one server process and periodically samples Linux
+`/proc/<pid>/status` RSS, `/proc/<pid>/fd` counts and `agent.db`, `agent.db-wal`
+and `agent.db-shm`
+sizes, verifies `/v1/audit/verify` at the end, and optionally fails on RSS or
+total disk growth thresholds. Compared with the Go harness above, it keeps a
+per-sample resource series in JSON and does not check completed workspaces or
+SIGTERM shutdown, so the two are complementary:
+
+| entry point | recommended role | reports |
+|---|---|---|
+| `make soak` / `scripts/soak-smoke.sh` → `bench/soak` | default bounded GA smoke and long-run soak (turns, sessions, workspaces, health, audit, RSS/WAL, graceful shutdown) | `out/soak*/soak-report.{json,md}` (`schema: 1`) |
+| `bench/soak/run.sh` → `bench/regression -mode soak` | regression-integrated supplement for per-sample RSS/fd/DB/WAL/SHM curves and optional growth thresholds | `$OUT/soak.json` + `$OUT/soak-report.md` |
+
+```bash
+# 30s bounded smoke; default OUT is out/soak-regression (ignored by git)
+bench/soak/run.sh
+
+# 24h run with disk growth threshold and a 10s sampling cadence
+OUT=out/soak-regression-24h DURATION=24h WORKERS=2 DELAY_MS=50 \
+  CREATE_EVERY=50 SAMPLE_INTERVAL=10s \
+  MAX_RSS_GROWTH_MB=128 MAX_DB_GROWTH_MB=4096 bench/soak/run.sh
+
+# literal soak: reuse one session per worker instead of creating every N turns
+OUT=/tmp/soak-regression DURATION=8s WORKERS=4 CREATE_EVERY=0 bench/soak/run.sh
+```
+
+Environment variables:
+
+| variable | default | purpose |
+|---|---|---|
+| `OUT` | `<repo>/out/soak-regression` | output root (`bin/`, `soak.log`, `soak.json`, `soak-report.md`) |
+| `DURATION` | `30s` | continuous workload duration (Go duration syntax) |
+| `WORKERS` | `4` | concurrent worker loops (each opens SSE + submits a turn) |
+| `CREATE_EVERY` | `50` | create a fresh session every N turns; `0` reuses the first session |
+| `SAMPLE_INTERVAL` | `1s` | RSS/fd/SQLite sampling cadence |
+| `TIMEOUT` | `60s` | per-HTTP-operation timeout |
+| `DELTAS` / `DELAY_MS` / `FIRST_DELAY_MS` | `20` / `2` / `10` | mock provider stream size/timing; controls write rate and disk usage |
+| `SOAK_IDEMPOTENCY` | `none` | set `unique` to send a unique `Idempotency-Key` per session create |
+| `MAX_RSS_GROWTH_MB` / `MAX_DB_GROWTH_MB` | `0` (disabled) | fail when end-minus-start RSS or `agent.db`+WAL+SHM growth exceeds this MiB limit |
+| `MAX_CONCURRENT_SESSIONS` | `WORKERS` | GA profile `max_concurrent_sessions` cap |
+| `KEEP` | `0` | set `1` to keep the temporary agent data directory |
+| `SKIP_BUILD` | `0` | set `1` to reuse binaries already present under `$OUT/bin` |
+
+The wrapper exits nonzero on request errors, audit-chain verification failure,
+or an enabled growth threshold breach, after writing both reports. The 24h
+command above is only an example sizing: mock turns write SQLite rows at a rate
+that depends on `WORKERS`, `DELTAS` and `DELAY_MS`, so estimate disk capacity
+before a full-day run.
