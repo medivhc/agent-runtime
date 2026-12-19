@@ -11,9 +11,10 @@ import (
 )
 
 // registerMCPTools connects every configured stdio MCP server, lists its tools
-// and registers them in registry. Servers are started in deterministic name
-// order. The returned cleanup closes all child processes and is safe to call
-// even when registration fails.
+// and registers them (plus resource helper tools when the server advertises
+// resources) in registry. Servers are started in deterministic name order. The
+// returned cleanup closes all child processes and is safe to call even when
+// registration fails.
 func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.Registry) (func(), error) {
 	if cfg == nil || len(cfg.MCP) == 0 {
 		return func() {}, nil
@@ -53,6 +54,9 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 			return fail(fmt.Errorf("mcp server %q: list tools: %w", name, err))
 		}
 		if _, err := mcp.RegisterTools(registry, name, client, infos); err != nil {
+			return fail(fmt.Errorf("mcp server %q: %w", name, err))
+		}
+		if _, err := mcp.RegisterResources(registry, name, client); err != nil {
 			return fail(fmt.Errorf("mcp server %q: %w", name, err))
 		}
 	}

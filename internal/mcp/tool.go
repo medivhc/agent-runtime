@@ -143,8 +143,149 @@ func (t *Tool) Call(ctx context.Context, call tools.Call) (tools.Result, error) 
 	return out, nil
 }
 
-// Server returns the configured server name for this tool.
-func (t *Tool) Server() string { return t.server }
+// RegisterResources registers the two helper tools that expose a server's
+// resource capability to the model: mcp_<server>_list_resources (resources and
+// templates) and mcp_<server>_read_resource (URI read). Servers that do not
+// advertise resources return no names and add nothing. These names are
+// reserved for resource helpers; a collision with a remote tool fails startup.
+func RegisterResources(r *tools.Registry, server string, client *Client) ([]string, error) {
+	if r == nil {
+		return nil, errors.New("mcp: nil tool registry")
+	}
+	if client == nil {
+		return nil, errors.New("mcp: nil client")
+	}
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return nil, errors.New("mcp: server name is required")
+	}
+	if !client.SupportsResources() {
+		return nil, nil
+	}
+	list := &resourceListTool{
+		server: server,
+		name:   ToolName(server, "list_resources"),
+		client: client,
+	}
+	read := &resourceReadTool{
+		server: server,
+		name:   ToolName(server, "read_resource"),
+		client: client,
+	}
+	for _, name := range []string{list.name, read.name} {
+		if _, exists := r.Lookup(name); exists {
+			return nil, fmt.Errorf("mcp: register resource helper for server %q: %w: %q", server, tools.ErrDuplicateTool, name)
+		}
+	}
+	if err := r.Register(list); err != nil {
+		return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, "list_resources", list.name, err)
+	}
+	if err := r.Register(read); err != nil {
+		return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, "read_resource", read.name, err)
+	}
+	return []string{list.name, read.name}, nil
+}
+
+type resourceListing struct {
+	Resources         []Resource         `json:"resources"`
+	ResourceTemplates []ResourceTemplate `json:"resourceTemplates"`
+}
+
+type resourceReadOutput struct {
+	Contents []ResourceContent `json:"contents"`
+}
+
+type resourceListTool struct {
+	server string
+	name   string
+	client *Client
+}
+
+func (t *resourceListTool) Spec() domain.ToolSpec {
+	return domain.ToolSpec{
+		Name:        t.name,
+		Description: fmt.Sprintf("[MCP %s] List available resources and resource templates.", t.server),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+	}
+}
+
+func (t *resourceListTool) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
+	resources, err := t.client.ListResources(ctx)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: list resources from %s: %w", t.server, err)
+	}
+	templates, err := t.client.ListResourceTemplates(ctx)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: list resource templates from %s: %w", t.server, err)
+	}
+	if resources == nil {
+		resources = []Resource{}
+	}
+	if templates == nil {
+		templates = []ResourceTemplate{}
+	}
+	payload, err := json.Marshal(resourceListing{Resources: resources, ResourceTemplates: templates})
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: encode resources from %s: %w", t.server, err)
+	}
+	return tools.Result{
+		Content:    string(payload),
+		Structured: append(json.RawMessage(nil), payload...),
+		Meta:       map[string]string{tools.MetaOutcome: tools.OutcomeOK},
+	}, nil
+}
+
+type resourceReadTool struct {
+	server string
+	name   string
+	client *Client
+}
+
+func (t *resourceReadTool) Spec() domain.ToolSpec {
+	return domain.ToolSpec{
+		Name:        t.name,
+		Description: fmt.Sprintf("[MCP %s] Read an MCP resource by URI.", t.server),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"uri":{"type":"string","minLength":1}},"required":["uri"],"additionalProperties":false}`),
+	}
+}
+
+func (t *resourceReadTool) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
+	var args struct {
+		URI string `json:"uri"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return tools.Result{}, fmt.Errorf("invalid arguments: %w", err)
+	}
+	contents, err := t.client.ReadResource(ctx, args.URI)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: read resource %q from %s: %w", args.URI, t.server, err)
+	}
+	payload, err := json.Marshal(resourceReadOutput{Contents: contents})
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: encode resource %q from %s: %w", args.URI, t.server, err)
+	}
+	return tools.Result{
+		Content:    renderResourceContents(contents),
+		Structured: append(json.RawMessage(nil), payload...),
+		Meta:       map[string]string{tools.MetaOutcome: tools.OutcomeOK},
+	}, nil
+}
+
+func renderResourceContents(contents []ResourceContent) string {
+	parts := make([]string, 0, len(contents))
+	for _, content := range contents {
+		if content.Text != nil {
+			parts = append(parts, *content.Text)
+			continue
+		}
+		mime := content.MIMEType
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		parts = append(parts, fmt.Sprintf("[binary resource %s (%s), base64 length %d]\n%s", content.URI, mime, len(content.Blob), content.Blob))
+	}
+	return strings.Join(parts, "\n")
+}
 
 // RemoteName returns the original tool name advertised by the MCP server.
 func (t *Tool) RemoteName() string { return t.remoteName }

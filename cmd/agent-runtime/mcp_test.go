@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +39,7 @@ func TestMCPWiringHelper(t *testing.T) {
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
 					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}},
+					"capabilities":    map[string]any{"tools": map[string]any{}, "resources": map[string]any{}},
 					"serverInfo":      map[string]any{"name": "cmd-helper", "version": "1"},
 				},
 			})
@@ -59,6 +60,29 @@ func TestMCPWiringHelper(t *testing.T) {
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
 					"content": []any{map[string]any{"type": "text", "text": "pong"}},
+				},
+			})
+		case "resources/list":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"resources": []any{map[string]any{
+						"uri": "file:///demo.txt", "name": "demo.txt", "mimeType": "text/plain",
+					}},
+				},
+			})
+		case "resources/templates/list":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"resourceTemplates": []any{}},
+			})
+		case "resources/read":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"contents": []any{map[string]any{
+						"uri": "file:///demo.txt", "mimeType": "text/plain", "text": "demo resource",
+					}},
 				},
 			})
 		default:
@@ -98,8 +122,10 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		t.Fatalf("registerMCPTools: %v", err)
 	}
 	defer cleanup()
-	if _, ok := registry.Lookup("mcp_demo_ping"); !ok {
-		t.Fatal("mcp_demo_ping not registered")
+	for _, name := range []string{"mcp_demo_ping", "mcp_demo_list_resources", "mcp_demo_read_resource"} {
+		if _, ok := registry.Lookup(name); !ok {
+			t.Fatalf("%s not registered", name)
+		}
 	}
 	res := registry.Invoke(context.Background(), tools.Call{
 		ID:        "call_ping",
@@ -110,6 +136,24 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	if res.IsError || res.Content != "pong" {
 		t.Fatalf("ping result = %+v", res)
 	}
+	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_list_resources",
+		Name:      "mcp_demo_list_resources",
+		Arguments: json.RawMessage(`{}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{})
+	if res.IsError || !json.Valid([]byte(res.Content)) || !contains(res.Content, "file:///demo.txt") {
+		t.Fatalf("list resources result = %+v", res)
+	}
+	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_read_resource",
+		Name:      "mcp_demo_read_resource",
+		Arguments: json.RawMessage(`{"uri":"file:///demo.txt"}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{})
+	if res.IsError || res.Content != "demo resource" {
+		t.Fatalf("read resource result = %+v", res)
+	}
 
 	// A broken server command must fail startup and clean up earlier servers.
 	bad := config.Default()
@@ -118,4 +162,8 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	if _, err := registerMCPTools(context.Background(), bad, tools.NewRegistry(tools.NewJSONSchemaValidator())); err == nil {
 		t.Fatal("registerMCPTools with missing command succeeded")
 	}
+}
+
+func contains(s, substr string) bool {
+	return strings.Contains(s, substr)
 }
