@@ -59,6 +59,9 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 		if _, err := mcp.RegisterResources(registry, name, client); err != nil {
 			return fail(fmt.Errorf("mcp server %q: %w", name, err))
 		}
+		if _, err := mcp.RegisterPrompts(registry, name, client); err != nil {
+			return fail(fmt.Errorf("mcp server %q: %w", name, err))
+		}
 	}
 	return cleanup, nil
 }

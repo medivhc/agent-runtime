@@ -9,6 +9,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P56 MCP prompts support: extended the stdio MCP client with `prompts/list`
+  (paginated, deduplicated), `prompts/get` (string-argument validation, role/content
+  validation) and `SupportsPrompts` capability gating. Servers advertising the
+  prompts capability now get two reserved helper tools wired into `serve`/`run`:
+  `mcp_<server>_list_prompts` returns normalized prompt metadata and
+  `mcp_<server>_get_prompt` accepts `{"name":"...","arguments":{...}}`, renders
+  messages as `role: content` (text inline, image/audio metadata markers, embedded
+  resources as text or marked base64 blobs) and preserves the full structured
+  result. Added helper-process tests for pagination, capability gating, duplicate and
+  malformed-result validation, registry invocation and command wiring; updated
+  README, config, design docs and CHANGELOG.
 - P55 MCP-adapter acceptance/docs alignment: `examples/acceptance` gained an
   `ACCEPTANCE_MCP=1` mode backed by a local stdio MCP fixture
   (`examples/acceptance/mock-mcp` implementing `initialize`, `tools/list` and

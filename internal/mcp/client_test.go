@@ -68,7 +68,7 @@ func runHelperServer() {
 				replyErr(req.ID, -32000, "init refused")
 				continue
 			}
-			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}
+			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}}
 			switch mode {
 			case "no_tools":
 				caps = map[string]any{}
@@ -273,6 +273,101 @@ func runHelperServer() {
 			default:
 				replyErr(req.ID, -32002, "resource not found")
 			}
+		case "prompts/list":
+			var params struct {
+				Cursor string `json:"cursor"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			if mode == "loop_prompt_pagination" {
+				reply(req.ID, map[string]any{
+					"prompts":    []any{map[string]any{"name": "loop"}},
+					"nextCursor": "same",
+				})
+				continue
+			}
+			if mode == "duplicate_prompt" {
+				reply(req.ID, map[string]any{
+					"prompts": []any{
+						map[string]any{"name": "review"},
+						map[string]any{"name": "review"},
+					},
+				})
+				continue
+			}
+			switch params.Cursor {
+			case "":
+				reply(req.ID, map[string]any{
+					"prompts": []any{
+						map[string]any{
+							"name":        "review",
+							"title":       "Code Review",
+							"description": "Review a file",
+							"arguments": []any{
+								map[string]any{"name": "path", "description": "File path", "required": true},
+								map[string]any{"name": "tone", "description": "Review tone"},
+							},
+						},
+					},
+					"nextCursor": "prompt-2",
+				})
+			case "prompt-2":
+				reply(req.ID, map[string]any{
+					"prompts": []any{
+						map[string]any{"name": "media", "description": "Media prompt"},
+					},
+				})
+			default:
+				replyErr(req.ID, -32602, "unknown prompt cursor")
+			}
+		case "prompts/get":
+			var params struct {
+				Name      string            `json:"name"`
+				Arguments map[string]string `json:"arguments"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			switch params.Name {
+			case "review":
+				reply(req.ID, map[string]any{
+					"description": "Review a file",
+					"messages": []any{
+						map[string]any{"role": "user", "content": map[string]any{
+							"type": "text", "text": "Please review " + params.Arguments["path"] + " (" + params.Arguments["tone"] + ")",
+						}},
+						map[string]any{"role": "assistant", "content": map[string]any{
+							"type": "text", "text": "I will review.",
+						}},
+					},
+				})
+			case "media":
+				reply(req.ID, map[string]any{
+					"messages": []any{
+						map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": "look"}},
+						map[string]any{"role": "assistant", "content": map[string]any{
+							"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=",
+						}},
+						map[string]any{"role": "user", "content": map[string]any{
+							"type": "resource", "resource": map[string]any{
+								"uri": "file:///a.txt", "mimeType": "text/plain", "text": "embedded resource",
+							},
+						}},
+						map[string]any{"role": "assistant", "content": map[string]any{
+							"type": "resource", "resource": map[string]any{
+								"uri": "file:///b.bin", "mimeType": "application/octet-stream", "blob": "AAEC",
+							},
+						}},
+					},
+				})
+			case "empty":
+				reply(req.ID, map[string]any{"description": "Nothing here", "messages": []any{}})
+			case "missing":
+				reply(req.ID, map[string]any{"messages": []any{map[string]any{"role": "user"}}})
+			case "badrole":
+				reply(req.ID, map[string]any{"messages": []any{map[string]any{
+					"role": "", "content": map[string]any{"type": "text", "text": "x"},
+				}}})
+			default:
+				replyErr(req.ID, -32602, "unknown prompt")
+			}
 		default:
 			if len(req.ID) > 0 && string(req.ID) != "null" {
 				replyErr(req.ID, -32601, "method not found")
@@ -321,6 +416,9 @@ func TestConnectListAndCallTools(t *testing.T) {
 	}
 	if !c.SupportsResources() {
 		t.Fatal("SupportsResources = false, want true")
+	}
+	if !c.SupportsPrompts() {
+		t.Fatal("SupportsPrompts = false, want true")
 	}
 
 	tools, err := c.ListTools(context.Background())
@@ -408,6 +506,86 @@ func TestConnectListAndCallTools(t *testing.T) {
 	}
 	if len(contents) != 2 || contents[1].URI != "file:///multi" {
 		t.Fatalf("multi contents = %+v", contents)
+	}
+
+	prompts, err := c.ListPrompts(context.Background())
+	if err != nil {
+		t.Fatalf("ListPrompts: %v", err)
+	}
+	if len(prompts) != 2 || prompts[0].Name != "review" || prompts[0].Title != "Code Review" || len(prompts[0].Arguments) != 2 || !prompts[0].Arguments[0].Required {
+		t.Fatalf("prompts = %+v", prompts)
+	}
+	if prompts[1].Name != "media" {
+		t.Fatalf("second prompt = %+v", prompts[1])
+	}
+	prompt, err := c.GetPrompt(context.Background(), "review", map[string]string{"path": "main.go", "tone": "brief"})
+	if err != nil {
+		t.Fatalf("GetPrompt review: %v", err)
+	}
+	if prompt.Description != "Review a file" || len(prompt.Messages) != 2 || prompt.Messages[0].Role != "user" || !containsAll(string(prompt.Messages[0].Content), "Please review main.go", "brief") {
+		t.Fatalf("review prompt = %+v messages=%s", prompt, prompt.Messages[0].Content)
+	}
+}
+
+func TestPromptErrorsAndOptions(t *testing.T) {
+	toolsOnly, err := Connect(context.Background(), helperConfig(t, "tools_only", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect tools_only: %v", err)
+	}
+	defer toolsOnly.Close()
+	if toolsOnly.SupportsPrompts() {
+		t.Fatal("SupportsPrompts = true for tools-only server")
+	}
+	if prompts, err := toolsOnly.ListPrompts(context.Background()); err != nil || len(prompts) != 0 {
+		t.Fatalf("ListPrompts tools_only = %v, %v", prompts, err)
+	}
+	if _, err := toolsOnly.GetPrompt(context.Background(), "review", nil); err == nil || !containsAll(err.Error(), "does not advertise prompts") {
+		t.Fatalf("GetPrompt tools_only err = %v", err)
+	}
+
+	loop, err := Connect(context.Background(), helperConfig(t, "loop_prompt_pagination", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect loop_prompt_pagination: %v", err)
+	}
+	defer loop.Close()
+	if _, err := loop.ListPrompts(context.Background()); err == nil || !containsAll(err.Error(), "repeated", "cursor") {
+		t.Fatalf("loop ListPrompts err = %v, want repeated cursor", err)
+	}
+
+	dup, err := Connect(context.Background(), helperConfig(t, "duplicate_prompt", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect duplicate_prompt: %v", err)
+	}
+	defer dup.Close()
+	if _, err := dup.ListPrompts(context.Background()); err == nil || !containsAll(err.Error(), "duplicate", "review") {
+		t.Fatalf("duplicate ListPrompts err = %v", err)
+	}
+
+	c, err := Connect(context.Background(), helperConfig(t, "", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.GetPrompt(context.Background(), "  ", nil); err == nil || !containsAll(err.Error(), "prompt name is required") {
+		t.Fatalf("GetPrompt empty name err = %v", err)
+	}
+	if _, err := c.GetPrompt(context.Background(), "review", map[string]string{" ": "x"}); err == nil || !containsAll(err.Error(), "argument name is required") {
+		t.Fatalf("GetPrompt empty arg key err = %v", err)
+	}
+	if _, err := c.GetPrompt(context.Background(), "nope", nil); err == nil || !containsAll(err.Error(), "unknown prompt") {
+		t.Fatalf("GetPrompt unknown err = %v", err)
+	}
+	for name, want := range map[string]string{
+		"missing": "invalid content JSON",
+		"badrole": "empty role",
+	} {
+		if _, err := c.GetPrompt(context.Background(), name, nil); err == nil || !containsAll(err.Error(), want) {
+			t.Fatalf("GetPrompt %s err = %v, want %q", name, err, want)
+		}
+	}
+	empty, err := c.GetPrompt(context.Background(), "empty", nil)
+	if err != nil || empty.Description != "Nothing here" || empty.Messages == nil || len(empty.Messages) != 0 {
+		t.Fatalf("GetPrompt empty = %+v, %v", empty, err)
 	}
 }
 
@@ -550,6 +728,9 @@ func TestConnectFailuresAndOptions(t *testing.T) {
 	}
 	if noTools.SupportsResources() {
 		t.Fatal("SupportsResources = true for empty capabilities")
+	}
+	if noTools.SupportsPrompts() {
+		t.Fatal("SupportsPrompts = true for empty capabilities")
 	}
 	tools, err := noTools.ListTools(context.Background())
 	if err != nil || len(tools) != 0 {

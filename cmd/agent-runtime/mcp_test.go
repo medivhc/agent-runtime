@@ -39,7 +39,7 @@ func TestMCPWiringHelper(t *testing.T) {
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
 					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}, "resources": map[string]any{}},
+					"capabilities":    map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}},
 					"serverInfo":      map[string]any{"name": "cmd-helper", "version": "1"},
 				},
 			})
@@ -85,6 +85,24 @@ func TestMCPWiringHelper(t *testing.T) {
 					}},
 				},
 			})
+		case "prompts/list":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"prompts": []any{map[string]any{
+						"name": "demo-prompt", "description": "Demo prompt",
+					}},
+				},
+			})
+		case "prompts/get":
+			write(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{
+					"messages": []any{map[string]any{
+						"role": "user", "content": map[string]any{"type": "text", "text": "hello prompt"},
+					}},
+				},
+			})
 		default:
 			if len(req.ID) > 0 {
 				write(map[string]any{
@@ -122,7 +140,13 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		t.Fatalf("registerMCPTools: %v", err)
 	}
 	defer cleanup()
-	for _, name := range []string{"mcp_demo_ping", "mcp_demo_list_resources", "mcp_demo_read_resource"} {
+	for _, name := range []string{
+		"mcp_demo_ping",
+		"mcp_demo_list_resources",
+		"mcp_demo_read_resource",
+		"mcp_demo_list_prompts",
+		"mcp_demo_get_prompt",
+	} {
 		if _, ok := registry.Lookup(name); !ok {
 			t.Fatalf("%s not registered", name)
 		}
@@ -153,6 +177,24 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	}, tools.InvokeOptions{})
 	if res.IsError || res.Content != "demo resource" {
 		t.Fatalf("read resource result = %+v", res)
+	}
+	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_list_prompts",
+		Name:      "mcp_demo_list_prompts",
+		Arguments: json.RawMessage(`{}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{})
+	if res.IsError || !json.Valid([]byte(res.Content)) || !contains(res.Content, "demo-prompt") {
+		t.Fatalf("list prompts result = %+v", res)
+	}
+	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_get_prompt",
+		Name:      "mcp_demo_get_prompt",
+		Arguments: json.RawMessage(`{"name":"demo-prompt"}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{})
+	if res.IsError || res.Content != "user: hello prompt" {
+		t.Fatalf("get prompt result = %+v", res)
 	}
 
 	// A broken server command must fail startup and clean up earlier servers.
