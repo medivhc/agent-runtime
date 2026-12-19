@@ -67,20 +67,23 @@ RELEASE_GATE_FAST=1 bash scripts/release-gate.sh
 
 ## 4. tracekit 与 `go mod verify`
 
-`go.mod` 把 tracekit 固定到 `v0.2.0`，并通过
-`replace medivhc/tracekit => github.com/medivhc/tracekit v0.2.0` 解析。由于
+`go.mod` 当前把 tracekit 固定到 `v0.5.0`，并通过
+`replace medivhc/tracekit => github.com/medivhc/tracekit v0.5.0` 解析。由于
 `medivhc/tracekit` 的模块路径没有域名，`go mod verify` 会对这个重定向模块报
 `missing ziphash`，这是 Go 工具链的路径限制，不代表校验和错误。
 
-`modules` 阶段因此分两步：
+`modules` 阶段从 `go.mod` 动态读取 `require` / `replace` 的固定版本（并要求两者
+一致），因此升级 tracekit 时不需要改脚本。该阶段分两步：
 
 1. 临时复制 `go.mod`/`go.sum`，移除 tracekit 后执行 `go mod verify`，验证其余
    所有模块；
-2. 用 `go mod download -json github.com/medivhc/tracekit@v0.2.0` 取回 `Sum` 和
+2. 用 `go mod download -json github.com/medivhc/tracekit@<version>` 取回 `Sum` 和
    `GoModSum`，逐行比对仓库 `go.sum`。
 
 只有“其余模块校验通过 + tracekit 固定版本校验和匹配”才算通过。升级 tracekit
-时同时更新 `go.mod` 的 replace 版本、`go.sum` 和本节的版本说明。
+时同时更新 `go.mod` 的 `require`/`replace` 版本、`go.sum`、依赖说明，以及本文
+提到的当前版本号；`internal/docs` 的 `TestTracekitVersionConsistent` 会校验
+`go.mod` 与用户文档中的固定版本一致。
 
 ## 5. 报告字段
 
@@ -138,7 +141,7 @@ Markdown 报告是同一份数据的阅读版，可直接附到发布记录或 i
 | vet | pass | 2.9 s | `go vet ./...` |
 | test | pass | 7.5 s | `go test ./... -count=1` |
 | contract | pass | 2.4 s | 严格契约套件 |
-| modules | pass | 3.2 s | 其余模块 `go mod verify`；tracekit `v0.2.0` 校验和匹配；tidy 无 diff |
+| modules | pass | 3.2 s | 其余模块 `go mod verify`；tracekit `v0.2.0`（P25 当时版本，当前固定 `v0.5.0`）校验和匹配；tidy 无 diff |
 | quickstart | pass | 501 ms | `quickstart: PASS` |
 | acceptance | pass | 20.7 s | 12/12 checks，SSE 断线重连 3 条事件 |
 | demo | pass | 4.1 s | `RESULT: PASS (18 checks)`，`expected output: MATCH` |

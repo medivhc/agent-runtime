@@ -1,8 +1,9 @@
 # P44 · tracekit v0.5.0 升级评估
 
 > 基线：`origin/main` @ `2fa59ce`（独立 worktree 验证）
-> 当前依赖：`medivhc/tracekit v0.2.0`
+> 评估时依赖：`medivhc/tracekit v0.2.0`
 > 评估目标：`github.com/medivhc/tracekit v0.5.0`（tag 已存在）
+> 当前状态：P45 已升级到 `v0.5.0`（仅 `require`/`replace`/`go.sum` 与文档）
 
 ## 1. 结论
 
@@ -25,7 +26,8 @@
 +github.com/medivhc/tracekit v0.5.0/go.mod h1:kkNoCyC6s+8jd0xOfHbzmPC9YwE8psdJWcsWnoqeI2w=
 ```
 
-本次分支**不执行升级**，只保留评估结果；升级作为独立变更提交，便于回滚。
+P44 分支只保留评估结果；升级已在 P45 作为独立依赖变更落地
+（`require`/`replace`/`go.sum`），便于回滚。
 
 ## 2. 兼容性分析
 
