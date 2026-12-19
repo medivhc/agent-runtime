@@ -9,15 +9,21 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P54 MCP stdio tools adapter: added `internal/mcp` (newline-delimited JSON-RPC
-  2.0 client with `initialize` handshake, concurrent/paginated `tools/list` and
-  `tools/call`, per-request timeout, stderr diagnostics and clean child
-  shutdown) plus a `tools.Registry` adapter that registers remote tools as
-  `mcp_<server>_<tool>` with schema validation, text/structured content
-  flattening and normalized `mcp_tool_error` results. Added `mcp_servers`
-  config (`command`, `args`, `env`, `timeout`) wired into `serve` and `run`
-  with deterministic startup and cleanup on failure; updated config example,
-  README, config and design docs and added subprocess-backed tests.
+- P54 data-retention/gc acceptance/docs alignment: `examples/acceptance` now always
+  runs an offline `gc` phase after gracefully stopping `serve`. A new
+  `examples/acceptance/gc-check` helper drives the real `agent-runtime gc --config`
+  CLI in `--dry-run --json` and real modes against the acceptance SQLite database,
+  seeding an aged session, a recent protected session, expired complete/pending
+  idempotency keys, a fresh key and a credential lease. It appends 5 checks
+  (`gc.dry_run`, `gc.session_purge`, `gc.idempotency`, `gc.compliance_retention`,
+  `gc.audit_chain`) covering read-only dry-run, cascade purge of the 5 child tables,
+  protected-session retention, idempotency cleanup, permanent retention of
+  `audit_events`/`credential_leases` with `session.delete`/`gc.run` details, and
+  post-gc audit hash-chain verification. Current acceptance counts are default
+  24/24, sandbox 27/27, credential mode 30/30. Added
+  `TestDataRetentionGCDocsAndAcceptance`, synced acceptance/recovery/GA/product docs
+  and refreshed soak (12/12) plus 20-sample benchmark evidence on `051c2fc`
+  (docs/benchmarks.md §25, docs/product-acceptance.md §14). No runtime changes.
 - P53 credential-proxy acceptance/docs alignment: `examples/acceptance` gained an
   `ACCEPTANCE_CREDENTIALS=1` mode backed by `examples/acceptance/mock-cred` (local
   fake nexus vault implementing `GetSecret`/loopback-token/Connect-version checks

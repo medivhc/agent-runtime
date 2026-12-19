@@ -1,19 +1,21 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
 > P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`，
-> P52 `p52-par-bench-soak` / `p52-par-acceptance`
+> P52 `p52-par-bench-soak` / `p52-par-acceptance`，P53 `p53-par-acceptance`，
+> P54 `p54-par-acceptance`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
 > P37 被测 `52aa5b3`（P36 合入点），对照仍为 `4eed4c4`；
 > P41 被测 `828cac2`（P40 合入点），对照为 P37 分支 `0d1cf50` 构建的二进制；
-> P52 被测 `6f2202d`（P51 合入点）；P52 验收/文档对 `1e15b63`（P51 加固 + P52 二轮合入点）
+> P52 被测 `6f2202d`（P51 合入点）；P52 验收/文档对 `1e15b63`（P51 加固 + P52 二轮合入点）；
+> P53 凭据代理验收对 `81b27bd`；P54 数据保留/`gc` 验收对 `051c2fc`（P53 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
@@ -31,7 +33,8 @@
 > P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17；P48 长稳压测工具与
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
 > 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21；P52 基准与
-> soak 二轮复测见 §22。
+> soak 二轮复测见 §22；P52 I2 加固验收、P53 凭据代理验收、P54 数据保留/`gc`
+> 验收与各轮基准刷新见 §23/§24/§25。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1917,8 +1920,63 @@ P52 凭据代理已进入黑盒验收：`ACCEPTANCE_CREDENTIALS=1` 模式下
 [`docs/product-acceptance.md`](./product-acceptance.md) §13；共享主机绝对值不替代
 低负载同窗口 A/B 回归判定。
 
-## 25. 变更记录
+## 25. P54：数据保留/离线 `gc` 验收与最新 main 基准/soak 同步（2026-12-19）
 
+> 分支：`p54-par-acceptance` · 基线：`origin/main` `051c2fc`（含 P53 离线 `gc` 与凭据
+> 代理验收）· 范围：把 P53 数据保留/`gc` 纳入黑盒验收矩阵，补验收用例、文档与
+> 一致性测试，串行刷新验收、soak 与基准证据，不修改运行时。
+
+P53 的离线数据保留命令已进入 `examples/acceptance` 默认流程：在线阶段结束后先优雅
+停止 `serve`（`gc` 必须离线执行，避免运行中的审计 logger 缓存旧链头），再由
+`examples/acceptance/gc-check` 对同一真实 SQLite 调用真实 `agent-runtime gc --config`
+CLI，分别执行 `--session-retention 24h --dry-run --json` 与
+`--session-retention 24h --json`。新增 5 项检查：
+
+- `gc.dry_run`：报告待删会话、5 类子表计数与 2 条过期幂等键，且不删除行/不写审计；
+- `gc.session_purge`：删除过期验收会话并级联 5 类子表，受保护的新会话保留；
+- `gc.idempotency`：过期 complete/pending 幂等键删除、未过期键保留；
+- `gc.compliance_retention`：`audit_events` 与 `credential_leases` 永久保留，
+  `session.delete`/`gc.run` 审计含 retention/cutoff 与保留标志；
+- `gc.audit_chain`：`gc` 追加事件后审计哈希链仍可验证（检查条数 +2）。
+
+当前验收计数：默认 **24/24 checks**、沙箱 **27/27 checks**、凭据代理 **30/30 checks**
+（三种模式均含 5 项 `gc.*`）。本轮在 `051c2fc` 上串行执行（无同机自建并发任务；
+共享开发机负载较高，`/proc/loadavg` 约 23.7–29.1，绝对值仅作有界窗口记录）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 18819/18820） | **PASS 24/24**；7 项 I2 + 5 项 `gc.*` 全过；`gc` 删除 1 会话（turns=1 messages=4 provider_calls=2）、清理 2 过期幂等键、audit 19→21、1 条 lease 保留、hash chain 21 条 ok |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 18919/18920） | **PASS 27/27**；沙箱三项 + 5 项 `gc.*`；级联 messages=8/provider_calls=4，audit 23→25、hash chain 25 条 ok |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 19019/19020，vault/target 19021/19022） | **PASS 30/30**；6 项凭据检查 + 5 项 `gc.*`；audit 35→37、2 条真实 credential lease 保留、秘密值不外泄 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p54-soak make soak` | **PASS 12/12**；60 turns / 12 sessions；`standard_endpoints` PASS；RSS 15.9→52.2 MiB（增长 36.3 MiB），WAL max 16.1 MiB，health 10/0，audit `ok=true`，SIGTERM 103.4 ms；`load_avg` 25.51/12.81/6.21 → 25.15/12.95/6.29 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p54-refresh bench/regression/refresh.sh` | **完成 20 样本**；`cold_start 153.372 ms`、`dispatch 1.159 ms`、`context_assembly 1.254 ms`；`load_avg` startup 23.7/12.85/6.3、dispatch 28.43/14.51/6.95 |
+
+本轮基准刷新结果（`cold_start` 单次 max 3130.799 ms 为高负载尖峰，min 91.574 ms；
+绝对值不替代低负载同窗口 A/B 回归判定）：
+
+| 指标 | P54 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 153.372 ms | 91.574 | 3130.799 | 20 |
+| `dispatch` | 1.159 ms | 1.049 | 2.083 | 20 |
+| `context_assembly` | 1.254 ms | 0.760 | 2.303 | 20 |
+
+本轮验收运行使用独立 `AGENT_TRACE_DIR`，避免共享 `./out` 历史 trace 段影响
+`/api/trace/tail` 的 1 MiB 截断边界；`gc` 属离线维护命令，不进入 TTFT/流式吞吐
+主基准，其正确性由上述黑盒验收与 `cmd/agent-runtime/gc_test.go`、
+`internal/store/gc_test.go` 覆盖。完整验收矩阵与 `gc` 语义见
+[`docs/product-acceptance.md`](./product-acceptance.md) §14 与
+[`docs/recovery.md`](./recovery.md) §3。
+
+## 26. 变更记录
+
+- **P54 验收/文档（2026-12-19）**：在 `051c2fc` 上把 P53 数据保留/离线 `gc` 纳入
+  `examples/acceptance` 默认流程（停止 `serve` 后由 `gc-check` 驱动真实 `gc` CLI，
+  新增 `gc.dry_run`、`gc.session_purge`、`gc.idempotency`、`gc.compliance_retention`、
+  `gc.audit_chain` 5 项检查，默认 24/24、沙箱 27/27、凭据代理 30/30），并新增
+  `TestDataRetentionGCDocsAndAcceptance`；串行复跑验收、`make soak`（12/12）与
+  20 样本 `refresh.sh`（`cold_start 153.372 ms`、`dispatch 1.159 ms`、
+  `context_assembly 1.254 ms`，load 约 23.7–29.1），记录于本节与
+  `docs/product-acceptance.md` §14；不修改运行时。
 - **P53 验收/文档（2026-12-19）**：在 `81b27bd` 上把 P52 credential proxy 纳入
   `examples/acceptance`（`ACCEPTANCE_CREDENTIALS=1`，本地假 nexus vault + 受保护
   HTTP 目标，新增 6 项凭据检查，默认 19/19、沙箱 22/22、凭据代理 25/25），并新增

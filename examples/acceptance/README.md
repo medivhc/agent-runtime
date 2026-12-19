@@ -6,8 +6,10 @@
 公开标准接口 `GET /healthz`、`GET /version`、`GET /metrics?format=json` 与
 `GET /api/trace/tail?lines=5`；P52 起按 P51 加固契约补齐缓存/嗅探响应头、统一
 405 语义、metrics 格式别名和 trace tail 输入/NDJSON 校验；P53 起新增凭据代理
-场景，校验运行时注入请求头、越权/未知凭据/内网目标拒绝、lease 审计与秘密不外泄。
-脚本不需要 API key 或外网。
+场景，校验运行时注入请求头、越权/未知凭据/内网目标拒绝、lease 审计与秘密不外泄；
+P54 起在线阶段结束时优雅停止 `serve`，再以离线 `agent-runtime gc` 校验数据保留与
+删除语义（dry-run 只读、会话级联删除、过期幂等键清理、审计与凭据 lease 永久保留、
+审计哈希链仍可验证）。脚本不需要 API key 或外网。
 
 ## 运行
 
@@ -63,7 +65,8 @@ ACCEPTANCE_SANDBOX=1 make acceptance
 
 P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 `standard.metrics_aliases`、`standard.trace_validation` 3 项加固契约检查，因此当前
-默认（关闭沙箱）是 19 项检查、沙箱运行是 22 项；P11 历史记录见
+默认（关闭沙箱）是 24 项检查、沙箱运行是 27 项（均含 5 项数据保留/`gc` 检查）；
+P11 历史记录见
 [`docs/sandbox-acceptance.md`](../../docs/sandbox-acceptance.md)。
 
 ## 凭据代理模式（P53）
@@ -81,8 +84,8 @@ P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 `http_request GET 127.0.0.1 /v1/allowed`，显式 `allow_private_ip=true`）。场景依次
 执行 `write_file`、一次允许的 `http_request`、一次越权路径请求、一次未知凭据
 请求、一次未带凭据访问 loopback 的请求。`ACCEPTANCE_CREDENTIALS=1` 与
-`ACCEPTANCE_SANDBOX=1` 互斥（mock 只能选一个场景）；当前共 25 项检查
-（19 项基线 + 6 项凭据代理）：
+`ACCEPTANCE_SANDBOX=1` 互斥（mock 只能选一个场景）；当前共 30 项检查
+（19 项基线 + 6 项凭据代理 + 5 项数据保留/`gc`；沙箱模式为 27 项）：
 
 | 检查 | 覆盖契约 |
 |---|---|
@@ -95,6 +98,32 @@ P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 
 脚本结束时还会在 server/mock/vault 日志与 JSON/Markdown 报告中 grep 测试秘密值，
 命中即失败；报告本身不记录秘密值。
+
+## 数据保留与离线 `gc` 验收（P54）
+
+在线阶段结束后，脚本先向 `serve` 发送 `SIGTERM` 并等待退出（`gc` 是离线命令；
+运行中的审计 logger 缓存哈希链头，必须避免并发写入），再由
+`examples/acceptance/gc-check` 对同一个真实 SQLite 执行离线验收：
+
+- 把在线验收创建的会话 `updated_at` 调整到 72 小时前，并插入一个 24 小时内的
+  受保护会话、两条过期幂等键（complete + pending）、一条未过期幂等键和一条
+  凭据 lease（凭据模式使用真实 lease；其余模式补一条合规记录）；
+- 通过真实 `agent-runtime gc` CLI 以 `--config`（不传 `--data-dir`）分别运行
+  `--session-retention 24h --dry-run --json` 和 `--session-retention 24h --json`；
+- 校验 JSON 报告字段、SQLite 行状态、级联子表计数、审计事件和哈希链。
+
+当前默认共 **24 项**检查、沙箱 **27 项**、凭据代理 **30 项**；P54 新增的 5 项为：
+
+| 检查 | 覆盖契约 |
+|---|---|
+| `gc.dry_run` | dry-run 报告 1 个待删会话及 turns/messages/tool_calls/sandbox_runs/provider_calls 计数与 2 条过期幂等键；会话/子表/幂等键/audit/lease 均无变化，不写审计 |
+| `gc.session_purge` | 实际运行只删除过期的验收会话并按外键级联清理 5 类子表；未过期的受保护会话保留 |
+| `gc.idempotency` | 过期 complete/pending 幂等键被删除，未过期键保留 |
+| `gc.compliance_retention` | `audit_events` 与 `credential_leases` 不裁剪；追加 `session.delete`（含 retention/cutoff 与子行计数）和 `gc.run`（`audit_events_retained=true`、`credential_leases_retained=true`）审计 |
+| `gc.audit_chain` | `gc` 追加事件后重新校验审计哈希链，`ok=true` 且检查条数为原条数 + 2 |
+
+详细语义见 [`docs/recovery.md`](../../docs/recovery.md) §3 与
+[`docs/config.md`](../../docs/config.md) 的 `gc` 小节。
 
 保留临时目录（SQLite、日志、工作区）便于排障：
 
@@ -112,7 +141,7 @@ out/acceptance/acceptance-report.md
 报告包含：
 
 - 构建元数据（version / commit / build_date / schema_version）
-- `Sandbox` / `Credential proxy` 模式标记
+- `Sandbox` / `Credential proxy` / `Data retention / gc` 模式标记
 - session 与 turn id
 - SSE 首个事件 id、断线前事件数、重连回放事件数、重建文本
 - 检查表：`/v1/healthz`、`/v1/version`、I2 标准接口（`standard.healthz`、
@@ -121,7 +150,9 @@ out/acceptance/acceptance-report.md
   session、turn、SSE 首 delta、断线、完成、重连、消息落盘、工作区文件、审计动作、
   审计哈希链；凭据代理模式另含 `credential.inject`、`credential.scope_denied`、
   `credential.lease_denied`、`credential.private_target_denied`、
-  `credential.audit`、`credential.secret_safe`
+  `credential.audit`、`credential.secret_safe`；离线阶段追加
+  `gc.dry_run`、`gc.session_purge`、`gc.idempotency`、
+  `gc.compliance_retention`、`gc.audit_chain`
 
 失败时脚本退出码非 0，并打印 server/mock 日志尾部；报告仍会尽量写出。
 
@@ -133,6 +164,7 @@ examples/acceptance/run.sh
   ├─ go build ./examples/demo/mock-openai
   ├─ go build ./examples/acceptance/mock-cred（ACCEPTANCE_CREDENTIALS=1）
   ├─ go build ./examples/acceptance/client
+  ├─ go build ./examples/acceptance/gc-check
   ├─ mock-cred -vault-addr ... -target-addr ... -vault-home ...（凭据模式）
   ├─ mock-openai -delay 1500ms
   ├─ agent-runtime serve --config ...
@@ -156,6 +188,11 @@ examples/acceptance/run.sh
        ├─ 读取工作区 hello.txt
        ├─ GET /v1/sessions/{id}/audit
        ├─ GET /v1/audit/verify
-       └─ 凭据模式：http_request allowed/forbidden/missing/private 目标与
-          vault/target 统计、lease/use/deny 审计、秘密值不外泄检查
+       ├─ 凭据模式：http_request allowed/forbidden/missing/private 目标与
+       │  vault/target 统计、lease/use/deny 审计、秘密值不外泄检查
+       └─ SIGTERM 停止 serve（等待退出）
+            └─ gc-check
+                 ├─ agent-runtime gc --config ... --session-retention 24h --dry-run --json
+                 ├─ agent-runtime gc --config ... --session-retention 24h --json
+                 └─ SQLite 行/级联/保留/幂等键 + audit hash chain 校验
 ```
