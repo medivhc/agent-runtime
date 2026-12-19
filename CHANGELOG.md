@@ -9,6 +9,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P48 long-run stability tooling: added [`bench/soak`](bench/soak/README.md)
+  and the `bench/regression -mode soak` workload. A single server process runs
+  continuous session-create + SSE turn traffic while periodically sampling
+  process RSS, open fds and `agent.db`/WAL/SHM sizes, verifies the audit chain
+  at the end, renders `soak-report.md` plus raw samples in `soak.json`, and
+  exits nonzero on request errors, audit failure or optional growth
+  thresholds. Added unit tests for sampling/aggregation/verdict/report output.
+  Documented the 24h runbook, disk sizing and the 10s smoke baseline in
+  [`docs/benchmarks.md`](docs/benchmarks.md) §18 and updated the product
+  acceptance risk table and GA checklist accordingly (full 24h soak remains a
+  target-deployment task).
 - P47-par release/doc acceptance hardening: `scripts/release-gate.sh` now
   derives the pinned tracekit version from `go.mod` (requiring `require` and
   `replace` to match) instead of hard-coding `v0.2.0`, so the `modules` stage

@@ -73,12 +73,19 @@ type options struct {
 	keep          bool
 	quiet         bool
 	reuseDir      string
+	duration      time.Duration
+	workers       int
+	createEvery   int
+	sampleEvery   time.Duration
+	markdownOut   string
+	maxRSSGrowth  float64
+	maxDBGrowth   float64
 }
 
 func main() {
 	var o options
 	flag.StringVar(&o.bin, "bin", "", "path to the agent-runtime binary under test")
-	flag.StringVar(&o.mode, "mode", "stream", "create | idem | stream | cancel | startup | dispatch")
+	flag.StringVar(&o.mode, "mode", "stream", "create | idem | stream | cancel | startup | dispatch | soak")
 	flag.IntVar(&o.sessions, "sessions", 8, "create: sessions to create; stream: concurrent sessions")
 	flag.IntVar(&o.concurrency, "concurrency", 0, "create: parallel creators (0 = sessions)")
 	flag.IntVar(&o.deltas, "deltas", 20, "mock provider text deltas per turn")
@@ -97,6 +104,13 @@ func main() {
 	flag.BoolVar(&o.keep, "keep", false, "keep temporary data directories")
 	flag.BoolVar(&o.quiet, "quiet", false, "only print the final summary")
 	flag.StringVar(&o.reuseDir, "reuse-dir", "", "reuse one data directory across trials (startup: warm database)")
+	flag.DurationVar(&o.duration, "duration", 30*time.Second, "soak: continuous workload duration")
+	flag.IntVar(&o.workers, "workers", 4, "soak: concurrent workers")
+	flag.IntVar(&o.createEvery, "soak-create-every", 50, "soak: create a new session every N turns (0 = reuse the first session; 1 = every turn)")
+	flag.DurationVar(&o.sampleEvery, "sample-interval", time.Second, "soak: resource sampling interval")
+	flag.StringVar(&o.markdownOut, "markdown-out", "", "soak: write Markdown report here")
+	flag.Float64Var(&o.maxRSSGrowth, "max-rss-growth-mb", 0, "soak: fail if RSS growth exceeds this many MiB (0 disables)")
+	flag.Float64Var(&o.maxDBGrowth, "max-db-growth-mb", 0, "soak: fail if agent.db+WAL+SHM growth exceeds this many MiB (0 disables)")
 	flag.Parse()
 
 	if o.bin == "" {
@@ -105,8 +119,26 @@ func main() {
 	if o.sessions <= 0 {
 		fatalf("-sessions must be > 0")
 	}
-	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" && o.mode != "startup" && o.mode != "cancel" && o.mode != "dispatch" {
+	if o.mode != "create" && o.mode != "stream" && o.mode != "idem" && o.mode != "startup" && o.mode != "cancel" && o.mode != "dispatch" && o.mode != "soak" {
 		fatalf("unknown -mode %q", o.mode)
+	}
+	if o.mode == "soak" {
+		o.trials = 1
+		if o.duration <= 0 {
+			fatalf("-duration must be > 0")
+		}
+		if o.workers <= 0 {
+			fatalf("-workers must be > 0")
+		}
+		if o.createEvery < 0 {
+			fatalf("-soak-create-every must be >= 0")
+		}
+		if o.sampleEvery <= 0 {
+			fatalf("-sample-interval must be > 0")
+		}
+		if o.maxRSSGrowth < 0 || o.maxDBGrowth < 0 {
+			fatalf("growth thresholds must be >= 0")
+		}
 	}
 	if o.capMode != "legacy" && o.capMode != "ga" {
 		fatalf("-cap-mode must be legacy or ga")
@@ -126,6 +158,16 @@ func main() {
 	if o.jsonOut != "" {
 		if err := writeJSON(o.jsonOut, agg); err != nil {
 			fatalf("write %s: %v", o.jsonOut, err)
+		}
+	}
+	if o.mode == "soak" {
+		if o.markdownOut != "" {
+			if err := writeSoakMarkdown(o.markdownOut, agg); err != nil {
+				fatalf("write %s: %v", o.markdownOut, err)
+			}
+		}
+		if failures := soakFailures(agg); len(failures) > 0 {
+			fatalf("soak FAILED: %s", strings.Join(failures, "; "))
 		}
 	}
 }
@@ -155,6 +197,12 @@ func run(o options) *Aggregate {
 			"per_client_requests":     o.perClientReqs,
 			"idem_mode":               o.idemMode,
 			"idempotency":             o.idempotency,
+			"duration_s":              o.duration.Seconds(),
+			"workers":                 o.workers,
+			"soak_create_every":       o.createEvery,
+			"sample_interval_ms":      o.sampleEvery.Milliseconds(),
+			"max_rss_growth_mb":       o.maxRSSGrowth,
+			"max_db_growth_mb":        o.maxDBGrowth,
 		},
 		Metrics: make(map[string]Stats),
 	}
@@ -234,6 +282,27 @@ func runTrial(o options, n int) (*trialOutcome, error) {
 		}, nil
 	}
 	defer agent.stop()
+
+	if o.mode == "soak" {
+		td, soak, err := runSoak(o, agent, n)
+		if err != nil {
+			return nil, err
+		}
+		return &trialOutcome{
+			result: trialResult{
+				Trial:        n,
+				WallMS:       float64(td.wall) / float64(time.Millisecond),
+				Ops:          td.ops,
+				Throughput:   td.throughput(),
+				Errors:       td.errors,
+				ErrorSamples: append([]string(nil), td.samples...),
+				Metrics:      td.stats(),
+				Details:      td.counterValues(),
+				Soak:         soak,
+			},
+			errors: td.errors,
+		}, nil
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), o.timeout)
 	defer cancel()
@@ -598,14 +667,15 @@ func (w *streamWorker) run(ctx context.Context, td *trialData) {
 }
 
 type streamTracker struct {
-	mu      sync.Mutex
-	submit  time.Time
-	running *time.Duration
-	first   *time.Duration
-	total   *time.Duration
-	err     error
-	once    sync.Once
-	done    chan struct{}
+	mu           sync.Mutex
+	submit       time.Time
+	running      *time.Duration
+	first        *time.Duration
+	total        *time.Duration
+	finishStatus string
+	err          error
+	once         sync.Once
+	done         chan struct{}
 }
 
 func newStreamTracker() *streamTracker {
@@ -649,6 +719,12 @@ func (t *streamTracker) event(name, data string, at time.Time) {
 		if t.total == nil {
 			d := at.Sub(t.submit)
 			t.total = &d
+			var payload struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(data), &payload) == nil {
+				t.finishStatus = payload.Status
+			}
 			t.once.Do(func() { close(t.done) })
 		}
 	}
@@ -689,6 +765,12 @@ func (t *streamTracker) result() (ttft, total time.Duration, err error) {
 		total = *t.total
 	}
 	return ttft, total, err
+}
+
+func (t *streamTracker) finalStatus() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.finishStatus
 }
 
 func readSSE(r io.Reader, t *streamTracker) {
@@ -1227,6 +1309,12 @@ func (t *trialData) setCounter(name string, v int) {
 	t.mu.Unlock()
 }
 
+func (t *trialData) incCounter(name string) {
+	t.mu.Lock()
+	t.counters[name]++
+	t.mu.Unlock()
+}
+
 func (t *trialData) counterValues() map[string]float64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -1286,6 +1374,7 @@ type trialResult struct {
 	ErrorSamples []string           `json:"error_samples,omitempty"`
 	Metrics      map[string]Stats   `json:"metrics"`
 	Details      map[string]float64 `json:"details,omitempty"`
+	Soak         *soakDetails       `json:"soak,omitempty"`
 }
 
 type Aggregate struct {
@@ -1423,6 +1512,9 @@ func printAggregate(a *Aggregate) {
 	t := a.Throughput
 	fmt.Printf("  %-10s p50=%8.2f  p90=%8.2f  p95=%8.2f  min=%8.2f  max=%8.2f  (ops/s)\n",
 		"throughput", t.P50, t.P90, t.P95, t.Min, t.Max)
+	if len(a.Trials) > 0 && a.Trials[0].Soak != nil {
+		printSoakSummary(a.Trials[0].Soak)
+	}
 	if a.TotalErrors > 0 && len(a.Trials) > 0 {
 		for _, s := range a.Trials[0].ErrorSamples {
 			fmt.Printf("  error: %s\n", s)
