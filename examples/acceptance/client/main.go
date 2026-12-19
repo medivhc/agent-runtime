@@ -792,6 +792,30 @@ func run(opts options) (*report, error) {
 			}
 		}
 		ok("mcp.prompt_get", "mcp_acceptance_get_prompt rendered review args and media image/embedded resource markers")
+
+		mutateRaw := toolContent["call_mcp_mutate"]
+		if strings.TrimSpace(mutateRaw) != "catalog mutated" {
+			return fail("mcp.list_changed",
+				fmt.Errorf("mcp_acceptance_mutate result = %q, want catalog mutated", strings.TrimSpace(mutateRaw)), mutateRaw)
+		}
+		freshRaw := toolContent["call_mcp_fresh"]
+		if strings.TrimSpace(freshRaw) != "fresh ok" {
+			return fail("mcp.list_changed",
+				fmt.Errorf("mcp_acceptance_fresh result = %q, want fresh ok after list_changed refresh", strings.TrimSpace(freshRaw)), freshRaw)
+		}
+		afterRaw := toolContent["call_mcp_list_resources_after"]
+		if !strings.Contains(afterRaw, "acceptance://greeting") || !strings.Contains(afterRaw, "acceptance://{name}") {
+			return fail("mcp.list_changed",
+				errors.New("list_resources helper lost entries after catalog refresh"), afterRaw)
+		}
+		ok("mcp.list_changed", "notifications/tools/list_changed refresh added mcp_acceptance_fresh and preserved resource helpers")
+
+		mutateAgainRaw := toolContent["call_mcp_mutate_again"]
+		if !strings.Contains(mutateAgainRaw, `"unknown_tool"`) || !strings.Contains(mutateAgainRaw, "not registered") {
+			return fail("mcp.catalog_replace",
+				fmt.Errorf("removed mcp_acceptance_mutate result = %q, want unknown_tool/not registered", strings.TrimSpace(mutateAgainRaw)), mutateAgainRaw)
+		}
+		ok("mcp.catalog_replace", "atomic catalog swap removed mcp_acceptance_mutate; call rejected with unknown_tool")
 	}
 
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
@@ -849,7 +873,7 @@ func run(opts options) (*report, error) {
 
 	if opts.mcp {
 		startOK := make(map[string]bool)
-		finish := make(map[string]string)
+		finish := make(map[string]map[string]bool)
 		for _, ev := range auditEvents {
 			if ev.Action != "tool.start" && ev.Action != "tool.finish" {
 				continue
@@ -857,7 +881,8 @@ func run(opts options) (*report, error) {
 			switch ev.Target {
 			case "mcp_acceptance_ping", "mcp_acceptance_fail",
 				"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
-				"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt":
+				"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+				"mcp_acceptance_mutate", "mcp_acceptance_fresh":
 			default:
 				continue
 			}
@@ -867,35 +892,44 @@ func run(opts options) (*report, error) {
 					startOK[ev.Target] = true
 				}
 			case "tool.finish":
-				finish[ev.Target] = ev.Outcome
+				if finish[ev.Target] == nil {
+					finish[ev.Target] = map[string]bool{}
+				}
+				finish[ev.Target][ev.Outcome] = true
 			}
 		}
-		// P56 audited 4 MCP tools; P57 adds the two prompt helpers (6 MCP tools).
+		// P56 audited 4 MCP tools; P57 audited 6 MCP tools; P58 adds mutate/fresh
+		// (8 MCP tools, with mutate finished ok then error after removal).
 		names := []string{
 			"mcp_acceptance_ping", "mcp_acceptance_fail",
 			"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
 			"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+			"mcp_acceptance_mutate", "mcp_acceptance_fresh",
 		}
 		for _, name := range names {
 			if !startOK[name] {
 				return fail("mcp.audit", fmt.Errorf("missing ok tool.start for %s", name), "")
 			}
 		}
-		wantOutcome := map[string]string{
-			"mcp_acceptance_ping":           "ok",
-			"mcp_acceptance_fail":           "error",
-			"mcp_acceptance_list_resources": "ok",
-			"mcp_acceptance_read_resource":  "ok",
-			"mcp_acceptance_list_prompts":   "ok",
-			"mcp_acceptance_get_prompt":     "ok",
+		wantOutcome := map[string][]string{
+			"mcp_acceptance_ping":           {"ok"},
+			"mcp_acceptance_fail":           {"error"},
+			"mcp_acceptance_list_resources": {"ok"},
+			"mcp_acceptance_read_resource":  {"ok"},
+			"mcp_acceptance_list_prompts":   {"ok"},
+			"mcp_acceptance_get_prompt":     {"ok"},
+			"mcp_acceptance_mutate":         {"ok", "error"},
+			"mcp_acceptance_fresh":          {"ok"},
 		}
 		for _, name := range names {
-			if finish[name] != wantOutcome[name] {
-				return fail("mcp.audit",
-					fmt.Errorf("tool.finish outcome for %s = %q, want %s", name, finish[name], wantOutcome[name]), "")
+			for _, want := range wantOutcome[name] {
+				if !finish[name][want] {
+					return fail("mcp.audit",
+						fmt.Errorf("tool.finish outcomes for %s = %v, want %s", name, finish[name], want), "")
+				}
 			}
 		}
-		ok("mcp.audit", "tool.start/tool.finish recorded for 6 MCP tools; outcomes ping/helpers=ok fail=error")
+		ok("mcp.audit", "tool.start/tool.finish recorded for 8 MCP tools; outcomes ping/helpers/fresh=ok fail=error mutate=ok+error")
 	}
 
 	if opts.credential {

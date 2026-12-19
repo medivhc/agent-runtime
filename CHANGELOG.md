@@ -9,6 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P58 MCP-list_changed acceptance/docs alignment: `examples/acceptance/mock-mcp`
+  now starts with tools `ping`/`fail`/`mutate`; calling `mcp_acceptance_mutate`
+  emits `notifications/tools/list_changed` and swaps `tools/list` to `ping` plus
+  the new `fresh` tool (removing `fail`/`mutate`) once the refreshed list is
+  served. The `mcp` mock-provider scenario then calls `mcp_acceptance_fresh`
+  (`fresh ok`), retries the removed `mcp_acceptance_mutate` (rejected with
+  `unknown_tool` / `not registered`) and checks `mcp_acceptance_list_resources`
+  still preserves helpers. Added `mcp.list_changed` and `mcp.catalog_replace`
+  checks and extended `mcp.audit` to all 8 MCP tools (mutate finishes `ok` then
+  `error`). MCP mode grows from 31 to 33 checks; current counts are default
+  24/24, sandbox 27/27, credential mode 30/30, MCP mode 33/33. Added
+  `TestMCPListChangedDocsAndAcceptance`, synced acceptance/GA/product/benchmark
+  docs and refreshed soak (12/12) plus 20-sample benchmark evidence on `f36f3f8`
+  (docs/benchmarks.md §29, docs/product-acceptance.md §18). No runtime changes.
 - P57 MCP-prompts acceptance/docs alignment: `examples/acceptance/mock-mcp` now
   advertises `tools` + `resources` + `prompts`, implementing `prompts/list`
   (`review` prompt with required `path`/optional `tone` arguments and a `media`

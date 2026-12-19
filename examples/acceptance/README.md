@@ -13,7 +13,8 @@ P54 起在线阶段结束时优雅停止 `serve`，再以离线 `agent-runtime g
 工具注册与调用、`isError` 归一化及 tool 审计；P56 起 MCP 模式扩展 resources 能力
 （`resources/list`、`resources/templates/list`、`resources/read` 的文本与二进制 blob
 渲染）；P57 起再扩展 prompts 能力（`prompts/list` 与 `prompts/get` 的参数替换、图片/
-嵌入资源渲染）。脚本不需要 API key 或外网。
+嵌入资源渲染）；P58 起校验 `notifications/tools/list_changed` 触发的异步目录刷新与
+原子替换（新增/移除工具、保留辅助工具）。脚本不需要 API key 或外网。
 
 ## 运行
 
@@ -76,8 +77,8 @@ ACCEPTANCE_SANDBOX=1 make acceptance
 
 P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 `standard.metrics_aliases`、`standard.trace_validation` 3 项加固契约检查，因此当前
-默认（关闭沙箱）是 24 项检查、沙箱运行是 27 项、MCP 模式是 31 项（P56 resources
-阶段为 29 项，均含 5 项数据保留/`gc` 检查）；P11 历史记录见
+默认（关闭沙箱）是 24 项检查、沙箱运行是 27 项、MCP 模式是 33 项（P56 resources
+阶段为 29 项、P57 prompts 阶段为 31 项，均含 5 项数据保留/`gc` 检查）；P11 历史记录见
 [`docs/sandbox-acceptance.md`](../../docs/sandbox-acceptance.md)。
 
 ## 凭据代理模式（P53）
@@ -110,30 +111,37 @@ P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 脚本结束时还会在 server/mock/vault 日志与 JSON/Markdown 报告中 grep 测试秘密值，
 命中即失败；报告本身不记录秘密值。
 
-## MCP stdio 工具、resources 与 prompts 适配器模式（P55–P57）
+## MCP stdio 工具、resources、prompts 与 list_changed 适配器模式（P55–P58）
 
 `ACCEPTANCE_MCP=1` 让 mock provider 走 `mcp` 场景，并在配置的
 `mcp_servers.acceptance` 下启动本地 stdio fixture `examples/acceptance/mock-mcp`：
 它按换行分隔 JSON-RPC 2.0 完成 `initialize` 握手并声明 `tools` + `resources` +
-`prompts` 能力，`tools/list` 返回 `ping` 与 `fail` 两个工具，`tools/call` 分别返回
-文本 `pong:<message>` 与 `isError=true` 的 `remote boom`；`resources/list` 返回
-`acceptance://greeting`，`resources/templates/list` 返回 `acceptance://{name}`，
-`resources/read` 对 `acceptance://greeting` 返回文本内容 `hello resource` 与
-base64 blob `AAECAw==`；`prompts/list` 返回带参数（`path` 必填、`tone` 可选）的
-`review` 与无参数的 `media` 两个模板，`prompts/get` 对 `review` 渲染
-`Please review <path> (<tone>)`，对 `media` 渲染文本、`image/png` 图片（base64 长度 12
-的 `iVBORw0KGgo=`）与嵌入的 `acceptance://greeting/blob` 二进制资源（base64
-`AAECAw==`）。运行时注册 `mcp_acceptance_ping`、`mcp_acceptance_fail`、resources
-辅助工具 `mcp_acceptance_list_resources`、`mcp_acceptance_read_resource` 以及
-prompts 辅助工具 `mcp_acceptance_list_prompts`、`mcp_acceptance_get_prompt`；场景
-依次执行 `write_file`、`mcp_acceptance_ping`（`{"message":"hello-mcp"}`）、
+`prompts` 能力，初始 `tools/list` 返回 `ping`、`fail` 与 `mutate` 三个工具，
+`tools/call` 对 `ping`/`fail` 分别返回文本 `pong:<message>` 与 `isError=true` 的
+`remote boom`；`resources/list` 返回 `acceptance://greeting`，
+`resources/templates/list` 返回 `acceptance://{name}`，`resources/read` 对
+`acceptance://greeting` 返回文本内容 `hello resource` 与 base64 blob `AAECAw==`；
+`prompts/list` 返回带参数（`path` 必填、`tone` 可选）的 `review` 与无参数的 `media`
+两个模板，`prompts/get` 对 `review` 渲染 `Please review <path> (<tone>)`，对 `media`
+渲染文本、`image/png` 图片（base64 长度 12 的 `iVBORw0KGgo=`）与嵌入的
+`acceptance://greeting/blob` 二进制资源（base64 `AAECAw==`）。调用 `mutate` 会发出
+`notifications/tools/list_changed` 并把目录切换为 `ping` + 新增的 `fresh`（移除
+`fail`/`mutate`）；fixture 等到客户端发出刷新后的 `tools/list` 后才返回
+`catalog mutated`，`fresh` 返回 `fresh ok`。运行时注册 `mcp_acceptance_ping`、
+`mcp_acceptance_fail`、resources 辅助工具 `mcp_acceptance_list_resources`、
+`mcp_acceptance_read_resource`、prompts 辅助工具 `mcp_acceptance_list_prompts`、
+`mcp_acceptance_get_prompt` 以及初始工具 `mcp_acceptance_mutate`；场景依次执行
+`write_file`、`mcp_acceptance_ping`（`{"message":"hello-mcp"}`）、
 `mcp_acceptance_fail`、`mcp_acceptance_list_resources`、
 `mcp_acceptance_read_resource`（`{"uri":"acceptance://greeting"}`）、
 `mcp_acceptance_list_prompts`、`mcp_acceptance_get_prompt`（review：
 `{"name":"review","arguments":{"path":"hello.txt","tone":"brief"}}`）与
-`mcp_acceptance_get_prompt`（media：`{"name":"media"}`）。`ACCEPTANCE_MCP=1` 与
-`ACCEPTANCE_SANDBOX=1`、`ACCEPTANCE_CREDENTIALS=1` 互斥；当前共 31 项检查
-（19 项基线 + 7 项 MCP + 5 项数据保留/`gc`）：
+`mcp_acceptance_get_prompt`（media：`{"name":"media"}`），随后调用
+`mcp_acceptance_mutate` 触发热刷新、调用刷新后新增的 `mcp_acceptance_fresh`、再次
+调用已移除的 `mcp_acceptance_mutate`（由运行时报 `unknown_tool`）并调用
+`mcp_acceptance_list_resources` 确认辅助工具仍在。`ACCEPTANCE_MCP=1` 与
+`ACCEPTANCE_SANDBOX=1`、`ACCEPTANCE_CREDENTIALS=1` 互斥；当前共 33 项检查
+（19 项基线 + 9 项 MCP + 5 项数据保留/`gc`）：
 
 | 检查 | 覆盖契约 |
 |---|---|
@@ -143,7 +151,9 @@ prompts 辅助工具 `mcp_acceptance_list_prompts`、`mcp_acceptance_get_prompt`
 | `mcp.resource_read` | `mcp_acceptance_read_resource` 调用 `resources/read`，文本内容直接回填，二进制 blob 保留 base64 并以 `[binary resource ...]` 头标记 |
 | `mcp.prompts_list` | `mcp_acceptance_list_prompts` 调用分页 `prompts/list`，返回含 `review`（`path` 必填、`tone` 可选参数）与 `media` 的 JSON |
 | `mcp.prompt_get` | `mcp_acceptance_get_prompt` 调用 `prompts/get`：`review` 按参数渲染 `user: Please review hello.txt (brief)` + `assistant: I will review.`；`media` 渲染文本、`[image image/png, base64 length 12]` 与嵌入二进制资源标记/`AAECAw==` |
-| `mcp.audit` | 六个 MCP 工具（ping、fail、list/read resources、list/get prompts）均有 `tool.start`（outcome=ok）与 `tool.finish`，outcome 分别为 ping/helpers=`ok`、fail=`error` |
+| `mcp.list_changed` | `mcp_acceptance_mutate` 触发 `notifications/tools/list_changed`，异步刷新后新增 `mcp_acceptance_fresh` 调用返回 `fresh ok`，`mcp_acceptance_list_resources` 等辅助工具仍保留 |
+| `mcp.catalog_replace` | 原子目录替换移除旧工具 `mcp_acceptance_mutate`，再次调用被统一校验拒绝为 `unknown_tool`（`tool "mcp_acceptance_mutate" is not registered`） |
+| `mcp.audit` | 八个 MCP 工具（ping、fail、list/read resources、list/get prompts、mutate、fresh）均有 `tool.start`（outcome=ok）与 `tool.finish`，outcome 分别为 ping/helpers/fresh=`ok`、fail=`error`、mutate=`ok`+`error` |
 
 报告模式标记为 `MCP adapter`（`mcp: true`）；fixture 子进程由 `serve` 在启动/退出时
 清理，验收结束时仍会先停 `serve` 再执行离线 `gc` 阶段。
@@ -161,7 +171,7 @@ prompts 辅助工具 `mcp_acceptance_list_prompts`、`mcp_acceptance_get_prompt`
   `--session-retention 24h --dry-run --json` 和 `--session-retention 24h --json`；
 - 校验 JSON 报告字段、SQLite 行状态、级联子表计数、审计事件和哈希链。
 
-当前默认共 **24 项**检查、沙箱 **27 项**、凭据代理 **30 项**、MCP 模式 **31 项**；
+当前默认共 **24 项**检查、沙箱 **27 项**、凭据代理 **30 项**、MCP 模式 **33 项**；
 P54 新增的 5 项为：
 
 | 检查 | 覆盖契约 |
@@ -202,7 +212,7 @@ out/acceptance/acceptance-report.md
   `credential.lease_denied`、`credential.private_target_denied`、
   `credential.audit`、`credential.secret_safe`；MCP 模式另含 `mcp.tool_call`、
   `mcp.error`、`mcp.resources_list`、`mcp.resource_read`、`mcp.prompts_list`、
-  `mcp.prompt_get`、`mcp.audit`；离线阶段追加
+  `mcp.prompt_get`、`mcp.list_changed`、`mcp.catalog_replace`、`mcp.audit`；离线阶段追加
   `gc.dry_run`、`gc.session_purge`、`gc.idempotency`、
   `gc.compliance_retention`、`gc.audit_chain`
 
@@ -246,7 +256,8 @@ examples/acceptance/run.sh
        │  vault/target 统计、lease/use/deny 审计、秘密值不外泄检查
        ├─ MCP 模式：ping/fail 调用、isError 归一化、resources 列表/读取
        │  （文本 + base64 blob）、prompts 列表/读取（参数替换 + 图片/嵌入资源）、
-       │  6 个 MCP 工具 tool.start/finish 审计
+       │  list_changed 触发热刷新（新增 fresh、移除 mutate、保留 helpers）、
+       │  8 个 MCP 工具 tool.start/finish 审计
        └─ SIGTERM 停止 serve（等待退出）
             └─ gc-check
                  ├─ agent-runtime gc --config ... --session-retention 24h --dry-run --json
