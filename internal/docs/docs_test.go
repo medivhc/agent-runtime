@@ -856,6 +856,76 @@ func TestMCPDocsAndAcceptance(t *testing.T) {
 	}
 }
 
+// TestMCPResourcesDocsAndAcceptance keeps the P55 stdio MCP resources capability
+// wired into the black-box acceptance matrix (fixture resources methods +
+// helper tools + client checks) and the acceptance/benchmark docs in lock-step.
+func TestMCPResourcesDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	mockMCP := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-mcp", "main.go"))
+	for _, want := range []string{
+		`"resources"`, "resources/list", "resources/templates/list", "resources/read",
+		"acceptance://greeting", "acceptance://{name}", "acceptance://greeting/blob",
+		"hello resource", "AAECAw==", "unknown resource",
+	} {
+		if !strings.Contains(mockMCP, want) {
+			t.Errorf("examples/acceptance/mock-mcp/main.go missing resources marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{
+		"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
+		"call_mcp_list_resources", "call_mcp_read_resource", "acceptance://greeting",
+		"resources/list 与 read_resource",
+	} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go missing MCP resources scenario marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"mcp.resources_list", "mcp.resource_read",
+		"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
+		"acceptance://greeting", "acceptance://{name}", "hello resource",
+		"[binary resource", "AAECAw==", "4 MCP tools",
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing MCP resources marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"P56", "29 项", "mcp.resources_list", "mcp.resource_read",
+			"acceptance://greeting", "acceptance://{name}", "hello resource",
+			"AAECAw==", "resources/list",
+		},
+		"docs/product-acceptance.md": {
+			"P56", "mcp.resources_list", "mcp.resource_read", "29/29",
+			"acceptance://greeting", "AAECAw==", "binary resource",
+		},
+		"docs/ga-checklist.md": {
+			"mcp.resources_list", "mcp.resource_read", "29 项",
+			"mcp_<server>_list_resources", "mcp_<server>_read_resource",
+		},
+		"docs/benchmarks.md": {
+			"P56", "mcp.resources_list", "mcp.resource_read", "29/29",
+			"§27", "acceptance://greeting", "AAECAw==",
+		},
+		"CHANGELOG.md": {
+			"P56", "mcp.resources_list", "mcp.resource_read", "29/29",
+			"acceptance://greeting", "AAECAw==",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document MCP resources acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

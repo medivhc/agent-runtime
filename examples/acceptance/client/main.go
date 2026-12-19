@@ -677,6 +677,54 @@ func run(opts options) (*report, error) {
 				fmt.Errorf("mcp_acceptance_fail result = %q, want remote boom", strings.TrimSpace(failRaw)), failRaw)
 		}
 		ok("mcp.error", "remote isError=true result normalized to error outcome with content remote boom")
+
+		listRaw := toolContent["call_mcp_list_resources"]
+		if listRaw == "" {
+			return fail("mcp.resources_list", errors.New("missing mcp_acceptance_list_resources tool result"), "")
+		}
+		var listing struct {
+			Resources []struct {
+				URI  string `json:"uri"`
+				Name string `json:"name"`
+			} `json:"resources"`
+			ResourceTemplates []struct {
+				URITemplate string `json:"uriTemplate"`
+				Name        string `json:"name"`
+			} `json:"resourceTemplates"`
+		}
+		if err := json.Unmarshal([]byte(listRaw), &listing); err != nil {
+			return fail("mcp.resources_list", fmt.Errorf("decode list_resources result: %w", err), listRaw)
+		}
+		foundResource := false
+		for _, r := range listing.Resources {
+			if r.URI == "acceptance://greeting" && r.Name == "greeting" {
+				foundResource = true
+			}
+		}
+		foundTemplate := false
+		for _, t := range listing.ResourceTemplates {
+			if t.URITemplate == "acceptance://{name}" && t.Name == "acceptance-resource" {
+				foundTemplate = true
+			}
+		}
+		if !foundResource || !foundTemplate {
+			return fail("mcp.resources_list",
+				fmt.Errorf("list_resources resource=%t template=%t, want both from fixture", foundResource, foundTemplate), listRaw)
+		}
+		ok("mcp.resources_list", fmt.Sprintf("mcp_acceptance_list_resources returned %d resource(s) + %d template(s)",
+			len(listing.Resources), len(listing.ResourceTemplates)))
+
+		readRaw := toolContent["call_mcp_read_resource"]
+		if readRaw == "" {
+			return fail("mcp.resource_read", errors.New("missing mcp_acceptance_read_resource tool result"), "")
+		}
+		if !strings.Contains(readRaw, "hello resource") ||
+			!strings.Contains(readRaw, "[binary resource acceptance://greeting/blob (application/octet-stream), base64 length 8]") ||
+			!strings.Contains(readRaw, "AAECAw==") {
+			return fail("mcp.resource_read",
+				errors.New("read_resource result missing rendered text content or binary blob marker/base64 payload"), readRaw)
+		}
+		ok("mcp.resource_read", "mcp_acceptance_read_resource rendered text content and base64 blob marker")
 	}
 
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
@@ -739,7 +787,10 @@ func run(opts options) (*report, error) {
 			if ev.Action != "tool.start" && ev.Action != "tool.finish" {
 				continue
 			}
-			if ev.Target != "mcp_acceptance_ping" && ev.Target != "mcp_acceptance_fail" {
+			switch ev.Target {
+			case "mcp_acceptance_ping", "mcp_acceptance_fail",
+				"mcp_acceptance_list_resources", "mcp_acceptance_read_resource":
+			default:
 				continue
 			}
 			switch ev.Action {
@@ -751,20 +802,28 @@ func run(opts options) (*report, error) {
 				finish[ev.Target] = ev.Outcome
 			}
 		}
-		for _, name := range []string{"mcp_acceptance_ping", "mcp_acceptance_fail"} {
+		names := []string{
+			"mcp_acceptance_ping", "mcp_acceptance_fail",
+			"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
+		}
+		for _, name := range names {
 			if !startOK[name] {
 				return fail("mcp.audit", fmt.Errorf("missing ok tool.start for %s", name), "")
 			}
 		}
-		if finish["mcp_acceptance_ping"] != "ok" {
-			return fail("mcp.audit",
-				fmt.Errorf("tool.finish outcome for mcp_acceptance_ping = %q, want ok", finish["mcp_acceptance_ping"]), "")
+		wantOutcome := map[string]string{
+			"mcp_acceptance_ping":           "ok",
+			"mcp_acceptance_fail":           "error",
+			"mcp_acceptance_list_resources": "ok",
+			"mcp_acceptance_read_resource":  "ok",
 		}
-		if finish["mcp_acceptance_fail"] != "error" {
-			return fail("mcp.audit",
-				fmt.Errorf("tool.finish outcome for mcp_acceptance_fail = %q, want error", finish["mcp_acceptance_fail"]), "")
+		for _, name := range names {
+			if finish[name] != wantOutcome[name] {
+				return fail("mcp.audit",
+					fmt.Errorf("tool.finish outcome for %s = %q, want %s", name, finish[name], wantOutcome[name]), "")
+			}
 		}
-		ok("mcp.audit", "tool.start/tool.finish recorded for both MCP tools; outcomes ping=ok fail=error")
+		ok("mcp.audit", "tool.start/tool.finish recorded for 4 MCP tools; outcomes ping/helpers=ok fail=error")
 	}
 
 	if opts.credential {

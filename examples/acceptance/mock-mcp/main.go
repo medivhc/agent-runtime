@@ -1,11 +1,14 @@
 // Command mock-mcp is a deterministic stdio MCP (Model Context Protocol)
 // server used by the acceptance harness. It speaks newline-delimited JSON-RPC
-// 2.0 on stdin/stdout and exposes two tools:
+// 2.0 on stdin/stdout and exposes:
 //
 //	ping - echoes "pong:<message>" as text content
 //	fail - returns isError=true with text content "remote boom"
+//	resources/list + resources/templates/list - one text/blob resource and template
+//	resources/read - "acceptance://greeting" returns text + base64 blob contents
 //
-// It never contacts the network and exits when stdin closes.
+// It advertises both tools and resources capabilities, never contacts the
+// network and exits when stdin closes.
 package main
 
 import (
@@ -63,8 +66,11 @@ func main() {
 			if !isNotification {
 				reply(req.ID, map[string]any{
 					"protocolVersion": "2024-11-05",
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-					"serverInfo":      map[string]any{"name": "acceptance-mock-mcp", "version": "1"},
+					"capabilities": map[string]any{
+						"tools":     map[string]any{},
+						"resources": map[string]any{},
+					},
+					"serverInfo": map[string]any{"name": "acceptance-mock-mcp", "version": "1"},
 				})
 			}
 		case "notifications/initialized":
@@ -127,6 +133,61 @@ func main() {
 				default:
 					failRPC(req.ID, -32601, fmt.Sprintf("unknown tool %q", call.Name))
 				}
+			}
+		case "resources/list":
+			if !isNotification {
+				reply(req.ID, map[string]any{
+					"resources": []any{
+						map[string]any{
+							"uri":         "acceptance://greeting",
+							"name":        "greeting",
+							"title":       "Acceptance greeting",
+							"description": "Text and binary resource fixture",
+							"mimeType":    "text/plain",
+						},
+					},
+				})
+			}
+		case "resources/templates/list":
+			if !isNotification {
+				reply(req.ID, map[string]any{
+					"resourceTemplates": []any{
+						map[string]any{
+							"uriTemplate": "acceptance://{name}",
+							"name":        "acceptance-resource",
+							"description": "Acceptance resource template",
+							"mimeType":    "text/plain",
+						},
+					},
+				})
+			}
+		case "resources/read":
+			if !isNotification {
+				var params struct {
+					URI string `json:"uri"`
+				}
+				if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.URI) == "" {
+					failRPC(req.ID, -32602, "invalid params: uri is required")
+					continue
+				}
+				if params.URI != "acceptance://greeting" {
+					failRPC(req.ID, -32602, fmt.Sprintf("unknown resource %q", params.URI))
+					continue
+				}
+				reply(req.ID, map[string]any{
+					"contents": []any{
+						map[string]any{
+							"uri":      "acceptance://greeting",
+							"mimeType": "text/plain",
+							"text":     "hello resource",
+						},
+						map[string]any{
+							"uri":      "acceptance://greeting/blob",
+							"mimeType": "application/octet-stream",
+							"blob":     "AAECAw==",
+						},
+					},
+				})
 			}
 		default:
 			if !isNotification {
