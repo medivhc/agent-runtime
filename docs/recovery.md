@@ -81,7 +81,63 @@ dispatcher（单 goroutine，100ms tick + wake 通知）
 - `engine.Close` / `Start` 的 ctx 取消 → 取消所有 worker 的 running turn，等待落盘后退出；
   下次启动由恢复事务把仍为 `running` 的 turn 标记为 `interrupted`。
 
-## 3. 测试
+## 3. 数据保留与离线 `gc`（P53）
+
+会话删除不暴露为在线 API；需要回收本地数据时使用离线命令 `agent-runtime gc`。
+**先停止 `serve`**：运行中的 `audit.LoggerImpl` 会缓存哈希链头，GC 进程追加审计事件后
+旧进程继续写入会造成链分叉。
+
+```bash
+# 只预览（不删除、不写审计）
+agent-runtime gc --config config.json --session-retention 720h --dry-run --json
+
+# 清理 30 天前的非活动会话 + 过期幂等键
+agent-runtime gc --config config.json --session-retention 720h
+
+# 默认仅清理过期幂等键，不删除任何会话
+agent-runtime gc --config config.json
+```
+
+### 3.1 删除资格与级联范围
+
+`--session-retention <duration>` 只匹配同时满足以下条件的会话：
+
+- 状态为 `idle`、`completed`、`failed` 或 `cancelled`；
+- `updated_at <= now - duration`；
+- 不存在 `queued` 或 `running` 状态的 turn。
+
+`running` / `paused` 会话，以及仍有排队或运行 turn 的会话（即使状态为 `idle`）始终
+受保护。每个会话在单个事务内重新检查资格后删除，并通过 SQLite 外键级联删除其
+`turns`、`messages`、`tool_calls`、`sandbox_runs`、`provider_calls`。
+
+**合规保留**：`audit_events` 与 `credential_leases` 没有 session 外键，`gc` 永不裁剪
+它们。审计保留期定义为**永久保留**（哈希链保持从 genesis 起可验证）；每次实际删除
+写一条 `session.delete` 审计（含 retention、cutoff 与各类子行计数），每次非 dry-run
+运行写一条 `gc.run` 汇总审计（`audit_events_retained=true`、
+`credential_leases_retained=true`）。`--dry-run` 只读，不删除任何行、不写审计事件。
+
+`--idempotency`（默认 `true`）删除 `expires_at <= now` 的 `idempotency_keys`，包括
+崩溃遗留的过期 `pending` 预留，使该 key 不再阻塞重试；`--idempotency=false` 可关闭。
+`--json` 报告字段：`ran_at`、`dry_run`、`session_retention`、`sessions_cutoff`、
+`sessions_removed`、`session_ids`、`turns_removed`、`messages_removed`、
+`tool_calls_removed`、`sandbox_runs_removed`、`provider_calls_removed`、
+`idempotency_keys_removed`（dry-run 下 removed 计数表示“将删除”）。
+
+### 3.2 测试
+
+| 测试 | 覆盖 |
+|---|---|
+| `TestListGCSessionsFiltersActiveAndRecent` | 仅老的非运行且无活动 turn 的会话入选；running/paused/recent/有 queued 或 running turn 的会话被排除 |
+| `TestPurgeSessionCascadesAndRetainsComplianceRecords` | 单事务级联删除 5 类子表并返回计数；audit/lease 保留；重复删除为 no-op |
+| `TestPurgeSessionRefusesActiveAndRecentSessions` | 资格复检拒绝 running/paused/recent/queued 会话 |
+| `TestDeleteExpiredIdempotency` | 过期 complete/pending 与未过期键的计数和删除 |
+| `TestGCRemovesRetainedSessionsAndExpiredIdempotency` | CLI 删除会话/过期幂等键，保留乐观会话与 lease，`session.delete`/`gc.run` 审计链校验 OK |
+| `TestGCDryRunWritesNothing` | dry-run 报告计数但数据与审计均不变 |
+| `TestGCHumanOutputAndIdempotencyToggle` | 人类可读输出与 `--idempotency=false` |
+
+---
+
+## 4. 测试
 
 | 测试 | 覆盖 |
 |---|---|

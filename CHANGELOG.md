@@ -9,6 +9,17 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P53 offline GC and data retention (`agent-runtime gc`): added `gc` CLI with
+  `--session-retention`, `--idempotency`, `--dry-run`, `--json`, `--config` and
+  `--data-dir`. Store operations list eligible sessions, re-check eligibility in one
+  transaction, delete only old idle/terminal sessions with no queued/running turns and
+  cascade their turns/messages/tool_calls/sandbox_runs/provider_calls, and remove expired
+  idempotency keys (including stale pending reservations). Audit events and credential
+  lease metadata are retained permanently (append-only hash chain preserved); real runs
+  emit `session.delete` and `gc.run` audit events while `--dry-run` writes nothing.
+  Resolved the DESIGN open question by defining audit retention as permanent and
+  documenting offline stop-server execution, flags and tests in `docs/config.md`,
+  `docs/recovery.md`, `docs/DESIGN.md` and `README.md`.
 - P52 credential broker and scoped egress (W-14): implemented `BrokerImpl.Acquire` /
   `Revoke` / `Grants` with short-lived leases, config/TTL/scope validation, audit
   events (`cred.lease.*`, `cred.use`, `cred.env`), lease metadata persistence in
