@@ -345,3 +345,20 @@ P48 两条并行分支合并后还保留了回归集成补充入口 `bench/soak/
 GA 默认入口与归档文件名已统一为 `make soak` / `scripts/soak-smoke.sh` 和
 `out/soak*/soak-report.{json,md}`；完整复测数据、命令与入口对照见
 [`docs/benchmarks.md`](./benchmarks.md) §19。
+
+## 9. P50 验收与基准上下文复测（2026-12-19）
+
+在 `origin/main` `ae111dd` 上以无同机并发任务的方式串行复跑可自动化的验收入口
+（共享开发机仍有其他 worker 负载，长稳与性能结论仍以目标部署和低负载窗口为准）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 安装 / 版本 / 诊断 | `make quickstart` | **PASS** | `doctor` 必需项通过，schema v3，token `0600` |
+| HTTP + SSE 断线重连 + 工具 + 审计 | `make acceptance` | **PASS（12/12 checks）** | `out/acceptance/acceptance-report.{json,md}`；SSE 重放 3 条事件 |
+| 多客户端 / 配额 / 令牌轮换 / 发布演示 | `make release-demo` | **PASS（18 checks）**，`expected output: MATCH` | `out/release-demo/release-demo.json` |
+| 基准元数据与刷新脚本 | `SAMPLES=20 BLOCKS=4 bench/regression/refresh.sh` | 已复测（高负载上下文） | JSON `metadata.load_avg_start/end`（见 [`docs/benchmarks.md`](./benchmarks.md) §20） |
+
+P50 只扩展 `bench/regression` 的 JSON 元数据（`finished_at`、`load_avg_start`、
+`load_avg_end`）并补全基准/脚本文档与一致性测试，未修改运行时。本轮 20 样本
+`refresh.sh` 的负载均值约 17/8/4.7，仅用于验证元数据与脚本，不作为回归判定；
+正式性能复测需在较低负载窗口重跑并引用 JSON 中记录的 `load_avg_*`。

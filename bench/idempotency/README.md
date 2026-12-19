@@ -18,6 +18,9 @@ TRIALS=10 bench/idempotency/run.sh
 OUT=/tmp/opencode/p11-results TRIALS=5 bench/idempotency/run.sh
 ```
 
+环境变量：`OUT`（默认 `/tmp/opencode/p11-bench-results`）、`TRIALS`（默认 `5`，
+交替轮数）。
+
 脚本会：
 
 - 交替运行 10 轮“无 key / 唯一 key”的 `create-c16`，避免主机噪声偏向某一侧；

@@ -83,9 +83,11 @@ out/release-gate/logs/<stage>.log           # 每个阶段的完整输出
 | `RELEASE_GATE_SKIP_RELEASE=1` | `0` | 只跳过 release 归档阶段 |
 | `RELEASE_GATE_OUT` | `out/release-gate` | 报告与日志根目录 |
 | `RELEASE_GATE_TARGETS` | `release.sh` 默认值 | 透传发布目标 |
-| `RELEASE_GATE_ACCEPTANCE_AGENT_PORT` / `_MOCK_PORT` | `18619` / `18620` | 验收端口 |
-| `RELEASE_GATE_DEMO_AGENT_PORT` / `_MOCK_PORT` | `18629` / `18630` | 发布演示端口 |
-| `RELEASE_GATE_KEEP=1` | `0` | 保留解包后的产物 |
+| `RELEASE_GATE_ACCEPTANCE_AGENT_PORT` | `18619` | 验收 runtime 端口 |
+| `RELEASE_GATE_ACCEPTANCE_MOCK_PORT` | `18620` | 验收 mock 端口 |
+| `RELEASE_GATE_DEMO_AGENT_PORT` | `18629` | 发布演示 runtime 端口 |
+| `RELEASE_GATE_DEMO_MOCK_PORT` | `18630` | 发布演示 mock 端口 |
+| `RELEASE_GATE_KEEP` | `0` | 设为 `1` 保留解包后的产物 |
 
 阶段定义与判定条件见 [`docs/release-gate.md`](../docs/release-gate.md) §3。
 
@@ -173,7 +175,8 @@ PROCESS_STOP_KEEP=1 bash scripts/process-stop-smoke.sh
 ```
 
 退出码 `0` 且打印 `process-stop smoke: PASS` 才算通过。脚本在临时目录构建，
-不读写 `~/.agent-runtime`；`PORT` 默认 `7499`，可通过 `PROCESS_STOP_PORT` 覆盖。
+不读写 `~/.agent-runtime`；`PROCESS_STOP_PORT` 默认 `7499`，`PROCESS_STOP_KEEP=1`
+保留临时目录便于排查。
 
 ## soak-smoke.sh
 

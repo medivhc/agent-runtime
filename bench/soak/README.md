@@ -132,7 +132,9 @@ Environment variables:
 | `SKIP_BUILD` | `0` | set `1` to reuse binaries already present under `$OUT/bin` |
 
 The wrapper exits nonzero on request errors, audit-chain verification failure,
-or an enabled growth threshold breach, after writing both reports. The 24h
+or an enabled growth threshold breach, after writing both reports. Its
+`soak.json` metadata records host/go/build and shared-host `load_avg_start` /
+`load_avg_end` (`[1m, 5m, 15m]`) when `/proc/loadavg` is readable. The 24h
 command above is only an example sizing: mock turns write SQLite rows at a rate
 that depends on `WORKERS`, `DELTAS` and `DELAY_MS`, so estimate disk capacity
 before a full-day run.

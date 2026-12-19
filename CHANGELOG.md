@@ -9,15 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P50 I2 standard integration interfaces (issue #8): added public
-  `GET /healthz` (`{ok,status,uptime,version}`), public `GET /version`
-  (`{version}`), public `GET /api/trace/tail?lines=N` (tracekit NDJSON tail,
-  `limit` alias, `1..5000`, empty 200 when tracing is off), and extended
-  `/metrics` with `requests_total`/`errors_total`/`latency_ms_p99` summary
-  metrics plus `?format=json`. Added `PLTN_*` env prefix compatibility and
-  precedence over `AGENT_RUNTIME_*` / `AGENT_TRACE*` env names, with tests and
-  docs synced. Existing `/v1/*` auth/contract behavior and the default
-  Prometheus `/metrics` format are preserved.
+- P50 benchmark context/docs consistency: `bench/regression` aggregate JSON now
+  records `finished_at` and Linux `/proc/loadavg` `load_avg_start` /
+  `load_avg_end` in `metadata` (inherited by `bench/regression -mode soak` /
+  `bench/soak/run.sh` reports), with parser tests in
+  `bench/regression/loadavg_test.go`. Completed the flag table and wrapper
+  environment variable documentation in `bench/regression/README.md`, env docs
+  for `bench/idempotency/run.sh`, full `scripts/README.md` variable names, and
+  added `TestBenchmarkDocsMatchFlagsAndEnv`. Re-ran `make quickstart`,
+  `make acceptance` (12/12), `make release-demo` (18/18) and a 20-sample
+  `refresh.sh` on `ae111dd`; recorded the high-load context in
+  [`docs/benchmarks.md`](docs/benchmarks.md) §20 and
+  [`docs/product-acceptance.md`](docs/product-acceptance.md) §9. No runtime
+  changes.
 - P49 soak docs/acceptance alignment: documented both black-box soak entry
   points introduced by the two P48 parallel merges (`make soak` /
   `scripts/soak-smoke.sh` → standalone `bench/soak`, and `bench/soak/run.sh`
