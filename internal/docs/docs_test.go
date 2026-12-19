@@ -1005,6 +1005,81 @@ func TestMCPPromptsDocsAndAcceptance(t *testing.T) {
 	}
 }
 
+// TestMCPListChangedDocsAndAcceptance keeps the P57 stdio MCP list_changed
+// catalog refresh wired into the black-box acceptance matrix (fixture
+// notification + catalog swap, mock scenario, client checks/audit) and the
+// acceptance/benchmark docs in lock-step.
+func TestMCPListChangedDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	mockMCP := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-mcp", "main.go"))
+	for _, want := range []string{
+		"notifications/tools/list_changed", `"mutate"`, `"fresh"`,
+		"catalog mutated", "fresh ok", "catalogVersion", "toolsListServed",
+		"toolsListDone", "catalog already mutated",
+	} {
+		if !strings.Contains(mockMCP, want) {
+			t.Errorf("examples/acceptance/mock-mcp/main.go missing list_changed marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{
+		"mcp_acceptance_mutate", "mcp_acceptance_fresh", "call_mcp_mutate",
+		"call_mcp_fresh", "call_mcp_mutate_again", "call_mcp_list_resources_after",
+		"notifications/tools/list_changed",
+	} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go missing MCP list_changed scenario marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"mcp.list_changed", "mcp.catalog_replace",
+		"call_mcp_mutate", "call_mcp_fresh", "call_mcp_mutate_again",
+		"call_mcp_list_resources_after", "catalog mutated", "fresh ok",
+		"unknown_tool", "not registered", "8 MCP tools",
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing MCP list_changed marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"P58", "33 项", "mcp.list_changed", "mcp.catalog_replace",
+			"mcp_acceptance_mutate", "mcp_acceptance_fresh",
+			"notifications/tools/list_changed", "catalog mutated", "fresh ok",
+			"unknown_tool", "31 项", "29 项",
+		},
+		"docs/product-acceptance.md": {
+			"P58", "mcp.list_changed", "mcp.catalog_replace", "33/33",
+			"notifications/tools/list_changed", "mcp_acceptance_mutate",
+			"mcp_acceptance_fresh", "catalog mutated", "fresh ok", "unknown_tool",
+		},
+		"docs/ga-checklist.md": {
+			"mcp.list_changed", "mcp.catalog_replace", "33 项",
+			"notifications/tools/list_changed", "P57 prompts 阶段为 31 项",
+		},
+		"docs/benchmarks.md": {
+			"P58", "mcp.list_changed", "mcp.catalog_replace", "33/33",
+			"§29", "notifications/tools/list_changed", "mcp_acceptance_fresh",
+			"unknown_tool",
+		},
+		"CHANGELOG.md": {
+			"P58", "mcp.list_changed", "mcp.catalog_replace", "33/33",
+			"notifications/tools/list_changed", "mcp_acceptance_mutate",
+			"mcp_acceptance_fresh", "unknown_tool", "fresh ok",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document MCP list_changed acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

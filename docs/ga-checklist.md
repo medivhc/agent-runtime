@@ -38,10 +38,14 @@
       辅助工具（`mcp_<server>_list_prompts`、`mcp_<server>_get_prompt`）；工具调用、
       `isError` 归一化（`error_code=mcp_tool_error`）、resource 文本/二进制 blob 渲染、
       prompt 参数替换与图片/嵌入资源渲染以及 `tool.start`/`tool.finish` 审计符合
-      [`config.md`](./config.md) §2.6（`ACCEPTANCE_MCP=1 make acceptance` 覆盖
-      `mcp.tool_call`、`mcp.error`、`mcp.resources_list`、`mcp.resource_read`、
-      `mcp.prompts_list`、`mcp.prompt_get`、`mcp.audit` 7 项检查；P56 resources
-      阶段为 29 项，P57 prompts 起为 31 项）
+      [`config.md`](./config.md) §2.6；`notifications/tools/list_changed`、
+      `notifications/resources/list_changed`、`notifications/prompts/list_changed`
+      通知合并并异步原子替换该服务器目录（新增/更新/移除，保留辅助工具，刷新失败
+      保留上一版）。`ACCEPTANCE_MCP=1 make acceptance` 覆盖 `mcp.tool_call`、
+      `mcp.error`、`mcp.resources_list`、`mcp.resource_read`、`mcp.prompts_list`、
+      `mcp.prompt_get`、`mcp.list_changed`、`mcp.catalog_replace`、`mcp.audit` 9 项
+      检查；P56 resources 阶段为 29 项，P57 prompts 阶段为 31 项，P58 list_changed
+      起为 33 项）
 - [ ] 审计只记录 `client_id` 与状态，不记录 Authorization / token / body
 - [ ] `Last-Event-ID` 与 SSE 请求同样要求鉴权
 
@@ -92,9 +96,10 @@
 - [ ] `make acceptance`（serve → API → I2 公开标准接口加固矩阵 → SSE 断线重连 →
       audit → 停止 serve → 离线数据保留/`gc`，报告无失败项；当前默认 24 项检查，
       `ACCEPTANCE_SANDBOX=1` 为 27 项，`ACCEPTANCE_CREDENTIALS=1` 为 30 项并覆盖
-      凭据注入/越权与内网拒绝/lease 审计/秘密不外泄，`ACCEPTANCE_MCP=1` 为 31 项并
-      覆盖 MCP 工具、resources 与 prompts 注册/调用/错误归一化/审计（P56 resources
-      阶段为 29 项）；四种模式都追加 5 项 `gc.*` 检查）
+      凭据注入/越权与内网拒绝/lease 审计/秘密不外泄，`ACCEPTANCE_MCP=1` 为 33 项并
+      覆盖 MCP 工具、resources、prompts 与 list_changed 目录刷新注册/调用/错误
+      归一化/审计（P56 resources 阶段为 29 项、P57 prompts 阶段为 31 项）；四种模式
+      都追加 5 项 `gc.*` 检查）
 - [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口/加固
       响应头/405 检查与 SIGTERM 优雅退出；JSON 报告记录
       `load_avg_start`/`load_avg_end` 负载上下文）

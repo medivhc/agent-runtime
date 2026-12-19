@@ -8,6 +8,8 @@
 //	resources/read - "acceptance://greeting" returns text + base64 blob contents
 //	prompts/list - two prompt templates (review with arguments, media)
 //	prompts/get - renders review text or media/image/embedded-blob messages
+//	mutate tool - emits notifications/tools/list_changed and swaps tools/list
+//	              from ping/fail/mutate to ping/fresh once the refresh is served
 //
 // It advertises tools, resources and prompts capabilities, never contacts the
 // network and exits when stdin closes.
@@ -19,6 +21,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 )
 
 type rpcRequest struct {
@@ -36,11 +40,14 @@ type rpcError struct {
 func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64<<10), 1<<20)
+	var writeMu sync.Mutex
 	write := func(v any) {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return
 		}
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
 	reply := func(id json.RawMessage, result any) {
@@ -52,6 +59,11 @@ func main() {
 			"error": rpcError{Code: code, Message: message},
 		})
 	}
+
+	var stateMu sync.Mutex
+	catalogVersion := 1
+	toolsListServed := 0
+	toolsListDone := make(chan struct{}, 4)
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -80,8 +92,33 @@ func main() {
 			// notification: no response
 		case "tools/list":
 			if !isNotification {
-				reply(req.ID, map[string]any{
-					"tools": []any{
+				stateMu.Lock()
+				version := catalogVersion
+				stateMu.Unlock()
+				tools := []any{
+					map[string]any{
+						"name":        "ping",
+						"description": "Acceptance ping",
+						"inputSchema": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"message": map[string]any{"type": "string"},
+							},
+						},
+					},
+					map[string]any{
+						"name":        "fail",
+						"description": "Acceptance remote failure",
+						"inputSchema": map[string]any{"type": "object"},
+					},
+					map[string]any{
+						"name":        "mutate",
+						"description": "Trigger notifications/tools/list_changed catalog swap",
+						"inputSchema": map[string]any{"type": "object"},
+					},
+				}
+				if version >= 2 {
+					tools = []any{
 						map[string]any{
 							"name":        "ping",
 							"description": "Acceptance ping",
@@ -93,12 +130,22 @@ func main() {
 							},
 						},
 						map[string]any{
-							"name":        "fail",
-							"description": "Acceptance remote failure",
+							"name":        "fresh",
+							"description": "Acceptance tool added by catalog refresh",
 							"inputSchema": map[string]any{"type": "object"},
 						},
-					},
-				})
+					}
+				}
+				reply(req.ID, map[string]any{"tools": tools})
+				stateMu.Lock()
+				if version > toolsListServed {
+					toolsListServed = version
+				}
+				stateMu.Unlock()
+				select {
+				case toolsListDone <- struct{}{}:
+				default:
+				}
 			}
 		case "tools/call":
 			var call struct {
@@ -132,6 +179,49 @@ func main() {
 					reply(req.ID, map[string]any{
 						"content": []any{map[string]any{"type": "text", "text": "remote boom"}},
 						"isError": true,
+					})
+				case "mutate":
+					stateMu.Lock()
+					already := catalogVersion >= 2
+					if !already {
+						catalogVersion = 2
+					}
+					stateMu.Unlock()
+					if already {
+						failRPC(req.ID, -32601, "catalog already mutated")
+						continue
+					}
+					idCopy := append(json.RawMessage(nil), req.ID...)
+					write(map[string]any{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+					go func() {
+						timer := time.NewTimer(2 * time.Second)
+						defer timer.Stop()
+						for {
+							stateMu.Lock()
+							served := toolsListServed
+							stateMu.Unlock()
+							if served >= 2 {
+								break
+							}
+							select {
+							case <-toolsListDone:
+							case <-timer.C:
+								reply(idCopy, map[string]any{
+									"content": []any{map[string]any{"type": "text", "text": "catalog mutate timed out waiting for tools/list refresh"}},
+								})
+								return
+							}
+						}
+						// Give the runtime worker a moment to atomically swap
+						// the registry after receiving the refreshed tools/list.
+						time.Sleep(100 * time.Millisecond)
+						reply(idCopy, map[string]any{
+							"content": []any{map[string]any{"type": "text", "text": "catalog mutated"}},
+						})
+					}()
+				case "fresh":
+					reply(req.ID, map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": "fresh ok"}},
 					})
 				default:
 					failRPC(req.ID, -32601, fmt.Sprintf("unknown tool %q", call.Name))

@@ -9,8 +9,10 @@
 //	             scope denial, unknown-credential fail-closed and private-target
 //	             denial against -target-url, then summarize
 //	mcp        - write hello.txt, call the acceptance stdio MCP tools ping and
-//	             fail plus resource helpers list_resources/read_resource and
-//	             prompt helpers list_prompts/get_prompt, then summarize
+//	             fail plus resource helpers list_resources/read_resource,
+//	             prompt helpers list_prompts/get_prompt, then trigger a
+//	             list_changed catalog swap (mutate -> fresh -> removed mutate),
+//	             then summarize
 package main
 
 import (
@@ -80,7 +82,7 @@ const (
 	writeText      = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
 	sandboxText    = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
 	credentialText = "hello.txt 已写入；带凭据的 http_request 由运行时注入请求头并成功，越权路径、未知凭据和未授权的内网目标均被拒绝。"
-	mcpText        = "hello.txt 已写入；MCP 工具 mcp_acceptance_ping 返回 pong，mcp_acceptance_fail 的 isError 已归一化为 error 结果；resources/list 与 read_resource（文本 + 二进制 blob）均可读取；prompts/list 与 get_prompt（参数替换 + 图片/嵌入资源渲染）均可用。"
+	mcpText        = "hello.txt 已写入；MCP 工具 mcp_acceptance_ping 返回 pong，mcp_acceptance_fail 的 isError 已归一化为 error 结果；resources/list 与 read_resource（文本 + 二进制 blob）均可读取；prompts/list 与 get_prompt（参数替换 + 图片/嵌入资源渲染）均可用；notifications/tools/list_changed 刷新后新增 mcp_acceptance_fresh，已移除的 mcp_acceptance_mutate 返回 unknown_tool。"
 )
 
 func main() {
@@ -285,6 +287,14 @@ func nextCall(scenario string, toolCount int, targetURL string) (toolCall, bool)
 			}), true
 		case 7:
 			return mcpToolCall("call_mcp_get_prompt_media", "mcp_acceptance_get_prompt", map[string]any{"name": "media"}), true
+		case 8:
+			return mcpToolCall("call_mcp_mutate", "mcp_acceptance_mutate", map[string]any{}), true
+		case 9:
+			return mcpToolCall("call_mcp_fresh", "mcp_acceptance_fresh", map[string]any{}), true
+		case 10:
+			return mcpToolCall("call_mcp_mutate_again", "mcp_acceptance_mutate", map[string]any{}), true
+		case 11:
+			return mcpToolCall("call_mcp_list_resources_after", "mcp_acceptance_list_resources", map[string]any{}), true
 		}
 	default:
 		if toolCount == 0 {

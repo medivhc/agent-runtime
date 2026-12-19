@@ -657,3 +657,49 @@ fail=`error`）。当前验收计数：默认 `make acceptance` **PASS（24/24 c
 工具校验与 README/GA/产品验收/基准/变更记录中的 P57 证据标记。本轮验收运行使用独立
 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace 段的干扰。完整基准/soak 数据与负载窗口
 见 [`docs/benchmarks.md`](./benchmarks.md) §28。
+
+## 18. P58 MCP stdio list_changed 目录刷新验收矩阵（2026-12-20）
+
+> 分支：`p58-par-acceptance`（基于 `origin/main` `f36f3f8`，已含 P57 MCP stdio
+> list_changed 通知合并与目录原子刷新）· 范围：把 P57 MCP list_changed 验收同步进
+> 黑盒验收矩阵，补验收用例、文档一致性测试与基准/soak 证据；不修改运行时。
+
+`examples/acceptance/mock-mcp` fixture 的初始 `tools/list` 返回 `ping`、`fail` 与
+`mutate`；调用 `mcp_acceptance_mutate` 时 fixture 发出
+`notifications/tools/list_changed` 并将目录切换为 `ping` + 新增的 `fresh`（移除
+`fail`/`mutate`），在客户端发出刷新后的 `tools/list` 后才返回 `catalog mutated`，
+使运行时异步目录刷新可确定性完成。`mcp` mock 场景随后调用新注册的
+`mcp_acceptance_fresh`（返回 `fresh ok`）、再次调用已移除的
+`mcp_acceptance_mutate`（由运行时工具注册表以 `unknown_tool` 拒绝）以及
+`mcp_acceptance_list_resources`（确认资源辅助工具在目录原子替换后仍保留）。在线阶段
+仍以 `SIGTERM` 停止 `serve` 后执行离线 `gc` 阶段。新增 2 项检查（MCP 模式由 31 项
+增至 33 项）：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `mcp.list_changed` | `mutate` 触发 `notifications/tools/list_changed`，后台合并并刷新目录：`mcp_acceptance_fresh` 调用返回 `fresh ok`，`mcp_acceptance_list_resources` 仍返回 `acceptance://greeting` 与 `acceptance://{name}` |
+| `mcp.catalog_replace` | 原子替换移除旧工具 `mcp_acceptance_mutate`，再次调用被统一校验拒绝为 `unknown_tool`（`tool "mcp_acceptance_mutate" is not registered`） |
+
+`mcp.audit` 同步扩展为检查 8 个 MCP 工具（ping、fail、list/read resources、
+list/get prompts、mutate、fresh）的 `tool.start`（ok）与 `tool.finish`
+（ping/helpers/fresh=`ok`、fail=`error`、mutate=`ok`+`error`）。当前验收计数：默认
+`make acceptance` **PASS（24/24 checks）**，沙箱 `ACCEPTANCE_SANDBOX=1`
+**PASS（27/27 checks）**，凭据代理 `ACCEPTANCE_CREDENTIALS=1`
+**PASS（30/30 checks）**，MCP 模式 `ACCEPTANCE_MCP=1` **PASS（33/33 checks）**；
+四种模式都包含 5 项离线 `gc` 检查。本轮在 `f36f3f8` 上串行执行（无同机自建并发
+任务；共享开发机负载约 2.5–4.7）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 ACCEPTANCE_OUT=/tmp/opencode/p58-acceptance-mcp ACCEPTANCE_AGENT_PORT=21519 ACCEPTANCE_MOCK_PORT=21520 bash examples/acceptance/run.sh` | **PASS（33/33 checks）** | 9 项 `mcp.*` 全过（`mutate`→`catalog mutated`、刷新后 `fresh`→`fresh ok`、已移除 `mutate`→`unknown_tool`、helper 保留、8 工具审计）；SSE 重放 3 条（ids 28..30）；`gc` 级联 turns=1 messages=26 tool_calls=0 provider_calls=13，audit 41→43、1 条 lease 保留、hash chain 43 条通过 |
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p58-acceptance-default`（端口 21619/21620） | **PASS（24/24 checks）** | 5 项 `gc.*`；`gc` 级联 messages=4/provider_calls=2，audit 19→21、hash chain 21 条通过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1`（端口 21719/21720） | **PASS（27/27 checks）** | 沙箱 allow/deny/audit + 5 项 `gc.*`；级联 messages=8/provider_calls=4，audit 24→26、hash chain 26 条通过 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1`（端口 21819/21820，vault/target 21821/21822） | **PASS（30/30 checks）** | 6 项凭据检查 + 5 项 `gc.*`；2 条真实 lease 保留，audit 34→36、hash chain 36 条通过 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p58-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions（17.9 turns/s，p50 45.2 ms / p95 400.5 ms）；`standard_endpoints` PASS；RSS 35.7→50.6 MiB（增长 14.9 MiB），WAL max 16.1 MiB，health 8/0，audit `ok=true`，SIGTERM 57.4 ms；`load_avg` 2.47/4.62/3.44 → 2.92/4.68/3.46 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p58-refresh bench/regression/refresh.sh` | **完成（20 样本）** | `cold_start 48.417 ms`、`dispatch 1.181 ms`、`context_assembly 0.787 ms`；load startup 2.92/4.68/3.46、dispatch 2.92/4.68/3.46 → 3.00/4.67/3.47，仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`internal/docs` 新增 `TestMCPListChangedDocsAndAcceptance`，锁定 fixture 的
+`notifications/tools/list_changed` 与目录切换、mock 场景、客户端 `mcp.list_changed`
+`/mcp.catalog_replace` 检查、审计 8 工具校验与 README/GA/产品验收/基准/变更记录中的
+P58 证据标记。本轮验收运行使用独立 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace
+段的干扰。完整基准/soak 数据与负载窗口见 [`docs/benchmarks.md`](./benchmarks.md) §29。
