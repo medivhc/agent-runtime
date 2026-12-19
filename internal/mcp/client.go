@@ -3,14 +3,16 @@
 //
 // The client speaks newline-delimited JSON-RPC 2.0 to a trusted server process
 // configured by the operator. It supports the initialize handshake, paginated
-// tools/list and concurrent tools/call requests. No MCP server is started unless
-// it is listed in mcp_servers.
+// tools/list and resources/list + resources/templates/list, concurrent
+// tools/call and resources/read requests. No MCP server is started unless it
+// is listed in mcp_servers.
 package mcp
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,10 +32,14 @@ const (
 	DefaultTimeout = 30 * time.Second
 	// maxMessageBytes bounds one NDJSON line read from the server.
 	maxMessageBytes = 8 << 20
-	// maxToolPages prevents a buggy server from paginating forever.
-	maxToolPages = 100
+	// maxListPages prevents a buggy server from paginating forever.
+	maxListPages = 100
 	// maxTools bounds the number of tools registered from one server.
 	maxTools = 512
+	// maxResources bounds the number of resources returned by one server.
+	maxResources = 512
+	// maxResourceTemplates bounds the number of resource templates returned.
+	maxResourceTemplates = 512
 	// stderrTailBytes bounds the diagnostics captured from a server's stderr.
 	stderrTailBytes = 4 << 10
 	// closeGrace is how long Close waits for a server to exit after stdin EOF.
@@ -176,6 +182,54 @@ func compactJSON(raw json.RawMessage) string {
 	return string(raw)
 }
 
+// Resource is one resources/list entry.
+type Resource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+	Size        *int64 `json:"size,omitempty"`
+}
+
+// ResourceTemplate is one resources/templates/list entry.
+type ResourceTemplate struct {
+	URITemplate string `json:"uriTemplate"`
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mimeType,omitempty"`
+}
+
+// ResourceContent is one content item returned by resources/read. Servers
+// return either text or a base64-encoded blob.
+type ResourceContent struct {
+	URI      string  `json:"uri"`
+	MIMEType string  `json:"mimeType,omitempty"`
+	Text     *string `json:"text,omitempty"`
+	Blob     string  `json:"blob,omitempty"`
+}
+
+// ReadResourceResult is the result of resources/read.
+type ReadResourceResult struct {
+	Contents []ResourceContent `json:"contents"`
+}
+
+type toolsListResult struct {
+	Tools      []ToolInfo `json:"tools"`
+	NextCursor string     `json:"nextCursor"`
+}
+
+type resourcesListResult struct {
+	Resources  []Resource `json:"resources"`
+	NextCursor string     `json:"nextCursor"`
+}
+
+type resourceTemplatesListResult struct {
+	ResourceTemplates []ResourceTemplate `json:"resourceTemplates"`
+	NextCursor        string             `json:"nextCursor"`
+}
+
 // Client is a running MCP server connection.
 type Client struct {
 	cfg ServerConfig
@@ -187,14 +241,15 @@ type Client struct {
 
 	writeMu sync.Mutex
 
-	mu           sync.Mutex
-	nextID       int64
-	pending      map[int64]chan rpcMessage
-	closed       bool
-	closedErr    error
-	protocol     string
-	serverInfo   ServerInfo
-	toolsCapable bool
+	mu               sync.Mutex
+	nextID           int64
+	pending          map[int64]chan rpcMessage
+	closed           bool
+	closedErr        error
+	protocol         string
+	serverInfo       ServerInfo
+	toolsCapable     bool
+	resourcesCapable bool
 
 	done        chan struct{}
 	closeOnce   sync.Once
@@ -248,15 +303,16 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	}
 
 	c := &Client{
-		cfg:          cfg,
-		cmd:          cmd,
-		stdin:        stdin,
-		stdout:       stdout,
-		stderr:       stderr,
-		pending:      make(map[int64]chan rpcMessage),
-		done:         make(chan struct{}),
-		processDone:  make(chan struct{}),
-		toolsCapable: true,
+		cfg:              cfg,
+		cmd:              cmd,
+		stdin:            stdin,
+		stdout:           stdout,
+		stderr:           stderr,
+		pending:          make(map[int64]chan rpcMessage),
+		done:             make(chan struct{}),
+		processDone:      make(chan struct{}),
+		toolsCapable:     true,
+		resourcesCapable: true,
 	}
 	go c.readLoop()
 	go c.readStderr()
@@ -284,6 +340,7 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	}
 	if initRes.Capabilities != nil {
 		_, c.toolsCapable = initRes.Capabilities["tools"]
+		_, c.resourcesCapable = initRes.Capabilities["resources"]
 	}
 	c.mu.Lock()
 	c.protocol = initRes.ProtocolVersion
@@ -355,6 +412,14 @@ func (c *Client) SupportsTools() bool {
 	return c.toolsCapable
 }
 
+// SupportsResources reports whether the server advertised the resources
+// capability (or omitted capabilities entirely).
+func (c *Client) SupportsResources() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.resourcesCapable
+}
+
 // StderrTail returns up to the last 4 KiB of stderr captured from the server.
 func (c *Client) StderrTail() string {
 	c.stderrMu.Lock()
@@ -391,48 +456,179 @@ func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
 	if !c.SupportsTools() {
 		return nil, nil
 	}
+	all, err := listPaged(ctx, c, "tools/list", "tools", maxTools, func(raw json.RawMessage) ([]ToolInfo, string, error) {
+		var res toolsListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, "", fmt.Errorf("mcp: decode tools/list result: %w", err)
+		}
+		return res.Tools, res.NextCursor, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(all))
+	for _, info := range all {
+		if strings.TrimSpace(info.Name) == "" {
+			return nil, fmt.Errorf("mcp: server %q returned a tool with an empty name", serverLabel(c.cfg))
+		}
+		if seen[info.Name] {
+			return nil, fmt.Errorf("mcp: server %q returned duplicate tool %q", serverLabel(c.cfg), info.Name)
+		}
+		seen[info.Name] = true
+	}
+	return all, nil
+}
+
+// ListResources fetches every page of resources/list. Servers that do not
+// advertise the resources capability return an empty slice without a request.
+func (c *Client) ListResources(ctx context.Context) ([]Resource, error) {
+	if !c.SupportsResources() {
+		return nil, nil
+	}
+	all, err := listPaged(ctx, c, "resources/list", "resources", maxResources, func(raw json.RawMessage) ([]Resource, string, error) {
+		var res resourcesListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, "", fmt.Errorf("mcp: decode resources/list result: %w", err)
+		}
+		return res.Resources, res.NextCursor, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(all))
+	for _, res := range all {
+		if strings.TrimSpace(res.URI) == "" {
+			return nil, fmt.Errorf("mcp: server %q returned a resource with an empty uri", serverLabel(c.cfg))
+		}
+		if seen[res.URI] {
+			return nil, fmt.Errorf("mcp: server %q returned duplicate resource %q", serverLabel(c.cfg), res.URI)
+		}
+		seen[res.URI] = true
+	}
+	return all, nil
+}
+
+// ListResourceTemplates fetches every page of resources/templates/list. A
+// server that answers method-not-found (-32601) is treated as exposing no
+// templates, since templates are optional within the resources capability.
+func (c *Client) ListResourceTemplates(ctx context.Context) ([]ResourceTemplate, error) {
+	if !c.SupportsResources() {
+		return nil, nil
+	}
+	all, err := listPaged(ctx, c, "resources/templates/list", "resource templates", maxResourceTemplates, func(raw json.RawMessage) ([]ResourceTemplate, string, error) {
+		var res resourceTemplatesListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, "", fmt.Errorf("mcp: decode resources/templates/list result: %w", err)
+		}
+		return res.ResourceTemplates, res.NextCursor, nil
+	})
+	if err != nil {
+		if isMethodNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	seen := make(map[string]bool, len(all))
+	for _, tmpl := range all {
+		if strings.TrimSpace(tmpl.URITemplate) == "" {
+			return nil, fmt.Errorf("mcp: server %q returned a resource template with an empty uriTemplate", serverLabel(c.cfg))
+		}
+		if seen[tmpl.URITemplate] {
+			return nil, fmt.Errorf("mcp: server %q returned duplicate resource template %q", serverLabel(c.cfg), tmpl.URITemplate)
+		}
+		seen[tmpl.URITemplate] = true
+	}
+	return all, nil
+}
+
+// ReadResource invokes resources/read for one URI. Text and blob contents are
+// validated (exactly one must be present, blobs must be base64).
+func (c *Client) ReadResource(ctx context.Context, uri string) ([]ResourceContent, error) {
+	uri = strings.TrimSpace(uri)
+	if uri == "" {
+		return nil, errors.New("mcp: resource uri is required")
+	}
+	if strings.IndexByte(uri, 0) >= 0 {
+		return nil, errors.New("mcp: resource uri contains NUL")
+	}
+	if !c.SupportsResources() {
+		return nil, fmt.Errorf("mcp: server %q does not advertise resources", serverLabel(c.cfg))
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var all []ToolInfo
-	seen := make(map[string]bool)
+	var res ReadResourceResult
+	if err := c.call(ctx, "resources/read", map[string]any{"uri": uri}, &res); err != nil {
+		return nil, err
+	}
+	if len(res.Contents) == 0 {
+		return nil, fmt.Errorf("mcp: resource %q returned no contents", uri)
+	}
+	out := make([]ResourceContent, 0, len(res.Contents))
+	for i, item := range res.Contents {
+		if strings.TrimSpace(item.URI) == "" {
+			item.URI = uri
+		}
+		hasText := item.Text != nil
+		hasBlob := item.Blob != ""
+		if hasText && hasBlob {
+			return nil, fmt.Errorf("mcp: resource %q content[%d] has both text and blob", uri, i)
+		}
+		if !hasText && !hasBlob {
+			return nil, fmt.Errorf("mcp: resource %q content[%d] has neither text nor blob", uri, i)
+		}
+		if hasBlob {
+			if _, err := base64.StdEncoding.DecodeString(item.Blob); err != nil {
+				return nil, fmt.Errorf("mcp: resource %q content[%d] invalid base64 blob: %w", uri, i, err)
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func listPaged[T any](ctx context.Context, c *Client, method, label string, maxItems int, decode func(json.RawMessage) ([]T, string, error)) ([]T, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var all []T
 	seenCursor := make(map[string]bool)
 	cursor := ""
-	for page := 0; page < maxToolPages; page++ {
+	for page := 0; page < maxListPages; page++ {
 		params := map[string]any{}
 		if cursor != "" {
 			params["cursor"] = cursor
 		}
-		var res struct {
-			Tools      []ToolInfo `json:"tools"`
-			NextCursor string     `json:"nextCursor"`
-		}
-		if err := c.call(ctx, "tools/list", params, &res); err != nil {
+		var raw json.RawMessage
+		if err := c.call(ctx, method, params, &raw); err != nil {
 			return nil, err
 		}
-		all = append(all, res.Tools...)
-		if len(all) > maxTools {
-			return nil, fmt.Errorf("mcp: server %q returned more than %d tools", serverLabel(c.cfg), maxTools)
+		if len(bytes.TrimSpace(raw)) == 0 || string(bytes.TrimSpace(raw)) == "null" {
+			raw = json.RawMessage(`{}`)
 		}
-		if res.NextCursor == "" {
-			for _, info := range all {
-				if strings.TrimSpace(info.Name) == "" {
-					return nil, fmt.Errorf("mcp: server %q returned a tool with an empty name", serverLabel(c.cfg))
-				}
-				if seen[info.Name] {
-					return nil, fmt.Errorf("mcp: server %q returned duplicate tool %q", serverLabel(c.cfg), info.Name)
-				}
-				seen[info.Name] = true
-			}
+		items, next, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(all) > maxItems {
+			return nil, fmt.Errorf("mcp: server %q returned more than %d %s", serverLabel(c.cfg), maxItems, label)
+		}
+		if next == "" {
 			return all, nil
 		}
-		if seenCursor[res.NextCursor] {
-			return nil, fmt.Errorf("mcp: server %q repeated tools/list cursor %q", serverLabel(c.cfg), res.NextCursor)
+		if seenCursor[next] {
+			return nil, fmt.Errorf("mcp: server %q repeated %s cursor %q", serverLabel(c.cfg), method, next)
 		}
-		seenCursor[res.NextCursor] = true
-		cursor = res.NextCursor
+		seenCursor[next] = true
+		cursor = next
 	}
-	return nil, fmt.Errorf("mcp: server %q exceeded %d tools/list pages", serverLabel(c.cfg), maxToolPages)
+	return nil, fmt.Errorf("mcp: server %q exceeded %d %s pages", serverLabel(c.cfg), maxListPages, method)
+}
+
+func isMethodNotFound(err error) bool {
+	var rpcErr *rpcError
+	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
 }
 
 // CallTool invokes one remote tool with raw JSON arguments.

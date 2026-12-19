@@ -223,7 +223,9 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 ### 场景 3.1：接入 MCP stdio 工具
 
 `mcp_servers` 配置会在 `serve` / `run` 启动时拉起外部 stdio MCP 服务器，完成
-`initialize` 后把远端工具按 `mcp_<server>_<tool>` 注册进工具注册表：
+`initialize` 后把远端工具按 `mcp_<server>_<tool>` 注册进工具注册表；服务器声明
+`resources` 能力时还会注册 `mcp_<server>_list_resources` 与
+`mcp_<server>_read_resource` 辅助工具：
 
 ```json
 {
@@ -237,8 +239,9 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 }
 ```
 
-服务器进程不经过 shell、不暴露给模型作为命令入口；连接/工具列表失败会阻止启动。
-每个工具的参数按远端 `inputSchema` 做统一校验，结果复用 redaction 与结果截断规则。
+服务器进程不经过 shell、不暴露给模型作为命令入口；连接/列表失败会阻止启动。
+每个工具的参数按远端 `inputSchema` 做统一校验，资源读取把文本直接回填、二进制
+blob 保留 base64 并附可读标记，所有结果复用 redaction 与结果截断规则。
 字段、命名与超时语义见 [`docs/config.md`](docs/config.md) §2.6。
 
 ### 场景 4：端到端验收与发布演示

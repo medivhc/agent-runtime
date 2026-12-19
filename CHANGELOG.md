@@ -9,6 +9,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P55 MCP resources support: extended the stdio MCP adapter with
+  `resources/list` (paginated), `resources/templates/list` (paginated; JSON-RPC
+  `-32601` treated as no templates) and `resources/read` with URI/base64/text-or-blob
+  validation. Servers advertising the resources capability now get two reserved
+  helper tools registered in `serve`/`run`: `mcp_<server>_list_resources` returning
+  normalized `resources` + `resourceTemplates` JSON, and `mcp_<server>_read_resource`
+  accepting `{"uri":"..."}` and returning text contents or marked base64 blobs plus
+  structured contents. Added helper-process tests for pagination, capability gating,
+  duplicate/error validation, registry invocation and command wiring; updated
+  README, config, design docs and CHANGELOG.
 - P54 data-retention/gc acceptance/docs alignment: `examples/acceptance` now always
   runs an offline `gc` phase after gracefully stopping `serve`. A new
   `examples/acceptance/gc-check` helper drives the real `agent-runtime gc --config`

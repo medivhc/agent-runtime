@@ -68,9 +68,12 @@ func runHelperServer() {
 				replyErr(req.ID, -32000, "init refused")
 				continue
 			}
-			caps := map[string]any{"tools": map[string]any{}}
-			if mode == "no_tools" {
+			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}
+			switch mode {
+			case "no_tools":
 				caps = map[string]any{}
+			case "tools_only":
+				caps = map[string]any{"tools": map[string]any{}}
 			}
 			reply(req.ID, map[string]any{
 				"protocolVersion": "2024-11-05",
@@ -168,6 +171,108 @@ func runHelperServer() {
 			default:
 				replyErr(req.ID, -32602, "unknown tool")
 			}
+		case "resources/list":
+			var params struct {
+				Cursor string `json:"cursor"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			if mode == "loop_resource_pagination" {
+				reply(req.ID, map[string]any{
+					"resources":  []any{map[string]any{"uri": "file:///loop", "name": "loop"}},
+					"nextCursor": "same",
+				})
+				continue
+			}
+			if mode == "duplicate_resource" {
+				reply(req.ID, map[string]any{
+					"resources": []any{
+						map[string]any{"uri": "file:///dup", "name": "one"},
+						map[string]any{"uri": "file:///dup", "name": "two"},
+					},
+				})
+				continue
+			}
+			switch params.Cursor {
+			case "":
+				reply(req.ID, map[string]any{
+					"resources": []any{
+						map[string]any{
+							"uri":         "file:///a.txt",
+							"name":        "a.txt",
+							"title":       "Alpha",
+							"description": "First resource",
+							"mimeType":    "text/plain",
+							"size":        14,
+						},
+					},
+					"nextCursor": "res-2",
+				})
+			case "res-2":
+				reply(req.ID, map[string]any{
+					"resources": []any{
+						map[string]any{
+							"uri":      "file:///b.bin",
+							"name":     "b.bin",
+							"mimeType": "application/octet-stream",
+						},
+					},
+				})
+			default:
+				replyErr(req.ID, -32602, "unknown resource cursor")
+			}
+		case "resources/templates/list":
+			if mode == "no_resource_templates" {
+				replyErr(req.ID, -32601, "method not found")
+				continue
+			}
+			reply(req.ID, map[string]any{
+				"resourceTemplates": []any{
+					map[string]any{
+						"uriTemplate": "file:///{path}",
+						"name":        "files",
+						"description": "Read a file",
+						"mimeType":    "text/plain",
+					},
+				},
+			})
+		case "resources/read":
+			var params struct {
+				URI string `json:"uri"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			switch params.URI {
+			case "file:///a.txt":
+				reply(req.ID, map[string]any{
+					"contents": []any{map[string]any{
+						"uri": "file:///a.txt", "mimeType": "text/plain", "text": "hello resource",
+					}},
+				})
+			case "file:///b.bin":
+				reply(req.ID, map[string]any{
+					"contents": []any{map[string]any{
+						"uri": "file:///b.bin", "mimeType": "application/octet-stream", "blob": "AAEC",
+					}},
+				})
+			case "file:///multi":
+				reply(req.ID, map[string]any{
+					"contents": []any{
+						map[string]any{"uri": "file:///multi", "mimeType": "text/plain", "text": "one"},
+						map[string]any{"mimeType": "text/plain", "text": "two"},
+					},
+				})
+			case "file:///empty":
+				reply(req.ID, map[string]any{"contents": []any{}})
+			case "file:///invalid-blob":
+				reply(req.ID, map[string]any{
+					"contents": []any{map[string]any{"uri": params.URI, "mimeType": "application/octet-stream", "blob": "%%%"}},
+				})
+			case "file:///both":
+				reply(req.ID, map[string]any{
+					"contents": []any{map[string]any{"uri": params.URI, "text": "x", "blob": "AAEC"}},
+				})
+			default:
+				replyErr(req.ID, -32002, "resource not found")
+			}
 		default:
 			if len(req.ID) > 0 && string(req.ID) != "null" {
 				replyErr(req.ID, -32601, "method not found")
@@ -213,6 +318,9 @@ func TestConnectListAndCallTools(t *testing.T) {
 	}
 	if !c.SupportsTools() {
 		t.Fatal("SupportsTools = false, want true")
+	}
+	if !c.SupportsResources() {
+		t.Fatal("SupportsResources = false, want true")
 	}
 
 	tools, err := c.ListTools(context.Background())
@@ -261,6 +369,121 @@ func TestConnectListAndCallTools(t *testing.T) {
 	}
 	if got := res.Text(); got != `{"answer":42}` {
 		t.Fatalf("structured text = %q", got)
+	}
+
+	resources, err := c.ListResources(context.Background())
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	if len(resources) != 2 || resources[0].URI != "file:///a.txt" || resources[0].Name != "a.txt" || resources[0].Size == nil || *resources[0].Size != 14 {
+		t.Fatalf("resources = %+v", resources)
+	}
+	if resources[1].URI != "file:///b.bin" || resources[1].MIMEType != "application/octet-stream" {
+		t.Fatalf("second resource = %+v", resources[1])
+	}
+	templates, err := c.ListResourceTemplates(context.Background())
+	if err != nil {
+		t.Fatalf("ListResourceTemplates: %v", err)
+	}
+	if len(templates) != 1 || templates[0].URITemplate != "file:///{path}" || templates[0].Name != "files" {
+		t.Fatalf("templates = %+v", templates)
+	}
+	contents, err := c.ReadResource(context.Background(), "file:///a.txt")
+	if err != nil {
+		t.Fatalf("ReadResource a.txt: %v", err)
+	}
+	if len(contents) != 1 || contents[0].Text == nil || *contents[0].Text != "hello resource" {
+		t.Fatalf("a.txt contents = %+v", contents)
+	}
+	contents, err = c.ReadResource(context.Background(), "file:///b.bin")
+	if err != nil {
+		t.Fatalf("ReadResource b.bin: %v", err)
+	}
+	if len(contents) != 1 || contents[0].Blob != "AAEC" {
+		t.Fatalf("b.bin contents = %+v", contents)
+	}
+	contents, err = c.ReadResource(context.Background(), " file:///multi ")
+	if err != nil {
+		t.Fatalf("ReadResource multi: %v", err)
+	}
+	if len(contents) != 2 || contents[1].URI != "file:///multi" {
+		t.Fatalf("multi contents = %+v", contents)
+	}
+}
+
+func TestResourceErrorsAndOptions(t *testing.T) {
+	toolsOnly, err := Connect(context.Background(), helperConfig(t, "tools_only", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect tools_only: %v", err)
+	}
+	defer toolsOnly.Close()
+	if toolsOnly.SupportsResources() {
+		t.Fatal("SupportsResources = true for tools-only server")
+	}
+	if resources, err := toolsOnly.ListResources(context.Background()); err != nil || len(resources) != 0 {
+		t.Fatalf("ListResources tools_only = %v, %v", resources, err)
+	}
+	if templates, err := toolsOnly.ListResourceTemplates(context.Background()); err != nil || len(templates) != 0 {
+		t.Fatalf("ListResourceTemplates tools_only = %v, %v", templates, err)
+	}
+	if _, err := toolsOnly.ReadResource(context.Background(), "file:///a.txt"); err == nil || !containsAll(err.Error(), "does not advertise resources") {
+		t.Fatalf("ReadResource tools_only err = %v", err)
+	}
+
+	loop, err := Connect(context.Background(), helperConfig(t, "loop_resource_pagination", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect loop_resource_pagination: %v", err)
+	}
+	defer loop.Close()
+	if _, err := loop.ListResources(context.Background()); err == nil || !containsAll(err.Error(), "repeated", "cursor") {
+		t.Fatalf("loop ListResources err = %v, want repeated cursor", err)
+	}
+
+	dup, err := Connect(context.Background(), helperConfig(t, "duplicate_resource", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect duplicate_resource: %v", err)
+	}
+	defer dup.Close()
+	if _, err := dup.ListResources(context.Background()); err == nil || !containsAll(err.Error(), "duplicate", "file:///dup") {
+		t.Fatalf("duplicate ListResources err = %v", err)
+	}
+
+	noTemplates, err := Connect(context.Background(), helperConfig(t, "no_resource_templates", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect no_resource_templates: %v", err)
+	}
+	defer noTemplates.Close()
+	if templates, err := noTemplates.ListResourceTemplates(context.Background()); err != nil || len(templates) != 0 {
+		t.Fatalf("ListResourceTemplates method-not-found = %v, %v", templates, err)
+	}
+
+	c, err := Connect(context.Background(), helperConfig(t, "", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.ReadResource(context.Background(), "  "); err == nil || !containsAll(err.Error(), "uri is required") {
+		t.Fatalf("ReadResource empty uri err = %v", err)
+	}
+	if _, err := c.ReadResource(context.Background(), "file:///missing"); err == nil || !containsAll(err.Error(), "resource not found") {
+		t.Fatalf("ReadResource missing err = %v", err)
+	}
+	for uri, want := range map[string]string{
+		"file:///empty":        "no contents",
+		"file:///invalid-blob": "base64",
+		"file:///multi":        "",
+		"file:///both":         "both text and blob",
+	} {
+		contents, err := c.ReadResource(context.Background(), uri)
+		if want == "" {
+			if err != nil || len(contents) != 2 {
+				t.Fatalf("ReadResource %s = %+v, %v", uri, contents, err)
+			}
+			continue
+		}
+		if err == nil || !containsAll(err.Error(), want) {
+			t.Fatalf("ReadResource %s err = %v, want %q", uri, err, want)
+		}
 	}
 }
 
@@ -324,6 +547,9 @@ func TestConnectFailuresAndOptions(t *testing.T) {
 	}
 	if noTools.SupportsTools() {
 		t.Fatal("SupportsTools = true for empty capabilities")
+	}
+	if noTools.SupportsResources() {
+		t.Fatal("SupportsResources = true for empty capabilities")
 	}
 	tools, err := noTools.ListTools(context.Background())
 	if err != nil || len(tools) != 0 {

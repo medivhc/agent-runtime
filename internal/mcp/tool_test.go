@@ -130,3 +130,127 @@ func TestRegisterToolsRejectsInvalidSchema(t *testing.T) {
 		t.Fatalf("RegisterTools invalid schema err = %v", err)
 	}
 }
+
+func TestRegisterResourcesAndInvoke(t *testing.T) {
+	c, err := Connect(context.Background(), helperConfig(t, "", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Close()
+
+	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
+	names, err := RegisterResources(registry, "helper", c)
+	if err != nil {
+		t.Fatalf("RegisterResources: %v", err)
+	}
+	wantNames := []string{"mcp_helper_list_resources", "mcp_helper_read_resource"}
+	if len(names) != len(wantNames) {
+		t.Fatalf("names = %v, want %v", names, wantNames)
+	}
+	for i, want := range wantNames {
+		if names[i] != want {
+			t.Fatalf("names = %v, want %v", names, wantNames)
+		}
+		if _, ok := registry.Lookup(want); !ok {
+			t.Fatalf("%s not registered", want)
+		}
+	}
+	listSpecs := registry.Specs([]string{"mcp_helper_list_resources"})
+	if len(listSpecs) != 1 || !strings.Contains(listSpecs[0].Description, "[MCP helper]") {
+		t.Fatalf("list spec = %+v", listSpecs)
+	}
+	readSpecs := registry.Specs([]string{"mcp_helper_read_resource"})
+	if len(readSpecs) != 1 || !strings.Contains(string(readSpecs[0].Parameters), `"uri"`) {
+		t.Fatalf("read spec = %+v", readSpecs)
+	}
+
+	invoke := func(name, args string) tools.Result {
+		return registry.Invoke(context.Background(), tools.Call{
+			ID:        "call_res",
+			SessionID: "ses_1",
+			Name:      name,
+			Arguments: json.RawMessage(args),
+			Workspace: t.TempDir(),
+		}, tools.InvokeOptions{Timeout: 2 * time.Second})
+	}
+
+	res := invoke("mcp_helper_list_resources", `{}`)
+	if res.IsError || res.Meta[tools.MetaOutcome] != tools.OutcomeOK {
+		t.Fatalf("list result = %+v", res)
+	}
+	var listing struct {
+		Resources         []Resource         `json:"resources"`
+		ResourceTemplates []ResourceTemplate `json:"resourceTemplates"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &listing); err != nil {
+		t.Fatalf("decode list content %q: %v", res.Content, err)
+	}
+	if len(listing.Resources) != 2 || listing.Resources[0].URI != "file:///a.txt" || listing.Resources[0].Title != "Alpha" {
+		t.Fatalf("listing resources = %+v", listing.Resources)
+	}
+	if len(listing.ResourceTemplates) != 1 || listing.ResourceTemplates[0].URITemplate != "file:///{path}" {
+		t.Fatalf("listing templates = %+v", listing.ResourceTemplates)
+	}
+	if string(res.Structured) != res.Content {
+		t.Fatalf("list structured = %s, content = %s", res.Structured, res.Content)
+	}
+
+	res = invoke("mcp_helper_read_resource", `{"uri":"file:///a.txt"}`)
+	if res.IsError || res.Content != "hello resource" {
+		t.Fatalf("read text result = %+v", res)
+	}
+	if !strings.Contains(string(res.Structured), `"text":"hello resource"`) {
+		t.Fatalf("read text structured = %s", res.Structured)
+	}
+
+	res = invoke("mcp_helper_read_resource", `{"uri":"file:///b.bin"}`)
+	if res.IsError || !strings.Contains(res.Content, "[binary resource file:///b.bin (application/octet-stream)") || !strings.HasSuffix(res.Content, "AAEC") {
+		t.Fatalf("read binary result = %+v", res)
+	}
+	if !strings.Contains(string(res.Structured), `"blob":"AAEC"`) {
+		t.Fatalf("read binary structured = %s", res.Structured)
+	}
+
+	res = invoke("mcp_helper_read_resource", `{"uri":"file:///multi"}`)
+	if res.IsError || res.Content != "one\ntwo" {
+		t.Fatalf("read multi result = %+v", res)
+	}
+
+	res = invoke("mcp_helper_read_resource", `{}`)
+	if !res.IsError || res.Meta[tools.MetaErrorCode] != "invalid_arguments" {
+		t.Fatalf("read invalid args result = %+v", res)
+	}
+
+	res = invoke("mcp_helper_read_resource", `{"uri":"file:///missing"}`)
+	if !res.IsError || res.Meta[tools.MetaErrorCode] != "tool_error" || !strings.Contains(res.Content, "resource not found") {
+		t.Fatalf("read missing result = %+v", res)
+	}
+
+	if _, err := RegisterResources(registry, "helper", c); err == nil || !strings.Contains(err.Error(), "duplicate tool name") {
+		t.Fatalf("duplicate RegisterResources err = %v", err)
+	}
+
+	collide := tools.NewRegistry(tools.NewJSONSchemaValidator())
+	if _, err := RegisterTools(collide, "bad", c, []ToolInfo{{Name: "list_resources"}}); err != nil {
+		t.Fatalf("RegisterTools collision setup: %v", err)
+	}
+	if _, err := RegisterResources(collide, "bad", c); err == nil || !strings.Contains(err.Error(), "duplicate tool name") {
+		t.Fatalf("colliding RegisterResources err = %v", err)
+	}
+}
+
+func TestRegisterResourcesSkipsToolsOnlyServer(t *testing.T) {
+	c, err := Connect(context.Background(), helperConfig(t, "tools_only", 2*time.Second))
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer c.Close()
+	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
+	names, err := RegisterResources(registry, "helper", c)
+	if err != nil || len(names) != 0 {
+		t.Fatalf("RegisterResources tools_only = %v, %v", names, err)
+	}
+	if _, ok := registry.Lookup("mcp_helper_list_resources"); ok {
+		t.Fatal("resource helper registered for tools-only server")
+	}
+}

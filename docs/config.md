@@ -121,9 +121,17 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 ### 2.6 `mcp_servers`
 
 可选的外部工具适配器：启动 stdio MCP（Model Context Protocol）服务器进程，完成
-`initialize` 握手后拉取 `tools/list`，并把每个工具注册为
-`mcp_<server>_<tool>`（非法字符替换为 `_`，超长或改写时追加 8 位哈希后缀）。
-`serve` 与 `run` 启动时连接所有列出的服务器；连接、握手或拉取工具失败会阻止启动
+`initialize` 握手后按服务器声明的能力注册工具：
+
+- `tools` 能力：分页拉取 `tools/list`，把每个工具注册为
+  `mcp_<server>_<tool>`（非法字符替换为 `_`，超长或改写时追加 8 位哈希后缀）。
+- `resources` 能力：分页拉取 `resources/list` 与 `resources/templates/list`，并注册
+  两个保留辅助工具 `mcp_<server>_list_resources`（返回 `resources` 与
+  `resourceTemplates` 的 JSON）和 `mcp_<server>_read_resource`（参数
+  `{"uri":"..."}`，调用 `resources/read`）。`resources/templates/list` 返回
+  JSON-RPC `-32601` 时视为没有模板；辅助工具与远端工具重名会阻止启动。
+
+`serve` 与 `run` 启动时连接所有列出的服务器；连接、握手或能力列表失败会阻止启动
 并清理已启动的子进程。服务器进程是运维配置的可信本地进程，命令以 argv 直接执行，
 不经过 shell；子进程继承当前环境，`env` 中的键值会覆盖或追加。
 
@@ -146,13 +154,15 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `mcp_servers.<name>.command` | string | 必填 | 要执行的服务器可执行文件；不以 shell 解析 |
 | `mcp_servers.<name>.args` | []string | `[]` | 传给 `command` 的参数数组 |
 | `mcp_servers.<name>.env` | map[string]string | `{}` | 附加/覆盖的子进程环境变量；建议优先用继承环境，避免把密钥写进配置文件 |
-| `mcp_servers.<name>.timeout` | duration | `30s` | 单次 MCP 请求（`initialize`、`tools/list`、`tools/call`）超时，必须 `> 0` |
+| `mcp_servers.<name>.timeout` | duration | `30s` | 单次 MCP 请求（`initialize`、`tools/list`、`tools/call`、`resources/*`）超时，必须 `> 0` |
 
 工具参数按服务器返回的 `inputSchema` 经统一 JSON Schema 校验后转发到
 `tools/call`；文本内容回填模型，`isError=true` 归一化为 `error` 结果
-（`error_code=mcp_tool_error`）。工具结果仍受全局 redaction 与
-`max_tool_result_bytes` 截断/artifact 规则约束；MCP 响应只支持 tools 能力，
-未实现 resources/prompts 客户端能力。
+（`error_code=mcp_tool_error`）。`read_resource` 的文本内容直接拼接回填，二进制
+`blob` 校验 base64 后保留原文并以可读头标记，同时把完整 `contents` 放入
+structured 结果。工具与资源结果仍受全局 redaction 与 `max_tool_result_bytes`
+截断/artifact 规则约束；MCP 响应支持 tools 与 resources 能力，未实现
+`resources/subscribe`、prompts、sampling、roots、SSE/HTTP 传输或 MCP 服务端。
 
 ## 3. 环境变量覆盖
 
