@@ -20,6 +20,7 @@ import (
 	"github.com/medivhc/agent-runtime/internal/buildinfo"
 	"github.com/medivhc/agent-runtime/internal/clock"
 	"github.com/medivhc/agent-runtime/internal/config"
+	"github.com/medivhc/agent-runtime/internal/cred"
 	"github.com/medivhc/agent-runtime/internal/engine"
 	"github.com/medivhc/agent-runtime/internal/id"
 	"github.com/medivhc/agent-runtime/internal/provider"
@@ -173,15 +174,27 @@ func serveWithContext(parent context.Context, args []string) error {
 	sessions := session.NewManager(repo, ids, clk)
 	logger := audit.NewLogger(st, tools.BasicRedactor{})
 
-	prov, err := buildProvider(cfg)
+	vault, err := buildVault(cfg)
+	if err != nil {
+		if cfg.Provider.APIKey.Source == "vault" {
+			return fmt.Errorf("serve: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "agent-runtime: warning: %v; credential tools will fail closed\n", err)
+		vault = nil
+	}
+	prov, err := buildProvider(cfg, vault)
 	if err != nil {
 		return err
 	}
+	broker := buildBroker(cfg, st, logger, clk, vault)
 	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
 	if err := tools.RegisterFileTools(registry, tools.FileToolOptions{
 		MaxFileBytes: cfg.Sandbox.MaxFileBytes,
 	}); err != nil {
 		return fmt.Errorf("serve: register tools: %w", err)
+	}
+	if err := tools.RegisterHTTPTool(registry, tools.HTTPToolOptions{}); err != nil {
+		return fmt.Errorf("serve: register http_request: %w", err)
 	}
 	runner, err := buildSandbox(cfg)
 	if err != nil {
@@ -212,6 +225,7 @@ func serveWithContext(parent context.Context, args []string) error {
 		Provider: prov,
 		Tools:    registry,
 		Sandbox:  runner,
+		Cred:     broker,
 		Audit:    logger,
 		Clock:    clk,
 		Config: engine.Config{
@@ -282,7 +296,7 @@ func buildSandbox(cfg *config.Config) (sandbox.Runner, error) {
 	}), nil
 }
 
-func buildProvider(cfg *config.Config) (provider.Provider, error) {
+func buildProvider(cfg *config.Config, vault cred.Vault) (provider.Provider, error) {
 	if strings.TrimSpace(cfg.Provider.BaseURL) == "" {
 		return nil, nil
 	}
@@ -301,7 +315,11 @@ func buildProvider(cfg *config.Config) (provider.Provider, error) {
 			}
 		}
 	case "vault":
-		return nil, fmt.Errorf("provider: vault api keys are not wired yet")
+		secret, err := loadVaultSecret(context.Background(), vault, cfg.Provider.APIKey.VaultSecret)
+		if err != nil {
+			return nil, fmt.Errorf("provider: load vault api key: %w", err)
+		}
+		key = secret
 	}
 	client, err := openai.New(openai.Config{
 		BaseURL:        cfg.Provider.BaseURL,

@@ -278,10 +278,11 @@ agent-runtime help
 }
 ```
 
-> **实现状态**：`credentials` / `vault` 目前只做配置解析与 `doctor` 检查；工具侧的 lease /
-> egress 注入和 `http_request` 尚未接入（见 §4.4、§4.6）。Provider 的
-> `api_key.source=vault` 会明确报错 “vault api keys are not wired yet”，生产请使用
-> `source=env`。
+> **实现状态**：`credentials` / `vault` 已接通：`internal/cred` 的 Broker 负责 lease
+> 生命周期、scope 校验、审计与 `Grants` 注入，`nexusvault` 提供 nexus Connect 客户端，
+> engine 在工具调用前自动 `Acquire` / `Grants` 并在调用结束后 `Close` / `Revoke`。
+> `http_request` 已注册（默认拒绝 loopback/私网目标），Provider 的
+> `api_key.source=vault` 也在启动时通过同一 vault 读取（见 §4.4、§4.6、§7）。
 
 优先级：命令行 flag > 环境变量（`AGENT_RUNTIME_*`）> 配置文件 > 默认值。
 `api_key` 支持 `env` / `vault` 两种来源；**不支持把明文 key 写进配置文件**（若出现则拒绝启动）。
@@ -636,10 +637,11 @@ type CompiledSchema interface {
 | `write_file` | 写工作区文件 | 开 | 原子写；禁止符号链接逃逸；单文件 `max_file_bytes` |
 | `list_dir` | 列目录 | 开 | 深度/条目上限 |
 | `run_command` | 执行 argv | **关** | 需显式配置 allowlist；无 shell；沙箱执行 |
-| `http_request` | 受控 HTTP 请求 | **未实现（规划）** | 依赖 §4.6 的 egress 注入；当前不注册 |
+| `http_request` | 受控 HTTP 请求 | 开 | 仅 http(s)、不跟随重定向；默认拒绝 loopback/私网；凭据由 §4.6 的 egress 注入 |
 
-当前实际注册 4 个内置工具：`read_file`、`write_file`、`list_dir`、`run_command`。
-`http_request` 与凭据代理一起留待后续迭代。
+当前实际注册 5 个内置工具：`read_file`、`write_file`、`list_dir`、`run_command`（需
+allowlist）与 `http_request`。`http_request` 声明可选 `credential` 参数，engine 按 §4.6
+为本次工具调用创建短期 lease 并注入 `Grants`；未配置 broker 或缺少授权时 fail closed。
 
 工具调用规则：
 
@@ -777,10 +779,11 @@ type CredentialConfig struct {
 }
 ```
 
-> **实现状态**：`internal/cred` 已包含 `Vault` / `Broker` / `Lease` / `Grants` 类型和
-> `nexusvault` 客户端，配置也能解析 `credentials` / `vault`；但 engine 尚未调用
-> `Broker.Acquire`，工具不会收到 `Grants`，`http_request` 也未注册。因此凭据代理目前是
-> **接口骨架**，§7 描述的行为尚未交付，不能作为当前能力对外承诺。
+> **实现状态**：`internal/cred` 已实现 `Broker.Acquire` / `Revoke` / `Grants` 与
+> `Grants.Do` / `Env` / `Close`，`nexusvault` 实现 `GetSecret` / `ListSecrets`，lease 元数据
+> 写入 `credential_leases`（不含 secret），engine 在每次工具调用前后自动发放与撤销 lease。
+> `http_request` 已注册并接入 egress 注入。§7 描述的 lease 生命周期、scope 校验、默认拒绝
+> 私网/loopback、失败关闭与审计均已交付。
 
 ### 4.7 `internal/audit`：审计
 
@@ -1458,8 +1461,9 @@ tool 声明需要 credential "github"
 - 仍然要求：命令在 allowlist、scope 匹配、lease 短 TTL、审计记录环境变量名。
 - 明确风险：子进程可读取/外传密钥；因此默认关闭，且必须在文档中提示。
 
-**MVP 范围：只实现 A。** B 只保留接口，W-14 视需求再启用；这样"agent 永远拿不到
-明文密钥"在默认配置下成立。
+**MVP 范围：默认只启用 A。** B 通过 `allow_ambient: true` 显式 opt-in；`Grants.Env`
+在未开启时返回 `ErrScopeDenied` 并写 `cred.env` denied 审计，开启后才返回明文并记录环境
+变量名。这样"agent 永远拿不到明文密钥"在默认配置下成立。
 
 ### 7.5 Provider API key 的处理
 
@@ -1857,8 +1861,8 @@ W-14 的 `Vault` 接口在 W-02 就定义，W-10/W-12 可用 fake 实现解耦�
    `sandbox.command_allowlist` 时不注册该工具；显式配置后才可用。
 2. **（已解决）Landlock 是否在 W-13 必须交付？** 已实现 `off` / `auto` / `require` 三种
    模式；默认 `auto`，`require` 在不可用主机上拒绝启动。
-3. **（未实现）ambient 凭据注入是否进入 MVP？** 仍未接入；依赖 §4.6 的凭据代理骨架。若必须
-   支持 `git push` 等场景，后续迭代再开。
+3. **（已解决）ambient 凭据注入是否进入 MVP？** 默认关闭；`Grants.Env` 已接通
+   `allow_ambient` opt-in 审计路径，若要支持 `git push` 等子进程场景可按需开启。
 4. **Windows/macOS 的隔离验收标准。** 本文建议只保证超时/进程组/路径约束，不承诺 rlimit 等价。
 5. **Provider 是否需要在 MVP 支持 Responses API。** 本文建议不支持，先稳定 Chat Completions。
 6. **审计尾部截断检测。** 哈希链不能发现删除最后 N 条；是否增加外部 head 锚点仍开放。

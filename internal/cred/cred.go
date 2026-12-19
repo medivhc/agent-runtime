@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/audit"
 	"github.com/medivhc/agent-runtime/internal/clock"
-	"github.com/medivhc/agent-runtime/internal/errs"
 )
 
 // Credential errors are intentionally distinct so callers can fail closed
@@ -96,32 +96,39 @@ type BrokerImpl struct {
 	leases LeaseStore
 	audit  audit.Logger
 	clk    clock.Clock
+
+	mu     sync.Mutex
+	active map[string]*leaseRecord
 }
 
-// NewBroker builds the credential broker.
+// NewBroker builds the credential broker. Credential configs are copied and
+// defaulted so later caller mutations cannot weaken scope or TTL checks.
 func NewBroker(config map[string]CredentialConfig, vault Vault, leases LeaseStore, logger audit.Logger, clk clock.Clock) *BrokerImpl {
-	return &BrokerImpl{
-		config: config,
+	b := &BrokerImpl{
+		config: make(map[string]CredentialConfig, len(config)),
 		vault:  vault,
 		leases: leases,
 		audit:  logger,
 		clk:    clk,
+		active: make(map[string]*leaseRecord),
 	}
-}
-
-// Acquire validates scope and creates a short-lived lease.
-func (b *BrokerImpl) Acquire(ctx context.Context, req LeaseRequest) (Lease, error) {
-	return Lease{}, errs.ErrNotImplemented
-}
-
-// Revoke ends a lease immediately.
-func (b *BrokerImpl) Revoke(ctx context.Context, leaseID string) error {
-	return errs.ErrNotImplemented
-}
-
-// Grants builds tool-facing capabilities for the given leases.
-func (b *BrokerImpl) Grants(ctx context.Context, leaseIDs []string) (Grants, error) {
-	return nil, errs.ErrNotImplemented
+	for id, cfg := range config {
+		if cfg.ID == "" {
+			cfg.ID = id
+		}
+		if cfg.Header == "" {
+			cfg.Header = "Authorization"
+		}
+		if cfg.TTL <= 0 {
+			cfg.TTL = defaultLeaseTTL
+		}
+		if cfg.TTL > maxLeaseTTL {
+			cfg.TTL = maxLeaseTTL
+		}
+		cfg.Allow = cloneScopes(cfg.Allow)
+		b.config[id] = cfg
+	}
+	return b
 }
 
 var _ Broker = (*BrokerImpl)(nil)

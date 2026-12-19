@@ -41,7 +41,7 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `type` | string | `openai` | 目前仅支持 `openai`（OpenAI 兼容协议） |
 | `base_url` | string | 空 | 例如 `https://api.openai.com/v1` 或本地 mock |
 | `model` | string | 空 | 默认模型；创建会话时可被请求体覆盖 |
-| `api_key.source` | string | `env` | `env` 或 `vault`（vault 尚未接通） |
+| `api_key.source` | string | `env` | `env` 或 `vault`（启动时经 nexus vault 读取，不落盘） |
 | `api_key.env` | string | 空 | `source=env` 时读取的变量名，如 `OPENAI_API_KEY` |
 | `api_key.vault_secret` | string | 空 | `source=vault` 时的密钥名 |
 | `timeout` | duration | `120s` | 单次模型请求超时 |
@@ -68,7 +68,9 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 ### 2.4 `vault` 与 `credentials`
 
 `credentials` 把名字映射到 vault 中的密钥，并限制它只能注入到指定工具的请求里。
-密钥永远不会出现在模型上下文或日志中。
+密钥永远不会出现在模型上下文、工具结果、审计或日志中；运行时按工具调用发放短期 lease，
+工具只拿到受 scope 限制的 `Grants`，调用结束立即撤销。`http_request` 已注册并支持
+`credential` 参数；`api_key.source=vault` 也会在启动时通过同一 vault 读取。
 
 ```json
 {
@@ -98,9 +100,10 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `.allow_ambient` | 是否允许 ambient 凭据 |
 | `.allow_private_ip` | 是否允许访问私网地址 |
 
-| `vault.type` | 默认 | 说明 |
+| 字段 | 默认 | 说明 |
 |---|---|---|
-| `vault.nexus_home` | `~/.nexus` | nexus vault 数据目录 |
+| `vault.type` | `nexus` | 凭据来源；目前支持 `nexus` |
+| `vault.nexus_home` | `~/.nexus` | nexus vault 数据目录（读取 `daemon.json` 与 `control-token`） |
 | `vault.timeout` | `3s` | 访问 vault 的超时 |
 
 ### 2.5 `limits`

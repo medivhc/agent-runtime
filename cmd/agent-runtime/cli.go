@@ -88,7 +88,15 @@ func runOnce(args []string) error {
 		modelName = "demo-model"
 	}
 
-	prov, err := buildProvider(cfg)
+	vault, err := buildVault(cfg)
+	if err != nil {
+		if cfg.Provider.APIKey.Source == "vault" {
+			return fmt.Errorf("run: %w", err)
+		}
+		fmt.Fprintf(os.Stderr, "agent-runtime: warning: %v; credential tools will fail closed\n", err)
+		vault = nil
+	}
+	prov, err := buildProvider(cfg, vault)
 	if err != nil {
 		return err
 	}
@@ -114,12 +122,16 @@ func runOnce(args []string) error {
 	repo := session.NewSQLRepository(st, ids, clk)
 	sessions := session.NewManager(repo, ids, clk)
 	logger := audit.NewLogger(st, tools.BasicRedactor{})
+	broker := buildBroker(cfg, st, logger, clk, vault)
 
 	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
 	if err := tools.RegisterFileTools(registry, tools.FileToolOptions{
 		MaxFileBytes: cfg.Sandbox.MaxFileBytes,
 	}); err != nil {
 		return fmt.Errorf("run: register tools: %w", err)
+	}
+	if err := tools.RegisterHTTPTool(registry, tools.HTTPToolOptions{}); err != nil {
+		return fmt.Errorf("run: register http_request: %w", err)
 	}
 	runner, err := buildSandbox(cfg)
 	if err != nil {
@@ -149,6 +161,7 @@ func runOnce(args []string) error {
 		Provider: prov,
 		Tools:    registry,
 		Sandbox:  runner,
+		Cred:     broker,
 		Audit:    logger,
 		Clock:    clk,
 		Config: engine.Config{
@@ -590,11 +603,20 @@ func runDoctor(args []string) error {
 		}
 		sort.Strings(names)
 		info("credentials", fmt.Sprintf("%d configured: %s", len(names), strings.Join(names, ", ")))
-		if cfg.Vault.Type == "nexus" {
-			if _, err := os.Stat(config.ExpandHome(cfg.Vault.NexusHome)); err != nil {
-				warn("vault", fmt.Sprintf("nexus home %s not found (%v)", config.ExpandHome(cfg.Vault.NexusHome), err))
+		if strings.EqualFold(strings.TrimSpace(cfg.Vault.Type), "") || strings.EqualFold(strings.TrimSpace(cfg.Vault.Type), "nexus") {
+			home := config.ExpandHome(cfg.Vault.NexusHome)
+			if _, err := os.Stat(home); err != nil {
+				warn("vault", fmt.Sprintf("nexus home %s not found (%v)", home, err))
 			} else {
-				check(true, "vault", config.ExpandHome(cfg.Vault.NexusHome))
+				check(true, "vault", home)
+				vault, err := buildVault(cfg)
+				if err != nil {
+					warn("vault", err.Error())
+				} else if secretNames, err := vault.ListSecrets(ctx); err != nil {
+					warn("vault", fmt.Sprintf("nexus ListSecrets failed: %v", err))
+				} else {
+					info("vault", fmt.Sprintf("nexus reachable; %d secret name(s) visible", len(secretNames)))
+				}
 			}
 		}
 	}

@@ -9,6 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P52 credential broker and scoped egress (W-14): implemented `BrokerImpl.Acquire` /
+  `Revoke` / `Grants` with short-lived leases, config/TTL/scope validation, audit
+  events (`cred.lease.*`, `cred.use`, `cred.env`), lease metadata persistence in
+  `credential_leases` (no secret column), and opt-in ambient `Env` output. Added
+  `Grants.Do` egress enforcement (host/method/path scope, loopback/private-IP deny by
+  default, no redirects, no ambient proxy, header injection, use accounting and
+  secret-free audit) plus the nexus Connect vault client (`GetSecret` /
+  `ListSecrets`, loopback/token validation, bounded retries and error mapping).
+  Registered the `http_request` tool (bounded response, `Set-Cookie` stripping,
+  runtime-managed headers, fail-closed credential handling), wired lease
+  acquisition/cleanup into the engine tool loop, and wired the broker/vault into
+  `serve`, `run`, `doctor`, and `provider.api_key.source=vault`. Updated config
+  validation and docs (`DESIGN.md`, `config.md`, `PLATFORMS.md`, `README.md`).
 - P52 benchmark/soak second round: on P51 merge `6f2202d`, ran the three
   workloads serially with no self-created concurrent load: 20-sample
   `refresh.sh` (cold_start 73.449 ms, dispatch 1.391 ms, context_assembly

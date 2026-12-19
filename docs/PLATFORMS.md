@@ -136,8 +136,9 @@ Windows 不提供 `MaxOpenFiles` / `MaxFileBytes` 的 Job Object 等价能力；
 - 凭据文件、SQLite 数据库和审计链都在 `data_dir` 下，使用与 Linux 相同的
   `filepath.Join` 规则；Windows 上不依赖 POSIX mode，而是继承目录 ACL。
 - 若使用 nexus vault，建议把 `vault.nexus_home` 指向服务账户可读的绝对路径。
-- 凭据代理（`internal/cred` 的 Broker）目前仍是 `ErrNotImplemented`；本次验证
-  覆盖凭据文件路径、token 加载与回环监听，不包含在线凭据代理。
+- 凭据代理（`internal/cred` 的 Broker）、nexus vault 客户端与 `http_request` 已实现，
+  lease 元数据走同一 SQLite 数据库，明文密钥只保留在受控进程内存中并随工具调用撤销；
+  Windows 上控制 token 不检查 POSIX mode（沿用目录 ACL），nexus 控制面仍强制 loopback。
 
 ### 5.3 安装为 Windows 服务
 
