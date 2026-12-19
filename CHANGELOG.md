@@ -9,6 +9,15 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P52 benchmark/soak second round: on P51 merge `6f2202d`, ran the three
+  workloads serially with no self-created concurrent load: 20-sample
+  `refresh.sh` (cold_start 73.449 ms, dispatch 1.391 ms, context_assembly
+  0.915 ms, load ~8.2); default `make soak` PASS 12/12 including I2
+  `standard_endpoints` PASS (60 turns / 12 sessions, RSS 39.3→47.6 MiB, WAL
+  max 16.1 MiB, audit ok, SIGTERM 38.0 ms); and 30s `bench/soak/run.sh` PASS
+  (1168 ops, 0 errors, audit checked=5768). Recorded commands, measured data
+  and `/proc/loadavg` windows in `docs/benchmarks.md` §22 and
+  `docs/product-acceptance.md` §11. No runtime changes.
 - P51 I2 acceptance/soak/docs alignment: `examples/acceptance` now checks the
   public I2 standard endpoints without a bearer token (`GET /healthz`,
   `GET /version`, `GET /metrics?format=json`, `GET /api/trace/tail?lines=5`),
