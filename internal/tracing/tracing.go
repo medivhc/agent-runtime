@@ -2,9 +2,9 @@
 //
 // It is a thin, nil-safe facade: before Init (or when tracing is disabled)
 // every helper is a no-op, so call sites need no guard clauses. Init installs
-// the process-wide tracer; events are copied into tracekit's ring buffer and
-// drained by a background goroutine into NDJSON segments, never blocking the
-// caller.
+// the process-wide tracer and a process root span; events are copied into
+// tracekit's ring buffer and drained by a background goroutine into NDJSON
+// segments, never blocking the caller.
 package tracing
 
 import (
@@ -25,6 +25,11 @@ const (
 	DefaultDir      = "./out"
 	DefaultCapacity = 65536
 )
+
+// RootSpanName names the process root span created by Init. Every top-level
+// span and every event emitted without a context span is attached to it, so
+// process.*, session.*, engine.* and API work share one trace id per process.
+const RootSpanName = "agent-runtime"
 
 // Config controls the process tracer. Use FromEnv to build it from
 // AGENT_TRACE* environment variables.
@@ -80,13 +85,55 @@ func FromEnv() Config {
 // Default() != nil.
 var active atomic.Bool
 
-// Init installs the process tracer. A disabled config closes any previous
-// tracer and leaves the helpers as no-ops. Non-empty Dir enables NDJSON
-// persistence.
+// rootSpan is the process root span installed by Init while tracing is active.
+// It is stored as a pointer because Span is a value type; nil means inactive.
+var rootSpan atomic.Pointer[Span]
+
+// spanContextKey stores the facade's span in context.Context. The facade owns
+// span propagation so top-level spans can be parented to the process root even
+// when the caller's context carries no trace span, without dropping the
+// caller's request values or cancellation.
+type spanContextKey struct{}
+
+func contextWithSpan(ctx context.Context, span Span) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, spanContextKey{}, span)
+}
+
+func spanFromContext(ctx context.Context) (Span, bool) {
+	if ctx == nil {
+		return Span{}, false
+	}
+	if span, ok := ctx.Value(spanContextKey{}).(Span); ok && !span.IsZero() {
+		return span, true
+	}
+	if span, ok := tracekit.SpanFromContext(ctx); ok && !span.IsZero() {
+		return span, true
+	}
+	return Span{}, false
+}
+
+func processRoot() (Span, bool) {
+	if !active.Load() {
+		return Span{}, false
+	}
+	root := rootSpan.Load()
+	if root == nil || root.IsZero() {
+		return Span{}, false
+	}
+	return *root, true
+}
+
+// Init installs the process tracer and its root span. A disabled config closes
+// any previous tracer and leaves the helpers as no-ops. Non-empty Dir enables
+// NDJSON persistence.
 func Init(cfg Config) error {
 	// Close a previous tracer so re-initialization cannot leak its background
 	// writer. Close is nil-safe.
 	active.Store(false)
+	rootSpan.Store(nil)
 	_ = tracekit.Close()
 	if !cfg.Enabled {
 		return nil
@@ -108,6 +155,13 @@ func Init(cfg Config) error {
 	}); err != nil {
 		return fmt.Errorf("tracing: init %s: %w", dir, err)
 	}
+	t := tracekit.Default()
+	if t == nil {
+		_ = tracekit.Close()
+		return fmt.Errorf("tracing: init %s: tracer unavailable", dir)
+	}
+	root := t.StartSpan(tracekit.Span{}, RootSpanName)
+	rootSpan.Store(&root)
 	active.Store(true)
 	return nil
 }
@@ -130,7 +184,11 @@ func Close() error {
 	if !active.Load() {
 		return nil
 	}
+	if root, ok := processRoot(); ok {
+		End(context.Background(), root)
+	}
 	active.Store(false)
+	rootSpan.Store(nil)
 	return tracekit.Close()
 }
 
@@ -179,8 +237,10 @@ func Err(err error) Field {
 	return tracekit.Str("error", msg)
 }
 
-// Start begins a child span (or a new root span when ctx carries none) and
-// returns a context carrying it plus the span itself.
+// Start begins a child span. When ctx carries no span, the new span is a child
+// of the process root span so its trace id matches process.start/process.stop
+// and all other top-level work in the process. It returns a context carrying
+// the new span plus the span itself.
 func Start(ctx context.Context, name string) (context.Context, Span) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -192,7 +252,15 @@ func Start(ctx context.Context, name string) (context.Context, Span) {
 	if t == nil {
 		return ctx, Span{}
 	}
-	return t.StartSpanContext(ctx, name)
+	parent, _ := spanFromContext(ctx)
+	if parent.IsZero() {
+		if root, ok := processRoot(); ok {
+			parent = root
+		}
+	}
+	span := t.NewSpan(parent)
+	t.EmitSpan(span, LevelInfo, "span.start", Str("name", name))
+	return contextWithSpan(ctx, span), span
 }
 
 // End emits span.end with the elapsed duration and any extra fields.
@@ -211,12 +279,9 @@ func End(ctx context.Context, span Span, fields ...Field) {
 }
 
 // Event emits an event attached to the span carried by ctx. When ctx has no
-// span, a short-lived root span is created so every event still carries a
-// non-zero trace id.
+// span, the event is attached to the process root span instead of starting a
+// throwaway trace, matching tracekitx's EmitRoot fallback.
 func Event(ctx context.Context, level Level, name string, fields ...Field) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	if !active.Load() {
 		return
 	}
@@ -224,8 +289,12 @@ func Event(ctx context.Context, level Level, name string, fields ...Field) {
 	if t == nil {
 		return
 	}
-	if span, ok := tracekit.SpanFromContext(ctx); ok {
+	if span, ok := spanFromContext(ctx); ok {
 		t.EmitSpan(span, level, name, fields...)
+		return
+	}
+	if root, ok := processRoot(); ok {
+		t.EmitSpan(root, level, name, fields...)
 		return
 	}
 	span := t.NewSpan(Span{})
@@ -234,10 +303,7 @@ func Event(ctx context.Context, level Level, name string, fields ...Field) {
 
 // TraceID returns the hex trace id carried by ctx, or "" when none is present.
 func TraceID(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	span, ok := tracekit.SpanFromContext(ctx)
+	span, ok := spanFromContext(ctx)
 	if !ok {
 		return ""
 	}

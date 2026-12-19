@@ -38,26 +38,41 @@ A standalone clone therefore builds without a sibling `../tracekit` checkout or
 any extra setup. Bump the replacement version together with `go.sum` when
 upgrading tracekit.
 
+## Process root span and trace propagation
+
+`tracing.Init` creates one process root span named `agent-runtime`. Every
+top-level `tracing.Start` (an HTTP request, engine startup, a recovered turn)
+becomes a child of that root span when its context carries no span, while
+preserving the caller's context values and cancellation. `tracing.Event` with
+a context span attaches to it; without a span it attaches to the process root
+instead of minting a throwaway trace. `Close` emits the root span's `span.end`
+before shutting the writer down.
+
+The practical consequence is one trace id per process: `process.start` /
+`process.stop`, `api.request`, `session.*`, `engine.*`, `tool.*` and
+`provider.*` events all share it, while span `parent` links still distinguish
+the individual requests and nested work (session -> tool -> provider).
+
 ## Event catalog
 
 All values are emitted with the active span's `trace`/`span` ids; spans are
 propagated through `context.Context`, so nested work (session -> tool ->
-provider) shares one trace id.
+provider) keeps parent links inside the process trace.
 
 Every `/v1/*` request (including auth and validation failures) starts an
-`api.request` span. Its trace id is returned in the `X-Trace-Id` response header
-(omitted when tracing is disabled) and merged into each API audit record's
-`detail.trace_id`, so a response, its audit history and the NDJSON events can be
-joined by one id. `/metrics` is outside `/v1` and is not part of the request
-trace.
+`api.request` child span of the process root. Its trace id is returned in the
+`X-Trace-Id` response header (omitted when tracing is disabled) and merged into
+each API audit record's `detail.trace_id`, so a response, its audit history and
+the NDJSON events can be joined by one id. `/metrics` is outside `/v1` and is
+not part of the request trace.
 
 When a request queues a turn, the engine keeps that request's span and hands it
 to the asynchronous session worker. `engine.turn.start`, `turn.finish`,
 `tool.*` and `provider.*` events emitted for the turn therefore share the trace
 id returned by the original `POST /v1/sessions/{id}/turns`. The hand-off is
 process-local: a turn recovered from SQLite after a restart has no request span
-and starts a new trace. Each traced unit also emits `span.start` / `span.end`
-with `name` and `dur`.
+and attaches to the process root trace. Each traced unit also emits `span.start`
+/ `span.end` with `name` and `dur`.
 
 ### HTTP API
 
@@ -141,10 +156,12 @@ recovery counts plus transaction duration.
 | `process.stop` | `command`, `version`, `commit`, `dur` |
 
 Both events are emitted by `cmd/agent-runtime` `run()` for every traced
-subcommand. `process.stop` is written by the deferred teardown immediately
-before `tracing.Close()`, so it covers normal completion, command errors and the
-`serve` SIGTERM/SIGINT shutdown path; `dur` is the wall time since before
-`tracing.Init` (including tracer startup).
+subcommand and attached to the process root span, so they share one trace id
+with the subcommand's business events (for example `api.request` and
+`session.create` under `serve`). `process.stop` is written by the deferred
+teardown immediately before `tracing.Close()`, so it covers normal completion,
+command errors and the `serve` SIGTERM/SIGINT shutdown path; `dur` is the wall
+time since before `tracing.Init` (including tracer startup).
 
 ### Engine scheduling / recovery
 
@@ -178,9 +195,10 @@ class of instrumentation while the remaining assertions still pass:
 | Process | `process.start`, `process.stop` | `cmd/agent-runtime/process_trace_test.go` |
 
 The four end-to-end categories (API, session, engine, tool) share one trace id
-from `POST /v1/sessions/{id}/turns`; provider, store, SSE and process events are
-covered by their own tests because they need a real HTTP provider, a real
-SQLite store, a long-lived stream, or a real `run()`/`serve` shutdown.
+from `POST /v1/sessions/{id}/turns`, and that trace is the process root trace
+shared with `process.*`; provider, store and SSE events are covered by their
+own tests because they need a real HTTP provider, a real SQLite store or a
+long-lived stream.
 
 ## Tests
 
@@ -210,6 +228,8 @@ contains the expected events with a non-zero trace id:
 - `internal/store/observability_test.go` — provider-call usage metrics,
   `store.usage` and `store.recover` counts on a real SQLite store
 - `internal/provider/openai/trace_test.go` — non-streaming, streaming and error provider calls
-- `cmd/agent-runtime/process_trace_test.go` — `run()` emits `process.start` and a
-  deferred `process.stop` (command/version/commit/dur) on success and error paths
+- `cmd/agent-runtime/process_trace_test.go` — `run()` emits `process.start` and
+  `process.stop` on the shared process root trace (command/version/commit/dur) on
+  success and error paths; real `serve` HTTP + engine recovery events match the
+  process trace and `X-Trace-Id`
 - `internal/engine/recovery_test.go` — startup recovery + worker scheduling events

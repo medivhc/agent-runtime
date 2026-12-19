@@ -2,7 +2,7 @@
 
 > 依赖：`medivhc/tracekit v0.5.0`（`replace` 到 `github.com/medivhc/tracekit`）
 > 基线：`origin/main`（P44）
-> 状态：已接入进程、会话/turn、引擎、工具、provider、存储与 HTTP API
+> 状态：已接入进程、会话/turn、引擎、工具、provider、存储与 HTTP API；进程根 span 统一进程内 trace（P49）
 
 本文是 tracekit 接入包的入口说明；逐事件的字段目录、级别约定与测试清单以
 [`tracing.md`](tracing.md) 为准，Prometheus 指标见
@@ -19,7 +19,7 @@
 | 引擎调度 / 取消 | `internal/engine/` | `engine.*` |
 | HTTP API / SSE | `internal/api/api.go`、`internal/api/sse.go` | `api.*` |
 | 存储 / 恢复 | `internal/store/` | `store.*` |
-| 初始化 / 环境变量 | `internal/tracing/tracing.go` | 进程级 tracer |
+| 初始化 / 环境变量 | `internal/tracing/tracing.go` | 进程级 tracer 与进程根 span |
 
 `internal/tracing` 是 nil-safe facade：未初始化、`AGENT_TRACE=off` 或关闭后，
 `Init`/`Start`/`Event`/`End`/`Flush`/`Close` 都是 no-op，调用点不需要判空。
@@ -63,8 +63,12 @@
 {"level":"info","event":"process.stop","kv":{"command":"serve","version":"...","commit":"...","dur":...}}
 ```
 
-两个进程事件当前各自成为一条 root trace；它们与同进程的请求 trace 不共享
-trace id（请求 trace 由 `api.request` span 建立）。
+`Init` 创建名为 `agent-runtime` 的进程根 span，并在 `Close()` 时先写根 span 的
+`span.end` 再关闭 writer。`process.start`/`process.stop` 与所有无上下文 span 的
+`tracing.Event` 都挂在根 span 上；顶层 `tracing.Start` 在没有父 span 时也以根
+span 为父（同时保留调用方的 context 值与取消），所以进程事件与 API、session、
+engine、tool、provider 业务事件共享同一个 trace id，并通过各自子 span 的
+`parent` 保留层次关系。
 
 ## 4. 事件类别
 
@@ -78,8 +82,9 @@ trace id（请求 trace 由 `api.request` span 建立）。
 | Provider | `provider.request`、`provider.retry`、`provider.response`、`provider.error` | [`tracing.md`](tracing.md) §Provider calls |
 | 存储 | `store.provider_call.*`、`store.usage`、`store.recover` | [`tracing.md`](tracing.md) §Store |
 
-调用链通过 `context.Context` 传递 span：一次 HTTP 请求一个 trace，异步 turn 沿用
-提交请求的 span（进程内交接）；重启后恢复的 turn 另起 trace。
+调用链通过 `context.Context` 传递 span：每个顶层 span 都是进程根 span 的子 span，
+异步 turn 沿用提交请求的 span（进程内交接），重启后恢复的 turn 也挂在同一进程根
+trace 下。
 
 ## 5. 查询
 
@@ -103,10 +108,12 @@ go test ./cmd/agent-runtime ./internal/tracing ./internal/api \
 
 - `cmd/agent-runtime/process_trace_test.go`：`run()` 在成功和错误路径都落
   `process.start` + `process.stop`，字段为 `command`/`version`/`commit`/`dur`，
-  且 stop 在 start 之后、由 `Close()` flush 到盘；
+  且 stop 在 start 之后、与 start 共享进程 trace；serve 集成测试走真实 HTTP
+  session 创建与 engine 恢复事件，断言它们与 `process.*`、`X-Trace-Id` 同一 trace；
 - `internal/api/trace_integration_test.go`：HTTP/session/engine/tool 四类关键
   事件共享 trace id，并与 `X-Trace-Id`、审计 `detail.trace_id` 对齐；
-- `internal/tracing/tracing_test.go`：NDJSON 落盘、span 传播、env 配置、no-op；
+- `internal/tracing/tracing_test.go`：NDJSON 落盘、进程根 span 共享 trace 与
+  父子 span 传播、env 配置、no-op 与重初始化；
 - `internal/docs/docs_test.go` / `tracing_fields_test.go`：事件目录和字段名与代码
   双向校验。
 

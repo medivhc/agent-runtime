@@ -151,6 +151,7 @@ func TestInitWritesNDJSONWithTraceContext(t *testing.T) {
 func TestEventWithoutSpanGetsTraceID(t *testing.T) {
 	dir := initTestTracer(t)
 	Event(context.Background(), LevelInfo, "standalone.event", Str("k", "v"))
+	Event(nil, LevelInfo, "standalone.event.two")
 	if err := Flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
@@ -161,6 +162,154 @@ func TestEventWithoutSpanGetsTraceID(t *testing.T) {
 	}
 	if ev.Trace == "" || ev.Trace == "0" || ev.Span == "" || ev.Span == "0" {
 		t.Fatalf("standalone event has no ids: %+v", ev)
+	}
+	// Events without a context span fall back to the process root span rather
+	// than creating a throwaway trace per event, so they share one trace id.
+	second, ok := findEvent(events, "standalone.event.two")
+	if !ok {
+		t.Fatal("missing standalone.event.two")
+	}
+	if second.Trace != ev.Trace || second.Span != ev.Span {
+		t.Fatalf("unscoped events differ: first=%+v second=%+v", ev, second)
+	}
+	rootStart, ok := findEvent(events, "span.start")
+	if !ok {
+		t.Fatal("missing process root span.start")
+	}
+	if ev.Span != rootStart.Span || ev.Trace != rootStart.Trace {
+		t.Fatalf("unscoped event %+v is not on process root %+v", ev, rootStart)
+	}
+}
+
+// TestProcessRootSharesTraceAcrossTopLevelWork covers issue #7 acceptance:
+// process events, top-level spans (engine/session/API roots) and unscoped
+// events must share one trace id per process. Nested work keeps parent links.
+func TestProcessRootSharesTraceAcrossTopLevelWork(t *testing.T) {
+	dir := initTestTracer(t)
+	Event(context.Background(), LevelInfo, "process.start")
+
+	ctxA, spanA := Start(context.Background(), "work.a")
+	Event(ctxA, LevelInfo, "work.a.event")
+	ctxAChild, spanAChild := Start(ctxA, "work.a.child")
+	Event(ctxAChild, LevelInfo, "work.a.child.event")
+	End(ctxAChild, spanAChild)
+	End(ctxA, spanA)
+
+	// A second top-level unit with its own request context values still joins
+	// the process root trace and preserves the caller's context values.
+	type ctxKey struct{}
+	reqCtx := context.WithValue(context.Background(), ctxKey{}, "req-value")
+	ctxB, spanB := Start(reqCtx, "work.b")
+	if got := ctxB.Value(ctxKey{}); got != "req-value" {
+		t.Fatalf("Start dropped caller context value: %v", got)
+	}
+	Event(ctxB, LevelInfo, "work.b.event")
+	End(ctxB, spanB)
+
+	Event(context.Background(), LevelInfo, "process.stop")
+	if err := Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	events := readWireEvents(t, dir)
+
+	rootStart, ok := findEvent(events, "span.start")
+	if !ok {
+		t.Fatal("missing process root span.start")
+	}
+	if rootStart.KV["name"] != RootSpanName {
+		t.Fatalf("first span.start name = %v, want %q", rootStart.KV["name"], RootSpanName)
+	}
+	rootTrace := rootStart.Trace
+	if rootTrace == "" || rootTrace == "0" {
+		t.Fatalf("process root trace id is empty: %+v", rootStart)
+	}
+
+	for _, name := range []string{
+		"process.start", "process.stop",
+		"work.a.event", "work.a.child.event", "work.b.event",
+	} {
+		ev, ok := findEvent(events, name)
+		if !ok {
+			t.Fatalf("missing event %q", name)
+		}
+		if ev.Trace != rootTrace {
+			t.Fatalf("event %q trace = %q, want process root %q", name, ev.Trace, rootTrace)
+		}
+	}
+	if got := SpanTraceID(spanA); got != rootTrace {
+		t.Fatalf("work.a span trace = %q, want %q", got, rootTrace)
+	}
+	if got := SpanTraceID(spanB); got != rootTrace {
+		t.Fatalf("work.b span trace = %q, want %q", got, rootTrace)
+	}
+	if got := TraceID(ctxAChild); got != rootTrace {
+		t.Fatalf("child context trace = %q, want %q", got, rootTrace)
+	}
+
+	// Top-level spans are children of the process root; nested spans point to
+	// their immediate parent.
+	wireSpan := func(name string) wireEvent {
+		t.Helper()
+		for _, ev := range events {
+			if ev.Event == "span.start" && ev.KV["name"] == name {
+				return ev
+			}
+		}
+		t.Fatalf("missing span.start name=%q in %+v", name, events)
+		return wireEvent{}
+	}
+	a := wireSpan("work.a")
+	b := wireSpan("work.b")
+	child := wireSpan("work.a.child")
+	if a.Parent != rootStart.Span || b.Parent != rootStart.Span {
+		t.Fatalf("top-level parents = %q/%q, want root span %q", a.Parent, b.Parent, rootStart.Span)
+	}
+	if child.Parent != a.Span {
+		t.Fatalf("child parent = %q, want work.a span %q", child.Parent, a.Span)
+	}
+}
+
+func TestInitResetsRootSpanAcrossReinit(t *testing.T) {
+	dir := initTestTracer(t)
+	Event(context.Background(), LevelInfo, "first.event")
+	if err := Flush(); err != nil {
+		t.Fatalf("Flush first: %v", err)
+	}
+	first := readWireEvents(t, dir)
+	if len(first) == 0 {
+		t.Fatal("no events from first tracer")
+	}
+	firstRoot, ok := findEvent(first, "span.start")
+	if !ok {
+		t.Fatal("missing first process root span.start")
+	}
+
+	if err := Init(Config{Enabled: false, Dir: t.TempDir()}); err != nil {
+		t.Fatalf("Init disabled: %v", err)
+	}
+	if _, span := Start(context.Background(), "disabled.work"); !span.IsZero() {
+		t.Fatalf("Start while disabled returned span %+v", span)
+	}
+	dir2 := t.TempDir()
+	if err := Init(Config{Enabled: true, Dir: dir2, MinLevel: LevelTrace, Capacity: 64}); err != nil {
+		t.Fatalf("re-Init: %v", err)
+	}
+	ctx, span := Start(context.Background(), "second.work")
+	if span.IsZero() {
+		t.Fatal("Start after re-Init returned zero span")
+	}
+	Event(ctx, LevelInfo, "second.event")
+	End(ctx, span)
+	if err := Flush(); err != nil {
+		t.Fatalf("Flush second: %v", err)
+	}
+	second := readWireEvents(t, dir2)
+	root2, ok := findEvent(second, "span.start")
+	if !ok {
+		t.Fatal("missing second process root span.start")
+	}
+	if root2.Trace == "" || root2.Trace == firstRoot.Trace {
+		t.Fatalf("second root trace = %q, want fresh trace distinct from %q", root2.Trace, firstRoot.Trace)
 	}
 }
 
