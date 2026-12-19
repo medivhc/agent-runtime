@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ type Config struct {
 	Credentials   map[string]cred.CredentialConfig
 	Vault         VaultConfig
 	Limits        LimitsConfig
+	MCP           map[string]MCPServerConfig
 }
 
 // ProviderConfig configures the model adapter.
@@ -72,6 +74,16 @@ type VaultConfig struct {
 	Timeout   time.Duration
 }
 
+// MCPServerConfig describes one stdio MCP server whose tools are registered at
+// startup. Command is executed directly (never through a shell); Env overrides
+// or adds variables on top of the inherited process environment.
+type MCPServerConfig struct {
+	Command string
+	Args    []string
+	Env     map[string]string
+	Timeout time.Duration
+}
+
 // LimitsConfig bounds API and engine work.
 type LimitsConfig struct {
 	MaxTurnsPerSession    int
@@ -86,6 +98,8 @@ type LimitsConfig struct {
 	MaxToolResultBytes             int
 	MaxRequestBody                 int64
 }
+
+var mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
 // Default returns the built-in defaults.
 func Default() *Config {
@@ -112,6 +126,7 @@ func Default() *Config {
 			Landlock:       "auto",
 		},
 		Credentials: make(map[string]cred.CredentialConfig),
+		MCP:         make(map[string]MCPServerConfig),
 		Vault: VaultConfig{
 			Type:      "nexus",
 			NexusHome: "~/.nexus",
@@ -138,6 +153,7 @@ type fileConfig struct {
 	Credentials   map[string]fileCredential `json:"credentials"`
 	Vault         *fileVault                `json:"vault"`
 	Limits        *fileLimits               `json:"limits"`
+	MCP           map[string]fileMCPServer  `json:"mcp_servers"`
 }
 
 type fileProvider struct {
@@ -192,6 +208,13 @@ type fileVault struct {
 	Type      *string `json:"type"`
 	NexusHome *string `json:"nexus_home"`
 	Timeout   *string `json:"timeout"`
+}
+
+type fileMCPServer struct {
+	Command *string           `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+	Timeout *string           `json:"timeout"`
 }
 
 type fileLimits struct {
@@ -369,6 +392,32 @@ func applyFile(cfg *Config, fc *fileConfig) error {
 				return err
 			}
 			cfg.Vault.Timeout = d
+		}
+	}
+	if fc.MCP != nil {
+		cfg.MCP = make(map[string]MCPServerConfig, len(fc.MCP))
+		for name, ms := range fc.MCP {
+			server := MCPServerConfig{
+				Timeout: 30 * time.Second,
+				Args:    append([]string(nil), ms.Args...),
+			}
+			if ms.Command != nil {
+				server.Command = *ms.Command
+			}
+			if len(ms.Env) > 0 {
+				server.Env = make(map[string]string, len(ms.Env))
+				for k, v := range ms.Env {
+					server.Env[k] = v
+				}
+			}
+			if ms.Timeout != nil {
+				d, err := parseDuration("mcp_servers."+name+".timeout", *ms.Timeout)
+				if err != nil {
+					return err
+				}
+				server.Timeout = d
+			}
+			cfg.MCP[name] = server
 		}
 	}
 	if fl := fc.Limits; fl != nil {
@@ -685,6 +734,35 @@ func (c *Config) Validate() error {
 		if cc.TTL <= 0 || cc.TTL > 5*time.Minute {
 			return fmt.Errorf("config: credentials.%s.ttl must be in (0, 5m]", id)
 		}
+	}
+	for name, ms := range c.MCP {
+		if !mcpServerNamePattern.MatchString(name) {
+			return fmt.Errorf("config: invalid mcp server name %q", name)
+		}
+		ms.Command = strings.TrimSpace(ms.Command)
+		if ms.Command == "" {
+			return fmt.Errorf("config: mcp_servers.%s.command is required", name)
+		}
+		if strings.IndexByte(ms.Command, 0) >= 0 {
+			return fmt.Errorf("config: mcp_servers.%s.command contains NUL", name)
+		}
+		for i, arg := range ms.Args {
+			if strings.IndexByte(arg, 0) >= 0 {
+				return fmt.Errorf("config: mcp_servers.%s.args[%d] contains NUL", name, i)
+			}
+		}
+		for key, val := range ms.Env {
+			if strings.TrimSpace(key) == "" || strings.ContainsRune(key, '=') || strings.IndexByte(key, 0) >= 0 {
+				return fmt.Errorf("config: mcp_servers.%s.env has invalid key %q", name, key)
+			}
+			if strings.IndexByte(val, 0) >= 0 {
+				return fmt.Errorf("config: mcp_servers.%s.env[%s] contains NUL", name, key)
+			}
+		}
+		if ms.Timeout <= 0 {
+			return fmt.Errorf("config: mcp_servers.%s.timeout must be > 0", name)
+		}
+		c.MCP[name] = ms
 	}
 	if c.Limits.MaxRequestBody <= 0 {
 		return errors.New("config: limits.max_request_body_bytes must be > 0")

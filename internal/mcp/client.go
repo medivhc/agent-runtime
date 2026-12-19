@@ -1,0 +1,669 @@
+// Package mcp implements a minimal Model Context Protocol client over stdio
+// and adapts remote tools into the agent-runtime tool registry.
+//
+// The client speaks newline-delimited JSON-RPC 2.0 to a trusted server process
+// configured by the operator. It supports the initialize handshake, paginated
+// tools/list and concurrent tools/call requests. No MCP server is started unless
+// it is listed in mcp_servers.
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// ProtocolVersion is the MCP protocol revision requested during initialize.
+	ProtocolVersion = "2024-11-05"
+	// DefaultTimeout bounds one MCP request (initialize, list or call).
+	DefaultTimeout = 30 * time.Second
+	// maxMessageBytes bounds one NDJSON line read from the server.
+	maxMessageBytes = 8 << 20
+	// maxToolPages prevents a buggy server from paginating forever.
+	maxToolPages = 100
+	// maxTools bounds the number of tools registered from one server.
+	maxTools = 512
+	// stderrTailBytes bounds the diagnostics captured from a server's stderr.
+	stderrTailBytes = 4 << 10
+	// closeGrace is how long Close waits for a server to exit after stdin EOF.
+	closeGrace = 500 * time.Millisecond
+)
+
+// ServerConfig describes one stdio MCP server process.
+type ServerConfig struct {
+	Name    string
+	Command string
+	Args    []string
+	Env     map[string]string
+	Timeout time.Duration
+}
+
+func (c ServerConfig) normalized() ServerConfig {
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	return ServerConfig{
+		Name:    c.Name,
+		Command: c.Command,
+		Args:    append([]string(nil), c.Args...),
+		Env:     cloneEnv(c.Env),
+		Timeout: timeout,
+	}
+}
+
+func cloneEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(env))
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
+}
+
+// rpcError is a JSON-RPC error object returned by the server.
+type rpcError struct {
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+func (e *rpcError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Code == 0 {
+		return e.Message
+	}
+	return fmt.Sprintf("jsonrpc error %d: %s", e.Code, e.Message)
+}
+
+type rpcMessage struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      int64  `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcNotification struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+// ToolInfo is one tools/list entry.
+type ToolInfo struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"inputSchema"`
+}
+
+// ToolResult is the result of tools/call. Content items are retained raw so
+// text, image and resource entries all round-trip without losing fields.
+type ToolResult struct {
+	Content           []json.RawMessage `json:"content"`
+	StructuredContent json.RawMessage   `json:"structuredContent,omitempty"`
+	IsError           bool              `json:"isError,omitempty"`
+}
+
+// Text flattens the result into model-visible text. Text content items are
+// joined with newlines; non-text items are rendered as compact JSON. When there
+// is no content, structuredContent is returned verbatim (compact JSON).
+func (r ToolResult) Text() string {
+	var textParts, otherParts []string
+	for _, raw := range r.Content {
+		var item struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(raw, &item) == nil && item.Type == "text" {
+			textParts = append(textParts, item.Text)
+			continue
+		}
+		otherParts = append(otherParts, compactJSON(raw))
+	}
+	if len(textParts) > 0 && len(otherParts) == 0 {
+		return strings.Join(textParts, "\n")
+	}
+	if len(textParts) == 0 && len(otherParts) == 0 {
+		if len(bytes.TrimSpace(r.StructuredContent)) > 0 {
+			return compactJSON(r.StructuredContent)
+		}
+		return ""
+	}
+	parts := make([]string, 0, len(textParts)+len(otherParts))
+	parts = append(parts, textParts...)
+	parts = append(parts, otherParts...)
+	if len(parts) == 0 && len(bytes.TrimSpace(r.StructuredContent)) > 0 {
+		return compactJSON(r.StructuredContent)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func compactJSON(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err == nil {
+		return buf.String()
+	}
+	return string(raw)
+}
+
+// Client is a running MCP server connection.
+type Client struct {
+	cfg ServerConfig
+	cmd *exec.Cmd
+
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
+	stderr io.ReadCloser
+
+	writeMu sync.Mutex
+
+	mu           sync.Mutex
+	nextID       int64
+	pending      map[int64]chan rpcMessage
+	closed       bool
+	closedErr    error
+	protocol     string
+	serverInfo   ServerInfo
+	toolsCapable bool
+
+	done        chan struct{}
+	closeOnce   sync.Once
+	processDone chan struct{}
+
+	stderrMu   sync.Mutex
+	stderrTail []byte
+}
+
+// ServerInfo echoes the server identity from initialize.
+type ServerInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type initializeResult struct {
+	ProtocolVersion string                     `json:"protocolVersion"`
+	Capabilities    map[string]json.RawMessage `json:"capabilities"`
+	ServerInfo      ServerInfo                 `json:"serverInfo"`
+	Instructions    string                     `json:"instructions"`
+}
+
+// Connect starts cfg.Command and performs the MCP initialize handshake.
+// On error the child process is closed before returning.
+func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
+	cfg = cfg.normalized()
+	cfg.Command = strings.TrimSpace(cfg.Command)
+	if cfg.Command == "" {
+		return nil, errors.New("mcp: server command is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd.Env = mergeEnv(os.Environ(), cfg.Env)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("mcp: stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("mcp: stdout pipe: %w", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, fmt.Errorf("mcp: stderr pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("mcp: start %q: %w", cfg.Command, err)
+	}
+
+	c := &Client{
+		cfg:          cfg,
+		cmd:          cmd,
+		stdin:        stdin,
+		stdout:       stdout,
+		stderr:       stderr,
+		pending:      make(map[int64]chan rpcMessage),
+		done:         make(chan struct{}),
+		processDone:  make(chan struct{}),
+		toolsCapable: true,
+	}
+	go c.readLoop()
+	go c.readStderr()
+	go c.waitProcess()
+
+	var initRes initializeResult
+	if err := c.call(ctx, "initialize", map[string]any{
+		"protocolVersion": ProtocolVersion,
+		"capabilities":    map[string]any{},
+		"clientInfo": map[string]any{
+			"name":    "agent-runtime",
+			"version": "0.8.0",
+		},
+	}, &initRes); err != nil {
+		tail := c.StderrTail()
+		_ = c.Close()
+		if tail != "" {
+			return nil, fmt.Errorf("mcp: server %q initialize: %w (stderr: %s)", serverLabel(cfg), err, tail)
+		}
+		return nil, fmt.Errorf("mcp: server %q initialize: %w", serverLabel(cfg), err)
+	}
+	if strings.TrimSpace(initRes.ProtocolVersion) == "" {
+		_ = c.Close()
+		return nil, fmt.Errorf("mcp: server %q returned an empty protocolVersion", serverLabel(cfg))
+	}
+	if initRes.Capabilities != nil {
+		_, c.toolsCapable = initRes.Capabilities["tools"]
+	}
+	c.mu.Lock()
+	c.protocol = initRes.ProtocolVersion
+	c.serverInfo = initRes.ServerInfo
+	c.mu.Unlock()
+
+	if err := c.notify("notifications/initialized"); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("mcp: server %q initialized notification: %w", serverLabel(cfg), err)
+	}
+	return c, nil
+}
+
+func serverLabel(cfg ServerConfig) string {
+	if strings.TrimSpace(cfg.Name) != "" {
+		return cfg.Name
+	}
+	return cfg.Command
+}
+
+func mergeEnv(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	merged := make(map[string]string, len(base)+len(overrides))
+	order := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if _, exists := merged[key]; !exists {
+			order = append(order, key)
+		}
+		merged[key] = val
+	}
+	for key, val := range overrides {
+		if _, exists := merged[key]; !exists {
+			order = append(order, key)
+		}
+		merged[key] = val
+	}
+	out := make([]string, 0, len(order))
+	for _, key := range order {
+		out = append(out, key+"="+merged[key])
+	}
+	return out
+}
+
+// ProtocolVersion returns the version negotiated by initialize.
+func (c *Client) ProtocolVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.protocol
+}
+
+// ServerInfo returns the server identity from initialize.
+func (c *Client) ServerInfo() ServerInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.serverInfo
+}
+
+// SupportsTools reports whether the server advertised the tools capability
+// (or omitted capabilities entirely).
+func (c *Client) SupportsTools() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.toolsCapable
+}
+
+// StderrTail returns up to the last 4 KiB of stderr captured from the server.
+func (c *Client) StderrTail() string {
+	c.stderrMu.Lock()
+	defer c.stderrMu.Unlock()
+	return strings.TrimSpace(string(c.stderrTail))
+}
+
+// Close closes stdin, gives the server a short grace period to exit and then
+// kills it. It is idempotent and returns nil once the process has been reaped
+// or killed.
+func (c *Client) Close() error {
+	c.closeOnce.Do(func() {
+		_ = c.stdin.Close()
+		select {
+		case <-c.processDone:
+		case <-time.After(closeGrace):
+			if c.cmd.Process != nil {
+				_ = c.cmd.Process.Kill()
+			}
+			select {
+			case <-c.processDone:
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	return nil
+}
+
+var errClientClosed = errors.New("mcp: client closed")
+
+// ListTools fetches every page of tools/list. Servers that do not advertise
+// the tools capability return an empty slice without a request.
+func (c *Client) ListTools(ctx context.Context) ([]ToolInfo, error) {
+	if !c.SupportsTools() {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var all []ToolInfo
+	seen := make(map[string]bool)
+	seenCursor := make(map[string]bool)
+	cursor := ""
+	for page := 0; page < maxToolPages; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var res struct {
+			Tools      []ToolInfo `json:"tools"`
+			NextCursor string     `json:"nextCursor"`
+		}
+		if err := c.call(ctx, "tools/list", params, &res); err != nil {
+			return nil, err
+		}
+		all = append(all, res.Tools...)
+		if len(all) > maxTools {
+			return nil, fmt.Errorf("mcp: server %q returned more than %d tools", serverLabel(c.cfg), maxTools)
+		}
+		if res.NextCursor == "" {
+			for _, info := range all {
+				if strings.TrimSpace(info.Name) == "" {
+					return nil, fmt.Errorf("mcp: server %q returned a tool with an empty name", serverLabel(c.cfg))
+				}
+				if seen[info.Name] {
+					return nil, fmt.Errorf("mcp: server %q returned duplicate tool %q", serverLabel(c.cfg), info.Name)
+				}
+				seen[info.Name] = true
+			}
+			return all, nil
+		}
+		if seenCursor[res.NextCursor] {
+			return nil, fmt.Errorf("mcp: server %q repeated tools/list cursor %q", serverLabel(c.cfg), res.NextCursor)
+		}
+		seenCursor[res.NextCursor] = true
+		cursor = res.NextCursor
+	}
+	return nil, fmt.Errorf("mcp: server %q exceeded %d tools/list pages", serverLabel(c.cfg), maxToolPages)
+}
+
+// CallTool invokes one remote tool with raw JSON arguments.
+func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMessage) (*ToolResult, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("mcp: tool name is required")
+	}
+	args := bytes.TrimSpace(arguments)
+	if len(args) == 0 {
+		args = []byte(`{}`)
+	}
+	if !json.Valid(args) {
+		return nil, errors.New("mcp: tool arguments are not valid JSON")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var res ToolResult
+	if err := c.call(ctx, "tools/call", map[string]any{
+		"name":      name,
+		"arguments": json.RawMessage(args),
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *Client) call(parent context.Context, method string, params any, out any) error {
+	timeout := c.cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	c.mu.Lock()
+	if c.closed {
+		err := c.closedErr
+		c.mu.Unlock()
+		if err == nil {
+			err = errClientClosed
+		}
+		return err
+	}
+	c.nextID++
+	id := c.nextID
+	ch := make(chan rpcMessage, 1)
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	if err := c.writeJSON(rpcRequest{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
+	}); err != nil {
+		c.removePending(id)
+		return fmt.Errorf("mcp: write %s: %w", method, err)
+	}
+
+	parse := func(msg rpcMessage) error {
+		if msg.Error != nil {
+			return msg.Error
+		}
+		if len(msg.Result) == 0 || string(msg.Result) == "null" {
+			return nil
+		}
+		if out == nil {
+			return nil
+		}
+		if err := json.Unmarshal(msg.Result, out); err != nil {
+			return fmt.Errorf("mcp: decode %s result: %w", method, err)
+		}
+		return nil
+	}
+
+	select {
+	case msg := <-ch:
+		return parse(msg)
+	case <-ctx.Done():
+		c.removePending(id)
+		return ctx.Err()
+	case <-c.done:
+		c.removePending(id)
+		select {
+		case msg := <-ch:
+			return parse(msg)
+		default:
+		}
+		if err := c.connectionErr(); err != nil {
+			return err
+		}
+		return errClientClosed
+	}
+}
+
+func (c *Client) removePending(id int64) {
+	c.mu.Lock()
+	delete(c.pending, id)
+	c.mu.Unlock()
+}
+
+func (c *Client) connectionErr() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closedErr
+}
+
+func (c *Client) notify(method string) error {
+	return c.writeJSON(rpcNotification{JSONRPC: "2.0", Method: method})
+}
+
+func (c *Client) writeJSON(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	select {
+	case <-c.done:
+		if err := c.connectionErr(); err != nil {
+			return err
+		}
+		return errClientClosed
+	default:
+	}
+	_, err = c.stdin.Write(data)
+	return err
+}
+
+func (c *Client) readLoop() {
+	defer close(c.done)
+	scanner := bufio.NewScanner(c.stdout)
+	scanner.Buffer(make([]byte, 64<<10), maxMessageBytes)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var msg rpcMessage
+		if err := json.Unmarshal(line, &msg); err != nil {
+			continue
+		}
+		switch {
+		case msg.Method != "" && len(msg.ID) > 0 && !isNullID(msg.ID):
+			// The runtime does not expose MCP client capabilities to the
+			// server, so answer any server-initiated request with method-not-found.
+			_ = c.writeJSON(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Error:   &rpcError{Code: -32601, Message: "method not found"},
+			})
+		case msg.Method != "":
+			// Server notification (tools/list_changed, logging, ...): ignore.
+		default:
+			id, ok := parseMessageID(msg.ID)
+			if !ok {
+				continue
+			}
+			c.mu.Lock()
+			ch := c.pending[id]
+			delete(c.pending, id)
+			c.mu.Unlock()
+			if ch != nil {
+				ch <- msg
+			}
+		}
+	}
+	err := scanner.Err()
+	c.fail(fmt.Errorf("mcp: server %q connection closed: %v", serverLabel(c.cfg), err))
+}
+
+func isNullID(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func parseMessageID(raw json.RawMessage) (int64, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return 0, false
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n, true
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+func (c *Client) fail(err error) {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		c.closedErr = err
+	}
+	c.mu.Unlock()
+	// done is closed by readLoop's defer; callers waiting on done observe
+	// closedErr after the close. fail also wakes Close paths that only wait on
+	// done (readLoop's defer handles that), so nothing else is needed here.
+}
+
+func (c *Client) readStderr() {
+	reader := bufio.NewReaderSize(c.stderr, 4<<10)
+	buf := make([]byte, 4<<10)
+	for {
+		n, err := reader.Read(buf)
+		if n > 0 {
+			c.stderrMu.Lock()
+			c.stderrTail = append(c.stderrTail, buf[:n]...)
+			if len(c.stderrTail) > stderrTailBytes {
+				c.stderrTail = append([]byte(nil), c.stderrTail[len(c.stderrTail)-stderrTailBytes:]...)
+			}
+			c.stderrMu.Unlock()
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (c *Client) waitProcess() {
+	<-c.done
+	_ = c.cmd.Wait()
+	close(c.processDone)
+}

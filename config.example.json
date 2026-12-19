@@ -29,6 +29,7 @@
     "env_allowlist": []
   },
   "credentials": {},
+  "mcp_servers": {},
   "vault": {
     "type": "nexus",
     "nexus_home": "~/.nexus",

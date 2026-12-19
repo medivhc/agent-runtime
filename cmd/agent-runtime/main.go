@@ -222,6 +222,11 @@ func serveWithContext(parent context.Context, args []string) error {
 			return fmt.Errorf("serve: register run_command: %w", err)
 		}
 	}
+	cleanupMCP, err := registerMCPTools(ctx, cfg, registry)
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	defer cleanupMCP()
 
 	eng, err := engine.New(engine.Deps{
 		Sessions: sessions,

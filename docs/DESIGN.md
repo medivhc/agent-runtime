@@ -46,7 +46,9 @@
 - 多租户、分布式调度、跨设备会话迁移。
 - 在单进程内运行不可信插件；工具必须是编译进二进制的可信代码。
 - 容器/VM 级隔离；不依赖 Docker、Kubernetes、gVisor、Firecracker。
-- 完整的 MCP 客户端/服务端；后续可作为 `tools` 的一个适配器加入。
+- 完整的 MCP 客户端/服务端；P54 已提供最小 stdio tools 客户端适配器（`initialize` +
+  `tools/list` + `tools/call`，配置项 `mcp_servers`，工具以 `mcp_<server>_<tool>` 注册），
+  不含 resources/prompts/SSE 传输或 MCP 服务端。
 - 通用工作流 DSL；agent 循环就是"模型 → 工具 → 模型"。
 
 ### 1.3 威胁模型
@@ -140,6 +142,7 @@ agent-runtime/
     provider/                      # LLMProvider 接口 + OpenAI 兼容实现
       openai/                      # Chat Completions 客户端、SSE、重试
     tools/                         # 工具注册、JSON Schema 校验、内置工具
+    mcp/                           # stdio MCP 客户端与 tools 适配器（P54）
     sandbox/                       # Runner 接口 + 进程级实现 + 策略 + 平台降级
     cred/                          # Broker、lease、egress、redaction（骨架）
       nexusvault/                  # nexus VaultService 的 Connect 客户端
