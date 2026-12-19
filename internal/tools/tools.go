@@ -114,6 +114,71 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// Replace atomically removes remove names and adds add tools. Every added tool
+// is validated and its schema compiled before any mutation, so invalid schemas,
+// duplicate additions, or collisions with tools outside remove leave the
+// registry unchanged. Missing remove names are ignored; an added tool may
+// reuse a removed name. Callers own the remove list and must not pass names of
+// tools they do not manage.
+func (r *Registry) Replace(remove []string, add []Tool) error {
+	type preparedTool struct {
+		tool   Tool
+		spec   domain.ToolSpec
+		schema CompiledSchema
+	}
+	prepared := make([]preparedTool, 0, len(add))
+	addNames := make(map[string]bool, len(add))
+	for _, t := range add {
+		if t == nil {
+			return fmt.Errorf("%w: nil tool", ErrInvalidToolName)
+		}
+		spec := t.Spec()
+		if !toolNamePattern.MatchString(spec.Name) {
+			return fmt.Errorf("%w: %q", ErrInvalidToolName, spec.Name)
+		}
+		if addNames[spec.Name] {
+			return fmt.Errorf("%w: %q", ErrDuplicateTool, spec.Name)
+		}
+		addNames[spec.Name] = true
+		if r.validator == nil {
+			return ErrNilSchema
+		}
+		params := spec.Parameters
+		if len(bytes.TrimSpace(params)) == 0 {
+			params = json.RawMessage(`{"type":"object"}`)
+		}
+		compiled, err := r.validator.Compile(params)
+		if err != nil {
+			return fmt.Errorf("tools: compile schema for %q: %w", spec.Name, err)
+		}
+		spec.Parameters = params
+		prepared = append(prepared, preparedTool{tool: t, spec: spec, schema: compiled})
+	}
+	removeSet := make(map[string]bool, len(remove))
+	for _, name := range remove {
+		removeSet[name] = true
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range prepared {
+		if _, exists := r.tools[p.spec.Name]; exists && !removeSet[p.spec.Name] {
+			return fmt.Errorf("%w: %q", ErrDuplicateTool, p.spec.Name)
+		}
+	}
+	for name := range removeSet {
+		delete(r.tools, name)
+		delete(r.specs, name)
+		delete(r.schemas, name)
+	}
+	for _, p := range prepared {
+		r.tools[p.spec.Name] = p.tool
+		r.specs[p.spec.Name] = p.spec
+		r.schemas[p.spec.Name] = p.schema
+	}
+	return nil
+}
+
 // Lookup returns a registered tool by name.
 func (r *Registry) Lookup(name string) (Tool, bool) {
 	r.mu.RLock()

@@ -121,7 +121,7 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 ### 2.6 `mcp_servers`
 
 可选的外部工具适配器：启动 stdio MCP（Model Context Protocol）服务器进程，完成
-`initialize` 握手后按服务器声明的能力注册工具：
+`initialize` 握手后按服务器声明的能力注册工具，并监听 `list_changed` 通知刷新目录：
 
 - `tools` 能力：分页拉取 `tools/list`，把每个工具注册为
   `mcp_<server>_<tool>`（非法字符替换为 `_`，超长或改写时追加 8 位哈希后缀）。
@@ -137,9 +137,14 @@ API/审计，适合排查问题；`run` 会拒绝启动。
   类型与 base64 长度标记，嵌入 resource 按文本或二进制 blob 回填，完整结果保留在
   structured JSON 中；辅助工具与远端工具重名会阻止启动。
 
-`serve` 与 `run` 启动时连接所有列出的服务器；连接、握手或能力列表失败会阻止启动
-并清理已启动的子进程。服务器进程是运维配置的可信本地进程，命令以 argv 直接执行，
-不经过 shell；子进程继承当前环境，`env` 中的键值会覆盖或追加。
+注册完成后客户端监听 `notifications/tools/list_changed`、
+`notifications/resources/list_changed` 与 `notifications/prompts/list_changed`，合并
+短时间内的多次通知并异步重新拉取工具、资源与提示列表，再原子替换该服务器的全部
+目录条目（包括新增、更新与删除）；刷新失败时向 stderr 记录错误并保留上一版目录，
+后续刷新成功时恢复。`serve` 与 `run` 启动时连接所有列出的服务器；连接、握手或初始
+能力列表失败会阻止启动并清理已启动的子进程，退出时停止监听并移除该服务器注册的
+工具与辅助工具。服务器进程是运维配置的可信本地进程，命令以 argv 直接执行，不经过
+shell；子进程继承当前环境，`env` 中的键值会覆盖或追加。
 
 ```json
 {
@@ -160,7 +165,7 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `mcp_servers.<name>.command` | string | 必填 | 要执行的服务器可执行文件；不以 shell 解析 |
 | `mcp_servers.<name>.args` | []string | `[]` | 传给 `command` 的参数数组 |
 | `mcp_servers.<name>.env` | map[string]string | `{}` | 附加/覆盖的子进程环境变量；建议优先用继承环境，避免把密钥写进配置文件 |
-| `mcp_servers.<name>.timeout` | duration | `30s` | 单次 MCP 请求（`initialize`、`tools/*`、`resources/*`、`prompts/*`）超时，必须 `> 0` |
+| `mcp_servers.<name>.timeout` | duration | `30s` | 单次 MCP 请求（`initialize`、`tools/*`、`resources/*`、`prompts/*` 及通知触发的目录刷新）超时，必须 `> 0` |
 
 工具参数按服务器返回的 `inputSchema` 经统一 JSON Schema 校验后转发到
 `tools/call`；文本内容回填模型，`isError=true` 归一化为 `error` 结果
@@ -168,8 +173,8 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 `blob` 校验 base64 后保留原文并以可读头标记，同时把完整 `contents` 放入
 structured 结果；`get_prompt` 只保留消息格式化文本，完整消息内容在 structured 结果。
 工具、资源与提示结果仍受全局 redaction 与 `max_tool_result_bytes` 截断/artifact 规则
-约束；MCP 响应支持 tools、resources 与 prompts 能力，未实现
-`resources/subscribe`、sampling、roots、SSE/HTTP 传输、`list_changed` 通知刷新或 MCP 服务端。
+约束；MCP 响应支持 tools、resources、prompts 能力与 `list_changed` 目录刷新（不支持
+`resources/subscribe` 后的事件推送），未实现 sampling、roots、SSE/HTTP 传输或 MCP 服务端。
 
 ## 3. 环境变量覆盖
 

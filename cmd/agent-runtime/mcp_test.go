@@ -197,6 +197,14 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		t.Fatalf("get prompt result = %+v", res)
 	}
 
+	// Cleanup detaches the catalogs and removes every registered helper/tool;
+	// calling it twice is safe.
+	cleanup()
+	cleanup()
+	if specs := registry.Specs(nil); len(specs) != 0 {
+		t.Fatalf("tools left after cleanup: %+v", specs)
+	}
+
 	// A broken server command must fail startup and clean up earlier servers.
 	bad := config.Default()
 	bad.MCP["demo"] = cfg.MCP["demo"]

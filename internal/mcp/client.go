@@ -71,6 +71,12 @@ func (c ServerConfig) normalized() ServerConfig {
 	}
 }
 
+// NotificationHandler receives server-initiated JSON-RPC notifications. It is
+// called synchronously by the client read loop, so it must return quickly and
+// must not call back into the Client synchronously; implementations that need
+// to do I/O should signal a worker goroutine.
+type NotificationHandler func(method string, params json.RawMessage)
+
 func cloneEnv(env map[string]string) map[string]string {
 	if len(env) == 0 {
 		return nil
@@ -286,6 +292,7 @@ type Client struct {
 	toolsCapable     bool
 	resourcesCapable bool
 	promptsCapable   bool
+	notifyHandler    NotificationHandler
 
 	done        chan struct{}
 	closeOnce   sync.Once
@@ -464,6 +471,14 @@ func (c *Client) SupportsPrompts() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.promptsCapable
+}
+
+// SetNotificationHandler installs (or clears, with nil) the handler invoked for
+// server notifications. It is safe to call concurrently with reads.
+func (c *Client) SetNotificationHandler(handler NotificationHandler) {
+	c.mu.Lock()
+	c.notifyHandler = handler
+	c.mu.Unlock()
 }
 
 // StderrTail returns up to the last 4 KiB of stderr captured from the server.
@@ -909,7 +924,12 @@ func (c *Client) readLoop() {
 				Error:   &rpcError{Code: -32601, Message: "method not found"},
 			})
 		case msg.Method != "":
-			// Server notification (tools/list_changed, logging, ...): ignore.
+			c.mu.Lock()
+			handler := c.notifyHandler
+			c.mu.Unlock()
+			if handler != nil {
+				handler(msg.Method, append(json.RawMessage(nil), msg.Params...))
+			}
 		default:
 			id, ok := parseMessageID(msg.ID)
 			if !ok {

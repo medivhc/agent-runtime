@@ -63,7 +63,7 @@ type Tool struct {
 }
 
 // RegisterTools registers every remote tool from one MCP server. An empty or
-// malformed inputSchema is replaced with a permissive object schema.
+// null inputSchema is replaced with a permissive object schema.
 func RegisterTools(r *tools.Registry, server string, client *Client, infos []ToolInfo) ([]string, error) {
 	if r == nil {
 		return nil, errors.New("mcp: nil tool registry")
@@ -77,37 +77,44 @@ func RegisterTools(r *tools.Registry, server string, client *Client, infos []Too
 	}
 	names := make([]string, 0, len(infos))
 	for _, info := range infos {
-		remote := strings.TrimSpace(info.Name)
-		if remote == "" {
-			return nil, fmt.Errorf("mcp: server %q returned a tool with an empty name", server)
-		}
-		schema := bytes.TrimSpace(info.InputSchema)
-		if len(schema) == 0 || bytes.Equal(schema, []byte("null")) {
-			schema = []byte(`{"type":"object"}`)
-		}
-		if !json.Valid(schema) {
-			return nil, fmt.Errorf("mcp: server %q tool %q has invalid inputSchema JSON", server, remote)
-		}
-		description := strings.TrimSpace(info.Description)
-		if description == "" {
-			description = fmt.Sprintf("MCP tool %s from server %s", remote, server)
-		} else {
-			description = fmt.Sprintf("[MCP %s] %s", server, description)
-		}
-		t := &Tool{
-			server:     server,
-			remoteName: remote,
-			name:       ToolName(server, remote),
-			desc:       description,
-			schema:     append(json.RawMessage(nil), schema...),
-			client:     client,
+		t, err := buildTool(server, client, info)
+		if err != nil {
+			return nil, err
 		}
 		if err := r.Register(t); err != nil {
-			return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, remote, t.name, err)
+			return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, t.remoteName, t.name, err)
 		}
 		names = append(names, t.name)
 	}
 	return names, nil
+}
+
+func buildTool(server string, client *Client, info ToolInfo) (*Tool, error) {
+	remote := strings.TrimSpace(info.Name)
+	if remote == "" {
+		return nil, fmt.Errorf("mcp: server %q returned a tool with an empty name", server)
+	}
+	schema := bytes.TrimSpace(info.InputSchema)
+	if len(schema) == 0 || bytes.Equal(schema, []byte("null")) {
+		schema = []byte(`{"type":"object"}`)
+	}
+	if !json.Valid(schema) {
+		return nil, fmt.Errorf("mcp: server %q tool %q has invalid inputSchema JSON", server, remote)
+	}
+	description := strings.TrimSpace(info.Description)
+	if description == "" {
+		description = fmt.Sprintf("MCP tool %s from server %s", remote, server)
+	} else {
+		description = fmt.Sprintf("[MCP %s] %s", server, description)
+	}
+	return &Tool{
+		server:     server,
+		remoteName: remote,
+		name:       ToolName(server, remote),
+		desc:       description,
+		schema:     append(json.RawMessage(nil), schema...),
+		client:     client,
+	}, nil
 }
 
 // Spec implements tools.Tool.
