@@ -416,6 +416,100 @@ func TestSoakDocsMatchEntrypoints(t *testing.T) {
 	}
 }
 
+// TestBenchmarkDocsMatchFlagsAndEnv keeps the benchmark runbooks in lock-step
+// with the flags and wrapper environment variables they document. The
+// regression and idempotency harnesses accumulated several P8-P49 options, and
+// a renamed flag or environment variable must not silently invalidate a
+// copy-paste command in bench/regression/README.md, bench/idempotency/README.md
+// or scripts/README.md.
+func TestBenchmarkDocsMatchFlagsAndEnv(t *testing.T) {
+	root := repoRoot(t)
+	flagRE := regexp.MustCompile(`flag\.[A-Za-z0-9]+Var\([^,]+,\s*"([^"]+)"`)
+	parseFlags := func(rel string) map[string]bool {
+		src := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		flags := make(map[string]bool)
+		for _, m := range flagRE.FindAllStringSubmatch(src, -1) {
+			flags[m[1]] = true
+		}
+		if len(flags) == 0 {
+			t.Fatalf("parsed zero flags from %s", rel)
+		}
+		return flags
+	}
+
+	regressionFlags := parseFlags("bench/regression/main.go")
+	regressionReadme := readFile(t, filepath.Join(root, "bench", "regression", "README.md"))
+	for name := range regressionFlags {
+		if !strings.Contains(regressionReadme, "`-"+name+"`") {
+			t.Errorf("bench/regression/README.md does not document flag -%s", name)
+		}
+	}
+	docFlagRE := regexp.MustCompile("`-([a-z][a-z0-9-]*)`")
+	for _, m := range docFlagRE.FindAllStringSubmatch(regressionReadme, -1) {
+		if !regressionFlags[m[1]] {
+			t.Errorf("bench/regression/README.md documents unknown flag -%s", m[1])
+		}
+	}
+
+	envRE := regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*):-`)
+	for _, tc := range []struct{ script, doc string }{
+		{"bench/regression/run.sh", "bench/regression/README.md"},
+		{"bench/regression/refresh.sh", "bench/regression/README.md"},
+		{"bench/idempotency/run.sh", "bench/idempotency/README.md"},
+		{"scripts/quickstart.sh", "scripts/README.md"},
+		{"scripts/release-gate.sh", "scripts/README.md"},
+		{"scripts/release.sh", "scripts/README.md"},
+		{"scripts/soak-smoke.sh", "scripts/README.md"},
+		{"scripts/process-stop-smoke.sh", "scripts/README.md"},
+	} {
+		script := readFile(t, filepath.Join(root, filepath.FromSlash(tc.script)))
+		doc := readFile(t, filepath.Join(root, filepath.FromSlash(tc.doc)))
+		seen := make(map[string]bool)
+		for _, m := range envRE.FindAllStringSubmatch(script, -1) {
+			name := m[1]
+			if name == "TMPDIR" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if !strings.Contains(doc, name) {
+				t.Errorf("%s does not document %s env variable %s", tc.doc, tc.script, name)
+			}
+		}
+		if len(seen) == 0 {
+			t.Errorf("parsed zero environment variables from %s", tc.script)
+		}
+	}
+
+	// Every standalone script under scripts/ must have a README section.
+	entries, err := os.ReadDir(filepath.Join(root, "scripts"))
+	if err != nil {
+		t.Fatalf("read scripts dir: %v", err)
+	}
+	scriptsDoc := readFile(t, filepath.Join(root, "scripts", "README.md"))
+	scriptCount := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Name() == "README.md" {
+			continue
+		}
+		scriptCount++
+		if !strings.Contains(scriptsDoc, "## "+entry.Name()) {
+			t.Errorf("scripts/README.md has no section for scripts/%s", entry.Name())
+		}
+	}
+	if scriptCount == 0 {
+		t.Fatal("found zero scripts to cross-check")
+	}
+
+	for _, rel := range []string{"bench/regression/README.md", "docs/benchmarks.md"} {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, field := range []string{"load_avg_start", "load_avg_end"} {
+			if !strings.Contains(body, field) {
+				t.Errorf("%s does not document benchmark metadata field %s", rel, field)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

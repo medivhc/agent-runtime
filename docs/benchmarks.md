@@ -1,12 +1,12 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
-> P49 `p49-par-soak-docs`
+> P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
@@ -27,7 +27,8 @@
 > P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新 HTTP
 > 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15；
 > P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17；P48 长稳压测工具与
-> 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19。
+> 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
+> 基准刷新见 §20。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -316,14 +317,18 @@ $OUT/
 ```
 
 每个 JSON 含 `metadata`、`config`、`trials[]`（每轮的 P50/P90/P95/P99）、
-`metrics_median`（轮间中位数）和 `throughput_per_s`。
+`metrics_median`（轮间中位数）和 `throughput_per_s`。`metadata` 记录 `tool`、
+`host`、`go`、`go_maxprocs`、`num_cpu`、`binary`、`started_at`、`finished_at`；
+Linux 上 `/proc/loadavg` 可读时还记录 `load_avg_start` / `load_avg_end`
+（`[1m, 5m, 15m]` 负载，P50 起），便于跨时间判断共享主机噪声（见 §20）。
 
 ---
 
 ## 6. 限制
 
 - **共享主机**：负载 3.5–5.3，swap 用满，其他 worker 会突发占用 CPU；绝对数字不能当 SLA。
-  已用 5 轮交替 + 中位数降低漂移，但跨天比较仍应重跑。
+  已用 5 轮交替 + 中位数降低漂移，但跨天比较仍应重跑。P50 起 JSON `metadata`
+  自动记录 `load_avg_start` / `load_avg_end`，让每次结果自带负载上下文（§20）。
 - **合成 provider**：mock 的 10 ms 首 token + 20×2 ms 增量是固定的，不模拟真实网络、
   首包排队、tokenizer 或工具调用；它测的是运行时在同等上游时序下的开销。
 - **未做 CPU 绑核**：为了让 HTTP server、mock、SQLite 和 GC 的调度保持真实，没有用
@@ -1671,7 +1676,56 @@ OUT=/tmp/opencode/p49-regression-soak DURATION=8s WORKERS=4 bench/soak/run.sh
 目标部署跑满 24h 并按 §18 / [`bench/soak/README.md`](../bench/soak/README.md)
 归档报告。
 
-## 20. 变更记录
+## 20. P50：共享主机负载上下文与基准文档一致性（2026-12-19）
+
+> 分支：`p50-par-bench-context` · 基线：`origin/main` `ae111dd`
+> 范围：仅基准工具元数据、文档与文档一致性测试，不修改运行时。
+
+共享主机上的基准数字只有带上当时的负载/时间窗口才可解释。P50 给
+[`bench/regression`](../bench/regression) 的 JSON `metadata` 增加：
+
+- `finished_at`：完成所有 trial 的 UTC 时间（`started_at` 原本已有）；
+- `load_avg_start` / `load_avg_end`：Linux `/proc/loadavg` 前三个字段
+  （1/5/15 分钟负载）；文件不可读或非 Linux 时不写入，不影响其他字段。
+
+`bench/regression -mode soak` 的 `soak.json` 复用同一 `metadata`，因此回归集成
+长稳报告也带负载上下文。解析逻辑由
+[`bench/regression/loadavg_test.go`](../bench/regression/loadavg_test.go) 覆盖；
+`TestBenchmarkDocsMatchFlagsAndEnv` 校验 `bench/regression/README.md` 完整记录全部
+flags、各 wrapper 环境变量与 `scripts/README.md` 一致。
+
+同时在合入后的 `ae111dd` 上串行复跑（无同机自建并发任务，但共享开发机仍有其他
+worker 突发）：
+
+```bash
+SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p50-refresh bench/regression/refresh.sh
+```
+
+此次运行的 JSON 元数据记录 `load_avg_start=[17.29, 8.20, 4.65]`、
+`load_avg_end=[16.95, 8.28, 4.69]`；明显高于 §17，因此**不作为回归判定**，
+只验证元数据采集与刷新脚本：
+
+| 指标 | P50 本轮 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 114.205 ms | 77.569 | 277.822 | 20 |
+| `dispatch` | 1.272 ms | 1.021 | 1.967 | 20 |
+| `context_assembly` | 0.803 ms | 0.767 | 0.964 | 20 |
+
+需要正式回归判定时，应在较低负载窗口重跑 `bench/regression/run.sh` 或
+`refresh.sh`，并以 JSON 中的 `load_avg_*` 记录当时的窗口条件；不要用本节高负载
+下的绝对值与 §16/§17 直接比较。
+
+## 21. 变更记录
+
+- **P50（2026-12-19）**：给 `bench/regression` 聚合 JSON 增加 `finished_at` 与
+  Linux `load_avg_start` / `load_avg_end` 元数据（`bench/regression/loadavg_test.go`
+  覆盖解析），`bench/soak/run.sh` 的 `soak.json` 自动继承；补全
+  `bench/regression/README.md` 的 flags 与 wrapper 环境变量表、
+  `bench/idempotency/README.md` 环境变量和 `scripts/README.md` 环境变量全名。新增
+  `TestBenchmarkDocsMatchFlagsAndEnv` 校验基准 flags、wrapper 环境变量与脚本文档
+  一致。在 `ae111dd` 上复跑 `make quickstart`、`make acceptance`（12/12）、
+  `make release-demo`（18/18、expected MATCH）和 20 样本 `refresh.sh`（高负载
+  上下文见 §20；不修改运行时）。
 
 - **P49（2026-12-19）**：对齐 `p48-par-stability` 与 `p48-soak-hardening` 合并后
   并存的两套 soak 入口：明确 `make soak` / `scripts/soak-smoke.sh` 为默认与 GA

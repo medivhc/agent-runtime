@@ -44,6 +44,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -173,16 +174,21 @@ func main() {
 }
 
 func run(o options) *Aggregate {
+	started := time.Now()
+	metadata := map[string]any{
+		"tool":        "bench/regression",
+		"host":        hostname(),
+		"go":          runtime.Version(),
+		"go_maxprocs": runtime.GOMAXPROCS(0),
+		"num_cpu":     runtime.NumCPU(),
+		"started_at":  started.UTC().Format(time.RFC3339),
+		"binary":      o.bin,
+	}
+	if la, ok := hostLoadAvg(); ok {
+		metadata["load_avg_start"] = la[:]
+	}
 	agg := &Aggregate{
-		Metadata: map[string]any{
-			"tool":        "bench/regression",
-			"host":        hostname(),
-			"go":          runtime.Version(),
-			"go_maxprocs": runtime.GOMAXPROCS(0),
-			"num_cpu":     runtime.NumCPU(),
-			"started_at":  time.Now().Format(time.RFC3339),
-			"binary":      o.bin,
-		},
+		Metadata: metadata,
 		Config: map[string]any{
 			"mode":                    o.mode,
 			"sessions":                o.sessions,
@@ -226,6 +232,10 @@ func run(o options) *Aggregate {
 	}
 
 	agg.finalize()
+	agg.Metadata["finished_at"] = time.Now().UTC().Format(time.RFC3339)
+	if la, ok := hostLoadAvg(); ok {
+		agg.Metadata["load_avg_end"] = la[:]
+	}
 	return agg
 }
 
@@ -1584,6 +1594,37 @@ func hostname() string {
 		return "unknown"
 	}
 	return h
+}
+
+// parseLoadAvg parses the 1/5/15-minute load averages from the first line of
+// Linux /proc/loadavg. Trailing runnable/total and pid fields are ignored.
+func parseLoadAvg(raw []byte) ([3]float64, bool) {
+	var out [3]float64
+	line := strings.SplitN(string(raw), "\n", 2)[0]
+	fields := strings.Fields(line)
+	if len(fields) < 3 {
+		return out, false
+	}
+	for i := 0; i < 3; i++ {
+		v, err := strconv.ParseFloat(fields[i], 64)
+		if err != nil {
+			return [3]float64{}, false
+		}
+		out[i] = v
+	}
+	return out, true
+}
+
+func readLoadAvg(path string) ([3]float64, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return [3]float64{}, false
+	}
+	return parseLoadAvg(raw)
+}
+
+func hostLoadAvg() ([3]float64, bool) {
+	return readLoadAvg("/proc/loadavg")
 }
 
 func fatalf(format string, args ...any) {
