@@ -284,6 +284,9 @@ grep -h '0x<trace-id>' /var/log/agent-runtime/tracekit-*.ndjson
 
 进程优雅关闭（正常返回、命令失败、`serve` 收到 `SIGTERM`/`SIGINT`）都会在
 `tracing.Close()` 前落一条 `process.stop`，带 `command`/`version`/`commit`/`dur`。
+`Init` 建立的进程根 span（`agent-runtime`）把 `process.*` 与 API/session/engine/
+tool/provider 业务事件串到同一个 trace id，`X-Trace-Id` 与审计 `detail.trace_id`
+可直接关联整个进程的事件。
 完整字段目录、级别约定与配置见 [`docs/tracing.md`](docs/tracing.md)，接入包说明见
 [`docs/TRACEKIT.md`](docs/TRACEKIT.md)；Prometheus 指标见
 [`docs/observability.md`](docs/observability.md)。

@@ -128,6 +128,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Fixed
 
+- P49 trace process root: `internal/tracing.Init` now creates an `agent-runtime`
+  process root span, top-level `Start`/`Event` calls without a context span
+  attach to it, and `Close` emits its `span.end`. This closes issue #7's trace
+  correlation gap: `process.start` / `process.stop`, API requests, session and
+  engine events share one trace id per process while preserving caller context
+  values/cancellation and nested span parent links. Added unit tests for root
+  fallback, top-level/nested parent links, re-init and a real `serve` HTTP +
+  engine recovery integration test that joins `process.*`, `api.request`,
+  `session.create`, `engine.recover` and `X-Trace-Id` on the root trace; synced
+  `docs/tracing.md`, `docs/TRACEKIT.md` and README.
 - P42 contract: `limit` / `after_seq` query parameters are now parsed with
   `strconv.Atoi` / `strconv.ParseInt` instead of `fmt.Sscanf`, so trailing
   garbage (`limit=1x`) and int64 overflow return `400 invalid_request` as

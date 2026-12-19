@@ -11,7 +11,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/buildinfo"
+	"github.com/medivhc/agent-runtime/internal/tracing"
 )
 
 type processTraceEvent struct {
@@ -121,6 +124,9 @@ func TestProcessLifecycleTrace(t *testing.T) {
 			if stopIdx <= startIdx {
 				t.Fatalf("process.stop at %d, want after process.start at %d", stopIdx, startIdx)
 			}
+			if start.Trace != stop.Trace {
+				t.Fatalf("process.start trace = %q, process.stop trace = %q, want shared process trace", start.Trace, stop.Trace)
+			}
 
 			for label, ev := range map[string]processTraceEvent{"start": start, "stop": stop} {
 				if ev.Level != "info" {
@@ -174,6 +180,32 @@ func TestProcessStopOnServeShutdown(t *testing.T) {
 	go func() { done <- runWithContext(ctx, []string{"serve", "--config", cfgPath}) }()
 
 	waitForServeReady(t, addr, done)
+
+	tokenBytes, err := os.ReadFile(filepath.Join(dataDir, "api-token"))
+	if err != nil {
+		cancel()
+		t.Fatalf("read api token: %v", err)
+	}
+	token := strings.TrimSpace(string(tokenBytes))
+	baseURL := "http://" + addr
+
+	status, healthTrace, body := serveTraceRequest(t, http.MethodGet, baseURL+"/v1/healthz", token, "")
+	var sessionTrace string
+	if status != http.StatusOK {
+		cancel()
+		t.Fatalf("GET /v1/healthz = %d %s", status, body)
+	}
+	sessionBody := fmt.Sprintf(`{"title":"trace","provider":"openai","model":"gpt-trace","workspace":%q}`, workspace)
+	status, sessionTrace, body = serveTraceRequest(t, http.MethodPost, baseURL+"/v1/sessions", token, sessionBody)
+	if status != http.StatusCreated {
+		cancel()
+		t.Fatalf("POST /v1/sessions = %d %s", status, body)
+	}
+
+	// The engine runs in a goroutine; wait until its recovery trace event is on
+	// disk before cancelling so the shared-trace assertion is deterministic.
+	engineEvent := waitForProcessTraceEvent(t, traceDir, "engine.recover")
+
 	cancel()
 	select {
 	case err := <-done:
@@ -204,6 +236,71 @@ func TestProcessStopOnServeShutdown(t *testing.T) {
 	}
 	if dur, ok := stop.KV["dur"].(float64); !ok || dur < 0 {
 		t.Fatalf("process.stop dur = %v, want non-negative nanoseconds", stop.KV["dur"])
+	}
+	if start.Trace == "" || start.Trace == "0" {
+		t.Fatalf("process.start has no trace id: %+v", start)
+	}
+	if stop.Trace != start.Trace {
+		t.Fatalf("process.stop trace = %q, want process.start trace %q", stop.Trace, start.Trace)
+	}
+	if healthTrace != start.Trace || sessionTrace != start.Trace {
+		t.Fatalf("response X-Trace-Id health=%q session=%q, want process trace %q", healthTrace, sessionTrace, start.Trace)
+	}
+	if engineEvent.Trace != start.Trace {
+		t.Fatalf("engine.recover trace = %q, want process trace %q", engineEvent.Trace, start.Trace)
+	}
+	for _, name := range []string{"api.request", "session.create"} {
+		ev, _, ok := findProcessTrace(events, name)
+		if !ok {
+			t.Fatalf("missing %s event; events=%+v", name, events)
+		}
+		if ev.Trace != start.Trace {
+			t.Fatalf("%s trace = %q, want process trace %q", name, ev.Trace, start.Trace)
+		}
+	}
+}
+
+func serveTraceRequest(t *testing.T, method, url, token, body string) (int, string, string) {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		t.Fatalf("new request %s %s: %v", method, url, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read %s %s: %v", method, url, err)
+	}
+	return resp.StatusCode, resp.Header.Get("X-Trace-Id"), string(respBody)
+}
+
+func waitForProcessTraceEvent(t *testing.T, dir, event string) processTraceEvent {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := tracing.Flush(); err != nil {
+			t.Fatalf("tracing.Flush: %v", err)
+		}
+		events := readProcessTrace(t, dir)
+		if ev, _, ok := findProcessTrace(events, event); ok {
+			return ev
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for trace event %q; events=%+v", event, events)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
