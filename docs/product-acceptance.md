@@ -261,7 +261,7 @@ ok  github.com/medivhc/agent-runtime/internal/api  5.385s
 | 性能绝对值 | 共享主机、负载波动；P8 已用 5 轮交替 + 中位数降低偏差 | 跨天/跨机器比较时重跑 `bench/regression` |
 | 创建吞吐 | 相对 v0.4.0 下降约 77%，P95 约 49 ms | 若创建是主路径，单独立项优化审计写路径 |
 | 并发幂等 | 现有契约覆盖同 key 不同 body 的 `409`，本轮未专门压测并发同 key 竞态 | 增加并发 idempotency 压测/契约用例 |
-| 长稳 | 未做 24h soak、内存增长、SQLite 文件膨胀观测 | GA 后按运维周期补 soak |
+| 长稳 | 已提供有界 `make soak`（RSS/SQLite WAL 阈值、审计链、优雅退出）；24h 连续运行仍需按运维周期在目标环境执行 | 用 `SOAK_TURNS=0 SOAK_DURATION=24h` 运行 [`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)，归档报告 |
 
 ---
 
@@ -307,3 +307,27 @@ out/release-demo/
 2. 真实 provider 和启用沙箱的目标环境各补一次小流量验收。
 3. 若创建会话是核心路径，单独立项处理审计写吞吐；不要把它误判为存储层回归。
 4. 对 32 并发扇出场景，以 P95/P99 和总吞吐作为验收指标，不只看 P50。
+
+---
+
+## 8. P48 长稳工具补充（2026-12-19）
+
+P48 新增黑盒长稳工具 [`bench/soak`](../bench/soak/README.md) 与包装脚本
+[`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)（`make soak`），用于观测内存增长
+与 SQLite 文件膨胀，并验证长稳运行后的审计链和优雅退出。它只通过公开 HTTP API
+驱动真实的 `agent-runtime serve` 进程 + 临时 SQLite，不 import 运行时内部包。
+
+一次默认有界运行（`60 turns` / 2 workers / 12 sessions / 带 `write_file` 工具）：
+
+| 指标 | 结果 |
+|---|---|
+| 结果 | **PASS**（11/11 checks） |
+| 完成 turn / sessions | 60；12 创建 / 12 完成 / 12 工作区校验 |
+| RSS baseline / peak / growth | 15.5 / 50.9 / 35.5 MiB（上限 512 / 128 MiB） |
+| SQLite DB / WAL max | 1.2 MiB / 16.1 MiB（WAL 上限 64 MiB；checkpoint 后保持有界） |
+| `/v1/healthz` | 10 次采样 0 失败 |
+| `GET /v1/audit/verify` | `ok=true` |
+| SIGTERM 优雅退出 | 64.7 ms |
+
+该项关闭了“长稳完全未测”的风险，但**不替代 24h soak**：24h 连续运行、真实模型
+负载与目标环境（含沙箱）仍按 GA 清单在发布前单独执行并归档报告。

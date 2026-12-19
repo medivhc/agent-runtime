@@ -9,6 +9,18 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P48 soak acceptance: added `bench/soak` (black-box endurance harness for a
+  real `agent-runtime serve` binary + deterministic SSE mock) and
+  `scripts/soak-smoke.sh` / `make soak`. It runs concurrent sessions/turns
+  through the public HTTP API, samples process RSS (`/proc/<pid>/statm`), SQLite
+  DB/WAL/SHM sizes and `/v1/healthz`, verifies tool workspace output, the audit
+  hash chain and graceful SIGTERM shutdown, and writes JSON + Markdown reports.
+  Thresholds bound peak RSS, post-warmup RSS growth and WAL size, with unit
+  tests for threshold evaluation, warmup baseline, sampling math and mock
+  scenarios. Documented bounded and longer (24h) usage in
+  [`bench/soak/README.md`](bench/soak/README.md); addressed the long-stability
+  gap in [`docs/product-acceptance.md`](docs/product-acceptance.md) and
+  [`docs/ga-checklist.md`](docs/ga-checklist.md).
 - P47-par release/doc acceptance hardening: `scripts/release-gate.sh` now
   derives the pinned tracekit version from `go.mod` (requiring `require` and
   `replace` to match) instead of hard-coding `v0.2.0`, so the `modules` stage
