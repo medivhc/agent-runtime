@@ -1,7 +1,8 @@
 # 可观测性：Prometheus 指标与查询
 
 > 状态：**P39 已落地**（2026-12-14，分支 `p39-observability-iter`）；P50 补齐 I2
-> 标准汇总字段、JSON 形式与公开 trace 尾部端点。
+> 标准汇总字段、JSON 形式与公开 trace 尾部端点；P51 加固公开端点的缓存/嗅探响应头、
+> 统一方法错误、汇总快照与 trace 尾部输入校验。
 > 运行时指标在 `GET /metrics` 默认以 Prometheus 文本格式暴露（`?format=json`
 > 返回标准 JSON 汇总）；tracekit 事件目录见 [`tracing.md`](tracing.md)，审计链见
 > [`API.md`](API.md) §4.12。
@@ -12,19 +13,26 @@
 curl -sS http://127.0.0.1:7419/metrics | head
 ```
 
-- 路径：`GET /metrics`，不在 `/v1` 前缀下。默认和 `?format=prometheus` 输出
-  Prometheus 文本；`?format=json` 输出 `requests_total` / `errors_total` /
-  `latency_ms_p99`（以及 `ok` / `status` / `uptime` / `version`）JSON 汇总。
+- 路径：`GET /metrics`，不在 `/v1` 前缀下。默认以及 `?format=prometheus` /
+  `?format=text` 输出 Prometheus 文本（格式名忽略大小写与首尾空白）；`?format=json`
+  输出 `requests_total` / `errors_total` / `latency_ms_p99`（以及 `ok` / `status` /
+  `uptime` / `version`）JSON 汇总。非法 `format` 返回 `400 invalid_request`。
 - **不需要 Bearer token**，方便本机 Prometheus / nexus-ui 直接抓取；服务默认只监听
   `127.0.0.1:7419`。如果使用 `--allow-remote` 或反向代理暴露服务，请只在受信网络
   内开放该路径，或由代理层追加鉴权。
 - Prometheus 文本的 `Content-Type: text/plain; version=0.0.4; charset=utf-8`，
-  JSON 的 `Content-Type: application/json; charset=utf-8`，均带 `Cache-Control: no-store`。
+  JSON 的 `Content-Type: application/json; charset=utf-8`，所有成功/错误响应均带
+  `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
 - 指标在进程内聚合，进程重启后归零；不写 SQLite，也不替代审计与 tracekit。
+  汇总计数与各路由直方图在同一把锁内取一致快照，`latency_ms_p99` 取最近 10000 次
+  完成请求并四舍五入到 3 位小数。
 - `/metrics` 自身不计入指标，避免抓取频率污染请求统计；公开标准端点
-  `GET /healthz`、`GET /version`、`GET /api/trace/tail` 会以各自路径计入请求汇总。
-- `GET /api/trace/tail?lines=200` 返回 tracekit NDJSON 尾部（`lines` 或 `limit`，
-  `1..5000`；未开启追踪时返回空 `text/plain`），供 nexus-ui / watchtower 聚合。
+  `GET /healthz`、`GET /version`、`GET /api/trace/tail` 会以各自路径计入请求汇总，
+  其 405/400 错误响应同样计入。
+- `GET /api/trace/tail?lines=200` 返回 tracekit 目录下普通 `.ndjson` 分段最近的
+  合法行（`lines` 或 `limit`，`1..5000`；跳过符号链接、空行、非 JSON、残缺尾行和
+  超过 1 MiB 的超长行；未开启追踪时返回空 `text/plain`），供 nexus-ui /
+  watchtower 聚合。
 
 ## 2. 指标目录
 

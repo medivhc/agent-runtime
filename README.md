@@ -145,7 +145,7 @@ cp config.example.json config.json      # 按需修改 base_url / model / sandbo
 | `GET` | `/metrics` | Prometheus 文本指标（`?format=json` 标准 JSON 汇总）：请求数、延迟直方图、错误码、`requests_total`/`errors_total`/`latency_ms_p99` 与构建信息 |
 | `GET` | `/healthz` | I2 公开存活检查：`ok`/`status`/`uptime`/`version` |
 | `GET` | `/version` | I2 公开版本发现：`{"version": "..."}` |
-| `GET` | `/api/trace/tail?lines=200` | I2 公开 tracekit NDJSON 尾部（`text/plain`，未开启追踪时为空） |
+| `GET` | `/api/trace/tail?lines=200` | I2 公开 tracekit NDJSON 尾部（`text/plain`，跳过符号链接/损坏行/残缺尾行/超过 1 MiB 的行；未开启追踪时为空） |
 | `POST` | `/v1/sessions` | 创建会话（`provider`/`model`/`workspace` 必填） |
 | `GET` | `/v1/sessions` | 会话列表（`status`/`limit`/`after`） |
 | `GET` | `/v1/sessions/{id}` | 会话详情 + token/cost `usage` |
@@ -157,6 +157,11 @@ cp config.example.json config.json      # 按需修改 base_url / model / sandbo
 | `POST` | `/v1/sessions/{id}/complete` | 标记会话完成 |
 | `GET` | `/v1/sessions/{id}/audit` | 审计事件分页 |
 | `GET` | `/v1/audit/verify` | 校验审计哈希链 |
+
+`/metrics` 与上述 I2 公开端点（`/healthz`、`/version`、`/api/trace/tail`）的成功与
+错误响应均带 `Cache-Control: no-store` 和 `X-Content-Type-Options: nosniff`；非 `GET`
+方法对 `/healthz`/`/version`/`/api/trace/tail` 返回统一 JSON `405 method_not_allowed`
+与 `Allow: GET`（`/metrics` 同样拒绝非 `GET`，但不计入请求指标）。
 
 ```bash
 TOKEN=$(cat ~/.agent-runtime/api-token)

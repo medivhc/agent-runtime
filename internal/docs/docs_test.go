@@ -565,6 +565,38 @@ func TestStandardInterfacesDocsAndAcceptance(t *testing.T) {
 	}
 }
 
+// TestStandardInterfacesHardeningDocs keeps the P51 hardening contracts
+// (uncached/nosniff public responses, unified 405, bounded/valid trace tail
+// and consistent summary latency) documented alongside the endpoints.
+func TestStandardInterfacesHardeningDocs(t *testing.T) {
+	root := repoRoot(t)
+	checks := map[string][]string{
+		"docs/API.md": {
+			"Cache-Control: no-store", "X-Content-Type-Options: nosniff",
+			"405 method_not_allowed", "Allow: GET", "1 MiB",
+		},
+		"docs/observability.md": {
+			"Cache-Control: no-store", "X-Content-Type-Options: nosniff",
+			"四舍五入到 3 位小数", "1 MiB",
+		},
+		"docs/tracing.md": {
+			"Cache-Control: no-store", "X-Content-Type-Options: nosniff",
+			"1 MiB", "400 invalid_request",
+		},
+		"README.md": {
+			"1 MiB", "X-Content-Type-Options: nosniff",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document hardening contract %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

@@ -22,7 +22,12 @@ request/turn”; metrics answer “how often and how slow is it overall”.
 `PLTN_TRACE*` variables take precedence over the historical `AGENT_TRACE*` names.
 `GET /api/trace/tail?lines=200` (also `limit`, 1..5000) returns the tail of the
 active segment directory as `text/plain`, or an empty 200 response when tracing
-is disabled. Segments are named `tracekit-<start-ns>-<seq>.ndjson`. Example:
+is disabled. Only regular `.ndjson` segment files are read; symlinks, blank or
+non-JSON lines, incomplete trailing lines and lines over 1 MiB are skipped so
+the response is always valid NDJSON. Invalid line counts return
+`400 invalid_request`; success and error responses carry `Cache-Control: no-store`
+and `X-Content-Type-Options: nosniff`. Segments are named
+`tracekit-<start-ns>-<seq>.ndjson`. Example:
 
 ```bash
 AGENT_TRACE_DIR=/var/log/agent-runtime ./agent-runtime serve

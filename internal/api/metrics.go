@@ -46,6 +46,7 @@ func (s *Server) metricsRequest(route string, next http.HandlerFunc) http.Handle
 // The default exposition remains Prometheus text for backward compatibility;
 // ?format=json returns the same standard summary fields as JSON.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	standardHeaders(w)
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	switch format {
 	case "", "prometheus", "text":
@@ -58,14 +59,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(buf.Bytes())
 	case "json":
 		summary := s.metrics.Summary()
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
 		s.writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
 			"status":         "ok",

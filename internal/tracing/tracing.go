@@ -10,9 +10,11 @@ package tracing
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,6 +22,11 @@ import (
 
 	"medivhc/tracekit"
 )
+
+// maxTraceTailLineBytes bounds one NDJSON line read from disk. tracekit keeps
+// KV payloads far below this; anything larger is corrupt or hostile and is
+// skipped instead of being buffered without limit.
+const maxTraceTailLineBytes = 1 << 20
 
 // Defaults for the runtime trace sink. Segment files are written to Dir as
 // tracekit-<start>-<seq>.ndjson.
@@ -213,12 +220,14 @@ func envDisablesTracing() bool {
 	}
 }
 
-// Tail returns the most recent limit non-empty NDJSON lines from the active
-// tracer's segment directory. It flushes pending ring events first so a fresh
-// event is immediately visible to the standard integration endpoint. When
-// tracing is not active, an explicitly configured trace directory is still
-// readable unless tracing is disabled by environment; otherwise it returns an
-// empty string.
+// Tail returns the most recent limit valid, non-empty, newline-terminated
+// NDJSON lines from the active tracer's segment directory. It flushes pending
+// ring events first so a fresh event is immediately visible to the standard
+// integration endpoint. Regular segment files are read in name order;
+// symlinks, partial trailing lines, malformed JSON and overlong lines are
+// skipped so the endpoint never emits corrupt NDJSON. When tracing is not
+// active, an explicitly configured trace directory is still readable unless
+// tracing is disabled by environment; otherwise it returns an empty string.
 func Tail(limit int) string {
 	if limit < 1 {
 		limit = 200
@@ -243,18 +252,29 @@ func Tail(limit int) string {
 	if err != nil || len(files) == 0 {
 		return ""
 	}
+	sort.Strings(files)
 	ring := make([]string, limit)
 	count := 0
 	for _, name := range files {
+		info, err := os.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
 		f, err := os.Open(name)
 		if err != nil {
 			continue
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-		for sc.Scan() {
-			line := strings.TrimRight(sc.Text(), "\r")
-			if strings.TrimSpace(line) == "" {
+		br := bufio.NewReaderSize(f, 64<<10)
+		for {
+			raw, complete, tooLong, err := readTraceLine(br)
+			if err != nil {
+				break
+			}
+			if !complete || tooLong {
+				continue
+			}
+			line := strings.TrimRight(raw, "\r\n")
+			if strings.TrimSpace(line) == "" || !json.Valid([]byte(line)) {
 				continue
 			}
 			ring[count%limit] = line
@@ -276,6 +296,35 @@ func Tail(limit int) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// readTraceLine reads one newline-terminated line without ever buffering more
+// than maxTraceTailLineBytes. Lines at EOF without a trailing newline are
+// reported complete=false because a writer may still be appending to them.
+func readTraceLine(br *bufio.Reader) (line string, complete, tooLong bool, err error) {
+	var b strings.Builder
+	for {
+		frag, readErr := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if tooLong || b.Len()+len(frag) > maxTraceTailLineBytes {
+				tooLong = true
+				b.Reset()
+			} else {
+				_, _ = b.Write(frag)
+			}
+		}
+		if readErr == bufio.ErrBufferFull {
+			continue
+		}
+		if readErr != nil {
+			// EOF (or an I/O error) before a newline: do not emit a partial line.
+			return "", false, tooLong, readErr
+		}
+		if tooLong {
+			return "", false, true, nil
+		}
+		return b.String(), true, false, nil
+	}
 }
 
 // Close stops the writer and flushes pending events. It is idempotent.
