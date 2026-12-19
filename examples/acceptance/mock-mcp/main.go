@@ -10,9 +10,12 @@
 //	prompts/get - renders review text or media/image/embedded-blob messages
 //	mutate tool - emits notifications/tools/list_changed and swaps tools/list
 //	              from ping/fail/mutate to ping/fresh once the refresh is served
+//	roots tool - reports whether initialize advertised client roots and the
+//	             client's roots/list response for the configured workspace root
 //
-// It advertises tools, resources and prompts capabilities, never contacts the
-// network and exits when stdin closes.
+// It advertises tools, resources and prompts capabilities, asks the client for
+// roots/list after initialization, never contacts the network and exits when
+// stdin closes.
 package main
 
 import (
@@ -30,6 +33,8 @@ type rpcRequest struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -65,6 +70,15 @@ func main() {
 	toolsListServed := 0
 	toolsListDone := make(chan struct{}, 4)
 
+	var rootsMu sync.Mutex
+	rootsAdvertised := false
+	rootsListChanged := false
+	rootsRequested := false
+	var rootsResponse json.RawMessage
+	rootsDone := make(chan struct{})
+	rootsOnce := sync.Once{}
+	markRootsDone := func() { rootsOnce.Do(func() { close(rootsDone) }) }
+
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -75,8 +89,41 @@ func main() {
 			continue
 		}
 		isNotification := len(req.ID) == 0 || string(req.ID) == "null"
+		if strings.TrimSpace(req.Method) == "" {
+			// Response to a server-initiated request (roots/list).
+			if strings.TrimSpace(string(req.ID)) == "9001" {
+				rootsMu.Lock()
+				switch {
+				case len(req.Result) > 0:
+					rootsResponse = append(json.RawMessage(nil), req.Result...)
+				case len(req.Error) > 0:
+					rootsResponse = append(json.RawMessage(nil), req.Error...)
+				default:
+					rootsResponse = json.RawMessage(`{}`)
+				}
+				rootsMu.Unlock()
+				markRootsDone()
+			}
+			continue
+		}
 		switch req.Method {
 		case "initialize":
+			var initParams struct {
+				Capabilities map[string]json.RawMessage `json:"capabilities"`
+			}
+			if len(req.Params) > 0 {
+				_ = json.Unmarshal(req.Params, &initParams)
+			}
+			if raw, ok := initParams.Capabilities["roots"]; ok {
+				var rootsCap struct {
+					ListChanged bool `json:"listChanged"`
+				}
+				_ = json.Unmarshal(raw, &rootsCap)
+				rootsMu.Lock()
+				rootsAdvertised = true
+				rootsListChanged = rootsCap.ListChanged
+				rootsMu.Unlock()
+			}
 			if !isNotification {
 				reply(req.ID, map[string]any{
 					"protocolVersion": "2024-11-05",
@@ -89,7 +136,19 @@ func main() {
 				})
 			}
 		case "notifications/initialized":
-			// notification: no response
+			// Notification: no response. Ask the client for its configured
+			// roots once the session is initialized.
+			rootsMu.Lock()
+			sendRoots := !rootsRequested
+			rootsRequested = true
+			rootsMu.Unlock()
+			if sendRoots {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      9001,
+					"method":  "roots/list",
+				})
+			}
 		case "tools/list":
 			if !isNotification {
 				stateMu.Lock()
@@ -116,6 +175,11 @@ func main() {
 						"description": "Trigger notifications/tools/list_changed catalog swap",
 						"inputSchema": map[string]any{"type": "object"},
 					},
+					map[string]any{
+						"name":        "roots",
+						"description": "Report advertised client roots and roots/list response",
+						"inputSchema": map[string]any{"type": "object"},
+					},
 				}
 				if version >= 2 {
 					tools = []any{
@@ -132,6 +196,11 @@ func main() {
 						map[string]any{
 							"name":        "fresh",
 							"description": "Acceptance tool added by catalog refresh",
+							"inputSchema": map[string]any{"type": "object"},
+						},
+						map[string]any{
+							"name":        "roots",
+							"description": "Report advertised client roots and roots/list response",
 							"inputSchema": map[string]any{"type": "object"},
 						},
 					}
@@ -222,6 +291,26 @@ func main() {
 				case "fresh":
 					reply(req.ID, map[string]any{
 						"content": []any{map[string]any{"type": "text", "text": "fresh ok"}},
+					})
+				case "roots":
+					select {
+					case <-rootsDone:
+					case <-time.After(2 * time.Second):
+						reply(req.ID, map[string]any{
+							"content": []any{map[string]any{"type": "text", "text": "roots/list timed out"}},
+							"isError": true,
+						})
+						continue
+					}
+					rootsMu.Lock()
+					payload, _ := json.Marshal(map[string]any{
+						"advertised":  rootsAdvertised,
+						"listChanged": rootsListChanged,
+						"response":    rootsResponse,
+					})
+					rootsMu.Unlock()
+					reply(req.ID, map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": string(payload)}},
 					})
 				default:
 					failRPC(req.ID, -32601, fmt.Sprintf("unknown tool %q", call.Name))

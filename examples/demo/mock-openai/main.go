@@ -12,7 +12,8 @@
 //	             fail plus resource helpers list_resources/read_resource,
 //	             prompt helpers list_prompts/get_prompt, then trigger a
 //	             list_changed catalog swap (mutate -> fresh -> removed mutate),
-//	             then summarize
+//	             then call the roots helper to inspect the client roots/list
+//	             response, then summarize
 package main
 
 import (
@@ -295,6 +296,8 @@ func nextCall(scenario string, toolCount int, targetURL string) (toolCall, bool)
 			return mcpToolCall("call_mcp_mutate_again", "mcp_acceptance_mutate", map[string]any{}), true
 		case 11:
 			return mcpToolCall("call_mcp_list_resources_after", "mcp_acceptance_list_resources", map[string]any{}), true
+		case 12:
+			return mcpToolCall("call_mcp_roots", "mcp_acceptance_roots", map[string]any{}), true
 		}
 	default:
 		if toolCount == 0 {

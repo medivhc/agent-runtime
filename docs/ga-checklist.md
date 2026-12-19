@@ -139,3 +139,12 @@
 
 发布记录附：候选 commit、`make check` 日志、验收报告路径、`release.json` 路径、
 `SHA256SUMS` 摘要。
+
+## 9. MCP client roots 验收补充（P59）
+
+- [ ] MCP 客户端 roots 能力可被服务端验证：`initialize` 在配置 `workspace_root` 时
+      声明 `roots`（`listChanged=false`），服务端发起的 `roots/list` 返回唯一
+      `workspace` 根（转义绝对 `file://` URI），目录刷新后仍可应答；`ACCEPTANCE_MCP=1
+      make acceptance` 覆盖 `mcp.roots_list` 并将 `mcp.audit` 扩展到 9 个 MCP 工具
+      （P56 resources 阶段为 29 项，P57 prompts 阶段为 31 项，P58 list_changed 阶段为 33 项，
+      P59 roots 起为 34 项）

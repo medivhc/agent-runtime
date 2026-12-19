@@ -9,6 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P59 MCP-roots acceptance/docs alignment: `examples/acceptance/mock-mcp` now
+  records client `roots` capability advertisement during `initialize` and sends
+  a server-initiated `roots/list` request after `notifications/initialized`,
+  exposing the response through the new `roots` tool (`mcp_acceptance_roots`).
+  The `mcp` mock-provider scenario calls `mcp_acceptance_roots` after the
+  list_changed catalog swap; the acceptance client adds `mcp.roots_list`
+  (checks `listChanged=false`, single `workspace` file root equal to
+  `workspace_root`, surviving catalog refresh) and extends `mcp.audit` to
+  9 MCP tools. MCP mode grows from 33 to 34 checks; current counts are default 24/24,
+  sandbox 27/27, credential mode 30/30, MCP mode 34/34. Added
+  `TestMCPRootsDocsAndAcceptance`, synced README/product/GA/benchmark docs, and
+  refreshed soak (12/12) plus 20-sample benchmark evidence on `ce8d46b`
+  (docs/benchmarks.md §31, docs/product-acceptance.md §19). No runtime changes.
 - P58 MCP client roots capability: `mcp.ServerConfig` gained validated `Roots`
   and `Connect` now advertises `roots` (`listChanged=false`) when roots are
   configured, answering server-initiated `roots/list` requests while returning

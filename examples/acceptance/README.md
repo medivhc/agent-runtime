@@ -264,3 +264,25 @@ examples/acceptance/run.sh
                  ├─ agent-runtime gc --config ... --session-retention 24h --json
                  └─ SQLite 行/级联/保留/幂等键 + audit hash chain 校验
 ```
+
+## MCP client roots 验收补充（P59，P58 roots 能力）
+
+P59 在既有 MCP 场景中补齐 P58 客户端 roots 能力黑盒验收。`mock-mcp` fixture 在
+`initialize` 中记录客户端是否声明 `capabilities.roots` 及其 `listChanged` 字段，并在
+`notifications/initialized` 之后向运行时发送服务端发起的 `roots/list` 请求；响应结果
+由新增 `roots` 工具（注册名 `mcp_acceptance_roots`）以
+`{"advertised":...,"listChanged":...,"response":...}` JSON 返回。`mcp` mock 场景在
+`mcp_acceptance_mutate` 触发的 list_changed 目录刷新与 `mcp_acceptance_fresh` 之后
+调用 `mcp_acceptance_roots`，校验运行时声明的 `roots` 能力（`listChanged=false`）、
+`roots/list` 应答以及配置的 `workspace_root` 被转换为唯一 `file://` 根（名称
+`workspace`）。MCP 模式由 33 项增至 **34 项**：
+
+| 检查 | 覆盖契约 |
+|---|---|
+| `mcp.roots_list` | `mcp_acceptance_roots` 返回 `advertised=true`、`listChanged=false` 与 `roots/list` 响应：单个根名称为 `workspace`，URI 为 `workspace_root` 的转义绝对 `file://` URI（目录刷新后仍可应答） |
+
+`mcp.audit` 同步扩展为检查 9 个 MCP 工具（在原有 8 个工具上新增
+`mcp_acceptance_roots`，outcome=`ok`）。当前验收计数：默认 **24 项**、沙箱
+**27 项**、凭据代理 **30 项**、MCP 模式 **34 项**（P55 MCP 工具阶段 27 项、P56
+resources 阶段 29 项、P57 prompts 阶段 31 项、P58 list_changed 阶段 33 项，均含 5 项
+数据保留/`gc` 检查）。

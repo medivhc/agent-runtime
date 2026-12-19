@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -816,6 +817,45 @@ func run(opts options) (*report, error) {
 				fmt.Errorf("removed mcp_acceptance_mutate result = %q, want unknown_tool/not registered", strings.TrimSpace(mutateAgainRaw)), mutateAgainRaw)
 		}
 		ok("mcp.catalog_replace", "atomic catalog swap removed mcp_acceptance_mutate; call rejected with unknown_tool")
+
+		rootsRaw := toolContent["call_mcp_roots"]
+		if rootsRaw == "" {
+			return fail("mcp.roots_list", errors.New("missing mcp_acceptance_roots tool result"), "")
+		}
+		var rootsResult struct {
+			Advertised  bool `json:"advertised"`
+			ListChanged bool `json:"listChanged"`
+			Response    struct {
+				Roots []struct {
+					URI  string `json:"uri"`
+					Name string `json:"name"`
+				} `json:"roots"`
+				Error *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal([]byte(rootsRaw), &rootsResult); err != nil {
+			return fail("mcp.roots_list", fmt.Errorf("decode roots result: %w", err), rootsRaw)
+		}
+		absWorkspace, err := filepath.Abs(opts.workspace)
+		if err != nil {
+			return fail("mcp.roots_list", fmt.Errorf("resolve workspace: %w", err), "")
+		}
+		wantRootURI := (&url.URL{Scheme: "file", Path: filepath.ToSlash(absWorkspace)}).String()
+		if !rootsResult.Advertised || rootsResult.ListChanged || rootsResult.Response.Error != nil {
+			return fail("mcp.roots_list",
+				fmt.Errorf("roots capability advertised=%t listChanged=%t error=%+v, want advertised=true listChanged=false no error",
+					rootsResult.Advertised, rootsResult.ListChanged, rootsResult.Response.Error), rootsRaw)
+		}
+		if len(rootsResult.Response.Roots) != 1 ||
+			rootsResult.Response.Roots[0].Name != "workspace" ||
+			rootsResult.Response.Roots[0].URI != wantRootURI {
+			return fail("mcp.roots_list",
+				fmt.Errorf("roots/list response = %+v, want single workspace root %q", rootsResult.Response.Roots, wantRootURI), rootsRaw)
+		}
+		ok("mcp.roots_list", fmt.Sprintf("mcp_acceptance_roots confirmed advertised roots (listChanged=false) with workspace root %s after catalog refresh", wantRootURI))
 	}
 
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
@@ -882,7 +922,8 @@ func run(opts options) (*report, error) {
 			case "mcp_acceptance_ping", "mcp_acceptance_fail",
 				"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
 				"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
-				"mcp_acceptance_mutate", "mcp_acceptance_fresh":
+				"mcp_acceptance_mutate", "mcp_acceptance_fresh",
+				"mcp_acceptance_roots":
 			default:
 				continue
 			}
@@ -898,13 +939,15 @@ func run(opts options) (*report, error) {
 				finish[ev.Target][ev.Outcome] = true
 			}
 		}
-		// P56 audited 4 MCP tools; P57 audited 6 MCP tools; P58 adds mutate/fresh
-		// (8 MCP tools, with mutate finished ok then error after removal).
+		// P56 audited 4 MCP tools; P57 audited 6 MCP tools; P58 added mutate/fresh
+		// (8 MCP tools, with mutate finished ok then error after removal); P59 adds
+		// roots/list (9 MCP tools).
 		names := []string{
 			"mcp_acceptance_ping", "mcp_acceptance_fail",
 			"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
 			"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
 			"mcp_acceptance_mutate", "mcp_acceptance_fresh",
+			"mcp_acceptance_roots",
 		}
 		for _, name := range names {
 			if !startOK[name] {
@@ -920,6 +963,7 @@ func run(opts options) (*report, error) {
 			"mcp_acceptance_get_prompt":     {"ok"},
 			"mcp_acceptance_mutate":         {"ok", "error"},
 			"mcp_acceptance_fresh":          {"ok"},
+			"mcp_acceptance_roots":          {"ok"},
 		}
 		for _, name := range names {
 			for _, want := range wantOutcome[name] {
@@ -929,7 +973,7 @@ func run(opts options) (*report, error) {
 				}
 			}
 		}
-		ok("mcp.audit", "tool.start/tool.finish recorded for 8 MCP tools; outcomes ping/helpers/fresh=ok fail=error mutate=ok+error")
+		ok("mcp.audit", "tool.start/tool.finish recorded for 9 MCP tools; outcomes ping/helpers/fresh/roots=ok fail=error mutate=ok+error")
 	}
 
 	if opts.credential {

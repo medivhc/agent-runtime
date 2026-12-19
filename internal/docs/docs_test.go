@@ -1311,3 +1311,68 @@ func TestTracingEventsDocumented(t *testing.T) {
 		}
 	}
 }
+
+// TestMCPRootsDocsAndAcceptance keeps the P58 MCP client roots capability wired
+// into the black-box acceptance matrix (fixture roots/list request + roots
+// tool, mock scenario call after list_changed refresh, client check/audit) and
+// the acceptance/benchmark docs in lock-step.
+func TestMCPRootsDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	mockMCP := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-mcp", "main.go"))
+	for _, want := range []string{
+		"roots/list", "rootsAdvertised", "rootsListChanged", "rootsResponse",
+		"roots/list timed out", "advertised", "listChanged", `"roots"`,
+	} {
+		if !strings.Contains(mockMCP, want) {
+			t.Errorf("examples/acceptance/mock-mcp/main.go missing roots marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{
+		"mcp_acceptance_roots", "call_mcp_roots", "roots/list",
+	} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go missing MCP roots scenario marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"mcp.roots_list", "call_mcp_roots", "mcp_acceptance_roots",
+		"advertised", "listChanged", "workspace", "9 MCP tools", "8 MCP tools",
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing MCP roots marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"P59", "34 项", "mcp.roots_list", "mcp_acceptance_roots",
+			"roots/list", "workspace", "33 项", "31 项", "29 项",
+		},
+		"docs/product-acceptance.md": {
+			"P59", "mcp.roots_list", "34/34", "roots/list",
+			"mcp_acceptance_roots", "listChanged=false", "§31",
+		},
+		"docs/ga-checklist.md": {
+			"mcp.roots_list", "34 项", "roots/list",
+			"P58 list_changed 阶段为 33 项",
+		},
+		"docs/benchmarks.md": {
+			"P59", "mcp.roots_list", "34/34", "§31", "roots/list",
+			"mcp_acceptance_roots",
+		},
+		"CHANGELOG.md": {
+			"P59", "mcp.roots_list", "34/34", "roots/list",
+			"mcp_acceptance_roots", "9 MCP tools",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document MCP roots acceptance marker %q", rel, want)
+			}
+		}
+	}
+}

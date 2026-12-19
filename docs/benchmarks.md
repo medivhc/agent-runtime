@@ -2350,3 +2350,48 @@ mutate=`ok`+`error`）。当前验收计数：默认 **24/24**、沙箱 **27/27*
 - 实测时 current 为 `b61e568`（`0.6.0-dev`）。随后 `origin/main` 前进到
   `92a7a17`（v0.7.0 release），两者运行时差异只有 `internal/buildinfo` 的版本号，
   因此本文数字对 v0.7.0 同样成立；分支已 rebase 到 `92a7a17`。
+
+## 31. P59：MCP client roots 验收与最新 main 基准/soak 同步（2026-12-20）
+
+> 分支：`p59-par-acceptance` · 基线：`origin/main` `ce8d46b`（含 P58 MCP client
+> roots 能力与 list_changed 验收）· 范围：把 P58 MCP client roots 能力同步进黑盒
+> 验收矩阵，补验收用例、文档一致性测试并刷新验收/soak/基准证据，不修改运行时。
+
+`examples/acceptance/mock-mcp` 在 `initialize` 中记录客户端 capabilities 是否声明
+roots 及 `listChanged` 值，在 `notifications/initialized` 后发出服务端发起的
+`roots/list` 请求，并以新增 `roots` 工具（注册名 `mcp_acceptance_roots`）返回
+`{"advertised":...,"listChanged":...,"response":...}`。`mcp` mock 场景在
+list_changed 目录刷新之后调用 `mcp_acceptance_roots`，验证运行时声明
+`roots` 能力（`listChanged=false`）、`roots/list` 返回唯一 `workspace` 根
+（`file://` URI 对应验收 `workspace_root`），且目录原子替换后仍可应答。新增检查
+`mcp.roots_list`，`mcp.audit` 扩展为 9 个 MCP 工具（新增 `mcp_acceptance_roots`
+outcome=`ok`）。
+
+当前验收计数：默认 **24/24**、沙箱 **27/27**、凭据代理 **30/30**、MCP 模式
+**34/34**（四种模式均含 5 项 `gc.*`）。本轮在 `ce8d46b` 上串行执行（共享开发机
+存在其他并发任务，负载窗口约 20–28，绝对值仅作有界窗口记录，不替代低负载同窗口
+A/B 回归判定）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 bash examples/acceptance/run.sh`（端口 22519/22520） | **PASS 34/34**；10 项 `mcp.*` 全过（`mcp.roots_list` + 9 工具审计）；`gc` 级联 messages=28/provider_calls=14，audit 44→46、hash chain 46 条 ok |
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 22619/22620） | **PASS 24/24**；`gc` 级联 messages=4/provider_calls=2，audit 20→22 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 22719/22720） | **PASS 27/27**；`gc` 级联 messages=8/provider_calls=4，audit 23→25 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 22819/22820，vault/target 22821/22822） | **PASS 30/30**；2 条真实 lease 保留，audit 34→36、hash chain 36 条 ok |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p59-soak make soak` | **PASS 12/12**；60 turns / 12 sessions（23.1 turns/s，p50 72.0 ms / p95 262.4 ms）；`standard_endpoints` PASS；RSS 40.9→49.6 MiB（增长 8.6 MiB），WAL max 16.1 MiB，health 7/0，audit `ok=true`，SIGTERM 59.3 ms；`load_avg` 21.58/16.66/8.66 → 25.22/17.50/8.97 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p59-refresh bench/regression/refresh.sh` | **完成 20 样本**；`cold_start 1118.183 ms`、`dispatch 2.086 ms`、`context_assembly 0.876 ms`；`load_avg` startup 27.83/15.71/7.61→27.48/16.03/7.80、dispatch 24.37/16.43/8.20→22.60/16.31/8.25 |
+
+本轮基准刷新结果（共享主机负载约 20–28，`cold_start` 单次 max 3411.315 ms，min
+258.405 ms；绝对值不替代低负载同窗口 A/B 回归判定）：
+
+| 指标 | P59 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 1118.183 ms | 258.405 | 3411.315 | 20 |
+| `dispatch` | 2.086 ms | 1.134 | 17.333 | 20 |
+| `context_assembly` | 0.876 ms | 0.779 | 1.286 | 20 |
+
+本轮验收运行使用独立 `AGENT_TRACE_DIR`；MCP fixture 进程由 `serve` 启动/退出时清理，
+不进入 TTFT/流式吞吐主基准，其正确性由上述黑盒验收与 `internal/mcp`、
+`cmd/agent-runtime/mcp_test.go` 覆盖。完整验收矩阵与 MCP roots 说明见
+[`docs/product-acceptance.md`](./product-acceptance.md) §19 与
+[`docs/config.md`](./config.md) §2.6。P59 验收/文档变更记录同见本节（§31）。

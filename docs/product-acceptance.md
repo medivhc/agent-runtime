@@ -703,3 +703,44 @@ list/get prompts、mutate、fresh）的 `tool.start`（ok）与 `tool.finish`
 `/mcp.catalog_replace` 检查、审计 8 工具校验与 README/GA/产品验收/基准/变更记录中的
 P58 证据标记。本轮验收运行使用独立 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace
 段的干扰。完整基准/soak 数据与负载窗口见 [`docs/benchmarks.md`](./benchmarks.md) §29。
+
+## 19. P59 MCP client roots 验收矩阵（2026-12-20）
+
+> 分支：`p59-par-acceptance`（基于 `origin/main` `ce8d46b`，已含 P58 MCP 客户端
+> roots 能力与 list_changed 验收）· 范围：把 P58 roots 验收同步进黑盒验收矩阵，补
+> 验收用例、文档一致性测试并刷新验收/soak/基准证据；不修改运行时。
+
+`examples/acceptance/mock-mcp` fixture 在 `initialize` 阶段记录客户端 capabilities
+是否声明 roots 及 `listChanged` 值；在 `notifications/initialized` 后发出
+`roots/list` 请求并捕获运行时响应。新增 `roots` 工具（注册名
+`mcp_acceptance_roots`）返回
+`{"advertised":true,"listChanged":false,"response":{"roots":[{"uri":"file:///...","name":"workspace"}]}}`。
+`mcp` mock 场景在 `mcp_acceptance_mutate` 触发的 list_changed 目录刷新与
+`mcp_acceptance_fresh` 之后调用 `mcp_acceptance_roots`，同时确认 roots/list 能力在
+目录原子替换后仍可用。新增 1 项检查（MCP 模式由 33 项增至 34 项）：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `mcp.roots_list` | `mcp_acceptance_roots` 返回 `advertised=true`、`listChanged=false` 且无 JSON-RPC error；`roots/list` 响应恰含 1 个根，`name=workspace`，`uri` 等于验收 `workspace_root` 的转义绝对 `file://` URI |
+
+`mcp.audit` 同步扩展为检查 9 个 MCP 工具（新增 `mcp_acceptance_roots`，
+outcome=`ok`）。当前验收计数：默认 `make acceptance` **PASS（24/24 checks）**，
+沙箱 `ACCEPTANCE_SANDBOX=1` **PASS（27/27 checks）**，凭据代理
+`ACCEPTANCE_CREDENTIALS=1` **PASS（30/30 checks）**，MCP 模式
+`ACCEPTANCE_MCP=1` **PASS（34/34 checks）**；四种模式都包含 5 项离线 `gc` 检查。
+本轮在 `ce8d46b` 上串行执行（共享开发机存在其他并发任务，负载窗口约 20–28）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 ACCEPTANCE_OUT=/tmp/opencode/p59-acceptance-mcp ACCEPTANCE_AGENT_PORT=22519 ACCEPTANCE_MOCK_PORT=22520 bash examples/acceptance/run.sh` | **PASS（34/34 checks）** | 10 项 `mcp.*` 全过（`mcp_acceptance_roots` 验证 `advertised=true`、`listChanged=false`、唯一 `workspace` 根 `file://` URI 且刷新后仍可用；9 工具审计）；SSE 重放 3 条（ids 30..32）；`gc` 级联 turns=1 messages=28 tool_calls=0 provider_calls=14，audit 44→46、1 条 lease 保留、hash chain 46 条通过 |
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p59-acceptance-default`（端口 22619/22620） | **PASS（24/24 checks）** | 5 项 `gc.*`；`gc` 级联 messages=4/provider_calls=2，audit 20→22、hash chain 22 条通过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1`（端口 22719/22720） | **PASS（27/27 checks）** | 沙箱 allow/deny/audit + 5 项 `gc.*`；级联 messages=8/provider_calls=4，audit 23→25、hash chain 25 条通过 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1`（端口 22819/22820，vault/target 22821/22822） | **PASS（30/30 checks）** | 6 项凭据检查 + 5 项 `gc.*`；2 条真实 lease 保留，audit 34→36、hash chain 36 条通过 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p59-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions（23.1 turns/s，p50 72.0 ms / p95 262.4 ms）；`standard_endpoints` PASS；RSS 40.9→49.6 MiB（增长 8.6 MiB），WAL max 16.1 MiB，health 7/0，audit `ok=true`，SIGTERM 59.3 ms；`load_avg` 21.58/16.66/8.66 → 25.22/17.50/8.97（高负载共享主机窗口记录） |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p59-refresh bench/regression/refresh.sh` | **完成（20 样本）** | `cold_start 1118.183 ms`、`dispatch 2.086 ms`、`context_assembly 0.876 ms`；load startup 27.83/15.71/7.61→27.48/16.03/7.80、dispatch 24.37/16.43/8.20→22.60/16.31/8.25，仅作高负载共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`internal/docs` 新增 `TestMCPRootsDocsAndAcceptance`，锁定 fixture 的
+`roots/list` 请求与 `roots` 工具、mock 场景、客户端 `mcp.roots_list` 检查、审计 9
+工具校验与 README/GA/产品验收/基准/变更记录中的 P59 证据标记。本轮验收运行使用
+独立 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace 段的干扰。完整基准/soak 数据与
+负载窗口见 [`docs/benchmarks.md`](./benchmarks.md) §31。
