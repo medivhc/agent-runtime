@@ -112,8 +112,11 @@ hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙�
 两次运行都返回 `Result: PASSED`。P51 为默认和沙箱验收各增加 4 项 I2 标准接口检查
 （`standard.healthz`、`standard.version`、`standard.metrics`、
 `standard.trace_tail`），P52 再增加 3 项加固契约检查（`standard.methods`、
-`standard.metrics_aliases`、`standard.trace_validation`），因此当前默认运行是 19 项、
-沙箱运行是 22 项；本节 §4 的 15/15 是 P11 时的历史快照。
+`standard.metrics_aliases`、`standard.trace_validation`），P53 增加 6 项凭据代理检查，
+P54 在停止 `serve` 后追加 5 项离线数据保留/`gc` 检查（`gc.dry_run`、
+`gc.session_purge`、`gc.idempotency`、`gc.compliance_retention`、`gc.audit_chain`），
+因此当前默认运行是 24 项、沙箱运行是 27 项（凭据代理模式 30 项）；本节 §4 的 15/15
+是 P11 时的历史快照。
 
 ## 5. 覆盖边界
 

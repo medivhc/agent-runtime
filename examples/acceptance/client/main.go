@@ -32,6 +32,7 @@ type options struct {
 	credential       bool
 	targetURL        string
 	credentialSecret string
+	deferSummary     bool
 }
 
 func main() {
@@ -45,6 +46,7 @@ func main() {
 	flag.BoolVar(&opts.credential, "credential", false, "assert credential proxy inject/scope/audit behavior (requires mock credential scenario)")
 	flag.StringVar(&opts.targetURL, "target-url", "", "mock credential target base URL (with -credential)")
 	flag.StringVar(&opts.credentialSecret, "credential-secret", "", "expected injected secret value to assert absence from outputs (with -credential)")
+	flag.BoolVar(&opts.deferSummary, "defer-summary", false, "skip the final PASS line (a follow-up gc phase appends checks)")
 	flag.Parse()
 
 	if opts.token == "" || opts.workspace == "" {
@@ -73,7 +75,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "acceptance: FAIL: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("acceptance: PASS (%d checks)\n", len(rep.Checks))
+	if !opts.deferSummary {
+		fmt.Printf("acceptance: PASS (%d checks)\n", len(rep.Checks))
+	}
 }
 
 type check struct {
@@ -101,6 +105,7 @@ type report struct {
 	SSE         sseReport   `json:"sse"`
 	Sandbox     bool        `json:"sandbox"`
 	Credential  bool        `json:"credential"`
+	GC          bool        `json:"gc"`
 	Checks      []check     `json:"checks"`
 }
 
@@ -1213,6 +1218,7 @@ func writeReport(path string, rep *report) error {
 	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
 	fmt.Fprintf(&b, "- **Sandbox**: %t\n", rep.Sandbox)
 	fmt.Fprintf(&b, "- **Credential proxy**: %t\n", rep.Credential)
+	fmt.Fprintf(&b, "- **Data retention / gc**: %t\n", rep.GC)
 	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
 	fmt.Fprintf(&b, "## SSE reconnect\n\n")
 	fmt.Fprintf(&b, "- First event id: %d\n", rep.SSE.FirstEventID)

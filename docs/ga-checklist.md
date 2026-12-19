@@ -67,6 +67,12 @@
 - [ ] 进程崩溃后 running turn 标记为 interrupted，重启可续跑
 - [ ] 工作区路径约束、沙箱 allowlist、rlimit 与 Landlock 行为符合文档
 - [ ] 备份/恢复演练：复制 `agent.db` 后 `doctor` 与 `replay` 正常
+- [ ] 数据保留与离线 `gc`：停止 `serve` 后执行；`--dry-run` 只读不写审计；
+      `--session-retention` 只删除过期且无 queued/running turn 的非活动会话并级联 5 类子表；
+      `audit_events` 与 `credential_leases` 永久保留；`session.delete`/`gc.run` 后哈希链
+      仍可验证（`make acceptance` 覆盖 `gc.dry_run`、`gc.session_purge`、
+      `gc.idempotency`、`gc.compliance_retention`、`gc.audit_chain` 5 项检查；
+      语义见 [`recovery.md`](./recovery.md) §3）
 
 ## 6. 验收与发布产物
 
@@ -74,9 +80,9 @@
       已归档（含验收、demo、归档校验和与解包 `version`/`doctor` 证据）。
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → I2 公开标准接口加固矩阵 → SSE 断线重连 →
-      audit，报告无失败项；当前默认 19 项检查，`ACCEPTANCE_SANDBOX=1` 为 22 项，
-      `ACCEPTANCE_CREDENTIALS=1` 为 25 项并覆盖凭据注入/越权与内网拒绝/lease 审计/
-      秘密不外泄）
+      audit → 停止 serve → 离线数据保留/`gc`，报告无失败项；当前默认 24 项检查，
+      `ACCEPTANCE_SANDBOX=1` 为 27 项，`ACCEPTANCE_CREDENTIALS=1` 为 30 项并覆盖
+      凭据注入/越权与内网拒绝/lease 审计/秘密不外泄；三种模式都追加 5 项 `gc.*` 检查）
 - [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口/加固
       响应头/405 检查与 SIGTERM 优雅退出；JSON 报告记录
       `load_avg_start`/`load_avg_end` 负载上下文）

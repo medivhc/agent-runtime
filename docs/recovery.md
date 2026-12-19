@@ -135,6 +135,22 @@ agent-runtime gc --config config.json
 | `TestGCDryRunWritesNothing` | dry-run 报告计数但数据与审计均不变 |
 | `TestGCHumanOutputAndIdempotencyToggle` | 人类可读输出与 `--idempotency=false` |
 
+### 3.3 黑盒验收覆盖（P54）
+
+[`examples/acceptance`](../examples/acceptance/README.md) 在线阶段结束后会优雅停止
+`serve`，由 `examples/acceptance/gc-check` 对同一真实 SQLite 调用真实
+`agent-runtime gc --config ...` CLI 并追加 5 项检查：
+
+| 验收检查 | 覆盖 |
+|---|---|
+| `gc.dry_run` | `--dry-run --json` 报告待删会话/子表计数/过期幂等键，且数据库与审计零变更 |
+| `gc.session_purge` | `--session-retention 24h --json` 删除过期会话并级联 5 类子表，受保护的新会话保留 |
+| `gc.idempotency` | 过期 complete/pending 幂等键删除、未过期键保留 |
+| `gc.compliance_retention` | `audit_events` 与 `credential_leases` 永久保留，追加 `session.delete`/`gc.run` 审计与保留标志 |
+| `gc.audit_chain` | `gc` 写入后审计哈希链仍为 `ok=true` |
+
+默认 `make acceptance` 共 24 项检查、沙箱 27 项、凭据代理 30 项。
+
 ---
 
 ## 4. 测试

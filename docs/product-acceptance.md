@@ -488,3 +488,44 @@ main `81b27bd` 上串行执行（无同机自建并发任务；共享主机负�
 `internal/docs` 新增 `TestCredentialProxyDocsAndAcceptance`，锁定验收客户端/Runbook、
 假 vault/目标、mock 场景与文档中的凭据代理证据标记。完整基准/soak 数据与负载窗口见
 [`docs/benchmarks.md`](./benchmarks.md) §24。
+
+## 14. P54 数据保留与离线 `gc` 验收矩阵（2026-12-19）
+
+> 分支：`p54-par-acceptance`（基于 `origin/main` `051c2fc`，已含 P53 数据保留与离线
+> `gc`）· 范围：把 P53 数据保留/`gc` 纳入黑盒验收矩阵，补验收用例、文档与一致性
+> 测试，刷新基准/soak 证据；不修改运行时。
+
+P53 的离线数据保留命令已进入 `examples/acceptance` 默认流程：在线阶段（API + SSE
+断线重连 + 工具 + 审计）结束后，脚本先向 `serve` 发送 `SIGTERM` 并等待退出（避免
+运行中的审计 logger 与 `gc` 并发写链），再由 `examples/acceptance/gc-check` 对同一个
+真实 SQLite / 配置文件调用真实 `agent-runtime gc` CLI。离线阶段把在线验收会话
+`updated_at` 调整到 72 小时前，并准备受保护的新会话、过期 complete/pending 幂等键、
+未过期幂等键与凭据 lease 记录，随后追加 5 项检查：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `gc.dry_run` | `--session-retention 24h --dry-run --json` 报告 1 个待删会话、5 类子表计数与 2 条过期幂等键；会话/子表/幂等键/audit/lease 均不变，不写审计 |
+| `gc.session_purge` | 实际 `gc --config ... --session-retention 24h --json` 删除过期验收会话并级联清理 turns/messages/tool_calls/sandbox_runs/provider_calls；未过期的受保护会话保留 |
+| `gc.idempotency` | 过期 complete/pending 幂等键被删除，未过期键保留 |
+| `gc.compliance_retention` | `audit_events` 与 `credential_leases` 不裁剪；追加 `session.delete`（retention/cutoff/子行计数）与 `gc.run`（`audit_events_retained=true`、`credential_leases_retained=true`） |
+| `gc.audit_chain` | `gc` 写入后审计哈希链 `ok=true`，检查条数为原条数 + 2 |
+
+当前验收计数：默认 `make acceptance` **PASS（24/24 checks）**，沙箱
+`ACCEPTANCE_SANDBOX=1 make acceptance` **PASS（27/27 checks）**，凭据代理
+`ACCEPTANCE_CREDENTIALS=1 make acceptance` **PASS（30/30 checks）**；三种模式都包含
+上述 5 项离线 `gc` 检查。本轮在 `051c2fc` 上串行执行（无同机自建并发任务；共享主机
+负载较高，`/proc/loadavg` 约 24–29）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p54-acceptance-default ACCEPTANCE_AGENT_PORT=18819 ACCEPTANCE_MOCK_PORT=18820 bash examples/acceptance/run.sh` | **PASS（24/24 checks）** | SSE 重放 3 条（ids 6..8）；`gc` 删除 1 会话（turns=1 messages=4 provider_calls=2）、清理 2 过期幂等键、audit 19→21、1 条 credential lease 保留、hash chain 21 条校验通过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 ...`（端口 18919/18920） | **PASS（27/27 checks）** | 沙箱 allow/deny/audit + 5 项 `gc.*`；`gc` 级联 messages=8/provider_calls=4，audit 23→25、hash chain 25 条通过 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 ...`（端口 19019/19020，vault/target 19021/19022） | **PASS（30/30 checks）** | 6 项凭据检查 + 5 项 `gc.*`；审计 35→37、2 条真实 credential lease 保留、秘密值仍未出现在日志/报告 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p54-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions；`standard_endpoints` PASS；RSS 15.9→52.2 MiB（增长 36.3 MiB），WAL max 16.1 MiB，health 10/0，audit `ok=true`，SIGTERM 103.4 ms；`load_avg` 25.51/12.81/6.21 → 25.15/12.95/6.29 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p54-refresh bench/regression/refresh.sh` | **完成（20 样本）** | `cold_start 153.372 ms`、`dispatch 1.159 ms`、`context_assembly 1.254 ms`；负载约 23.7–29.1，仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+验收报告新增 `gc` 布尔标记与 5 项 `gc.*` 检查表；`examples/acceptance/README.md`、
+`docs/recovery.md` §3.3、`docs/ga-checklist.md` 与 `docs/benchmarks.md` §25 同步
+数据保留语义、检查项与证据。本轮验收运行使用独立 `AGENT_TRACE_DIR` 避免共享
+`./out` 历史 trace 段的干扰。完整基准/soak 数据与负载窗口见
+[`docs/benchmarks.md`](./benchmarks.md) §25。

@@ -8,6 +8,11 @@
 # target exercise credential lease issuance/revocation, header injection,
 # scope denial, unknown-credential fail-closed and private-target denial.
 #
+# P54 always finishes with an offline data-retention/gc phase: after stopping
+# serve gracefully, `gc-check` drives the real `agent-runtime gc` CLI in
+# dry-run and real modes and verifies session purge/cascade, idempotency
+# cleanup, compliance retention and audit hash-chain verification.
+#
 # Requires: go, curl, git. No API key and no network access.
 #
 # Outputs (default):
@@ -157,6 +162,7 @@ stage "build release binary + mock provider + acceptance client"
     go build -o "$BIN/mock-cred" ./examples/acceptance/mock-cred
   fi
   go build -o "$BIN/acceptance-client" ./examples/acceptance/client
+  go build -o "$BIN/gc-check" ./examples/acceptance/gc-check
 )
 echo "binary: $BIN/agent-runtime"
 echo "report: $OUT/acceptance-report.json"
@@ -242,7 +248,21 @@ stage "drive API + SSE reconnect + audit"
   -report "$OUT/acceptance-report.json" \
   "${SANDBOX_FLAG[@]}" \
   "${CRED_CLIENT_FLAG[@]}" \
+  -defer-summary \
   -timeout 90s
+
+stage "stop serve before offline gc"
+kill -TERM "$SERVER_PID" 2>/dev/null || true
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+
+stage "offline data retention + gc acceptance"
+"$BIN/gc-check" \
+  -bin "$BIN/agent-runtime" \
+  -config "$CONFIG" \
+  -data-dir "$DATA" \
+  -report "$OUT/acceptance-report.json" \
+  -timeout 30s
 
 if [ "$CREDENTIALS" = "1" ]; then
   stage "check credential secret stayed out of logs/report"

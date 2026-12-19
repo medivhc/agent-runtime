@@ -659,7 +659,7 @@ func TestCredentialProxyDocsAndAcceptance(t *testing.T) {
 		"examples/acceptance/README.md": {
 			"ACCEPTANCE_CREDENTIALS", "credential.inject", "credential.scope_denied",
 			"credential.lease_denied", "credential.private_target_denied",
-			"credential.audit", "credential.secret_safe", "25 项",
+			"credential.audit", "credential.secret_safe", "30 项",
 		},
 		"docs/product-acceptance.md": {
 			"ACCEPTANCE_CREDENTIALS", "credential.inject", "credential.scope_denied",
@@ -667,7 +667,7 @@ func TestCredentialProxyDocsAndAcceptance(t *testing.T) {
 			"credential.audit", "credential.secret_safe", "25/25",
 		},
 		"docs/ga-checklist.md": {
-			"ACCEPTANCE_CREDENTIALS", "25 项",
+			"ACCEPTANCE_CREDENTIALS", "30 项",
 		},
 		"docs/benchmarks.md": {
 			"ACCEPTANCE_CREDENTIALS", "credential.inject", "25/25",
@@ -681,6 +681,96 @@ func TestCredentialProxyDocsAndAcceptance(t *testing.T) {
 		for _, want := range wants {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s does not document credential acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
+// TestDataRetentionGCDocsAndAcceptance keeps the P53 offline data-retention/gc
+// command wired into the black-box acceptance matrix (gc-check helper + run.sh)
+// and the runbook/acceptance/benchmark docs in lock-step with the CLI flags.
+func TestDataRetentionGCDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	gcSrc := readFile(t, filepath.Join(root, "cmd", "agent-runtime", "gc.go"))
+	flagRE := regexp.MustCompile(`fs\.(?:String|Duration|Bool)\("([^"]+)"`)
+	flags := flagRE.FindAllStringSubmatch(gcSrc, -1)
+	if len(flags) == 0 {
+		t.Fatal("parsed zero flags from cmd/agent-runtime/gc.go")
+	}
+	configDoc := readFile(t, filepath.Join(root, "docs", "config.md"))
+	for _, m := range flags {
+		if !strings.Contains(configDoc, "--"+m[1]) {
+			t.Errorf("docs/config.md does not document gc flag --%s", m[1])
+		}
+	}
+	for _, want := range []string{"session.delete", "gc.run", "audit_events_retained", "credential_leases_retained"} {
+		if !strings.Contains(gcSrc, want) {
+			t.Errorf("cmd/agent-runtime/gc.go missing retention marker %s", want)
+		}
+	}
+
+	gcCheck := readFile(t, filepath.Join(root, "examples", "acceptance", "gc-check", "main.go"))
+	for _, want := range []string{
+		"gc.dry_run", "gc.session_purge", "gc.idempotency",
+		"gc.compliance_retention", "gc.audit_chain",
+		"session.delete", "gc.run", "audit_events", "credential_leases",
+		"p54-gc-expired-complete", "p54-gc-expired-pending", "ses_gc_protected",
+		"--session-retention", "--dry-run", "--json", "logger.Verify",
+	} {
+		if !strings.Contains(gcCheck, want) {
+			t.Errorf("examples/acceptance/gc-check/main.go missing marker %s", want)
+		}
+	}
+	run := readFile(t, filepath.Join(root, "examples", "acceptance", "run.sh"))
+	for _, want := range []string{
+		"gc-check", "stop serve before offline gc", "kill -TERM", "-defer-summary",
+		"offline data retention + gc acceptance",
+	} {
+		if !strings.Contains(run, want) {
+			t.Errorf("examples/acceptance/run.sh missing gc-phase marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{"defer-summary", "Data retention / gc", `json:"gc"`} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing gc report marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain",
+			"24 项", "27 项", "30 项", "session.delete", "gc.run",
+		},
+		"docs/product-acceptance.md": {
+			"P54", "gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain",
+			"24/24", "27/27", "30/30", "credential_leases",
+		},
+		"docs/ga-checklist.md": {
+			"数据保留", "gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain", "24 项", "27 项", "30 项",
+		},
+		"docs/recovery.md": {
+			"gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain", "3.3",
+		},
+		"docs/benchmarks.md": {
+			"P54", "gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain",
+			"24/24", "27/27", "30/30", "§25",
+		},
+		"CHANGELOG.md": {
+			"P54", "gc.dry_run", "gc.session_purge", "gc.idempotency",
+			"gc.compliance_retention", "gc.audit_chain", "24/24", "30/30",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document data-retention/gc marker %q", rel, want)
 			}
 		}
 	}
