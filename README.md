@@ -340,8 +340,9 @@ NDJSON 在 `AGENT_TRACE_DIR`（默认 `./out`）；验收报告在
 
 1. **单二进制**：无 Python/Node 依赖，scp 过去就能跑
 2. **工具沙箱**：工具调用跑在受控环境（工作区白名单、命令过滤、资源限额）
-3. **凭据代理（规划）**：目标是由本地 vault 按授权发放短期租约，agent 不直接持有明文密钥；
-   当前 provider key 仍通过环境变量注入，工具侧租约/egress 尚未接入（见 docs/DESIGN.md §4.6）。
+3. **凭据代理**：由本地 nexus vault 按授权发放短期 lease，agent 不直接持有明文密钥；
+   工具通过受 scope 限制的 `Grants` 代注入请求头，provider key 可从环境变量或 vault 读取
+   （见 docs/DESIGN.md §4.6、§7）。
 4. **会话持久化**：会话/工具调用历史落盘，可续跑、可回放（借鉴 platoon 的录制回放思想）
 5. **审计**：每次工具调用、凭据取用都有结构化日志
 6. **编排**：暴露 HTTP API，接受上层（nexus/人）派发的任务

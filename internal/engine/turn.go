@@ -207,18 +207,27 @@ func (e *Engine) runTool(ctx context.Context, s *session.Session, t *session.Tur
 		Meta:    map[string]string{tools.MetaOutcome: tools.OutcomeError},
 	}
 	if e.deps.Tools != nil {
-		res = e.deps.Tools.Invoke(ctx, tools.Call{
+		tc := tools.Call{
 			ID:        call.ID,
 			SessionID: s.ID,
 			TurnID:    t.ID,
 			Name:      call.Name,
 			Arguments: call.Arguments,
 			Workspace: s.Workspace,
-		}, tools.InvokeOptions{
-			MaxResultBytes: e.maxToolResultBytes(),
-			Timeout:        e.toolTimeout(),
-			Redactor:       tools.BasicRedactor{},
-		})
+		}
+		tc, cleanup, credErr := e.prepareToolCall(ctx, s, t, tc)
+		if credErr != nil {
+			res = *credErr
+		} else {
+			res = e.deps.Tools.Invoke(ctx, tc, tools.InvokeOptions{
+				MaxResultBytes: e.maxToolResultBytes(),
+				Timeout:        e.toolTimeout(),
+				Redactor:       tools.BasicRedactor{},
+			})
+		}
+		if cleanup != nil {
+			cleanup()
+		}
 	}
 
 	outcome := tools.ResultOutcome(res)

@@ -9,19 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P52 I2 acceptance matrix/docs sync: extended `examples/acceptance` to assert
-  the P51 hardening contracts without a bearer token (no-store/nosniff headers,
-  unified 405 `method_not_allowed` + `Allow: GET`, metrics format aliases and
-  invalid-format 400, trace tail `lines/limit` validation and valid NDJSON),
-  adding `standard.methods`, `standard.metrics_aliases` and
-  `standard.trace_validation` (default 19/19, sandbox 22/22). `bench/soak`
-  `standard_endpoints` now checks the same headers, NDJSON and 405 semantics.
-  Documented the endpoint matrix and synced acceptance/GA/sandbox/soak/scripts
-  docs. On `1e15b63` re-ran `make acceptance` (19/19, sandbox 22/22),
-  `make soak` (12/12) and a 20-sample `refresh.sh` (cold_start 48.490 ms,
-  dispatch 1.213 ms, context_assembly 0.784 ms, load ~6.0–6.2); recorded in
-  `docs/benchmarks.md` §23 and `docs/product-acceptance.md` §12. No runtime
-  changes.
+- P52 credential broker and scoped egress (W-14): implemented `BrokerImpl.Acquire` /
+  `Revoke` / `Grants` with short-lived leases, config/TTL/scope validation, audit
+  events (`cred.lease.*`, `cred.use`, `cred.env`), lease metadata persistence in
+  `credential_leases` (no secret column), and opt-in ambient `Env` output. Added
+  `Grants.Do` egress enforcement (host/method/path scope, loopback/private-IP deny by
+  default, no redirects, no ambient proxy, header injection, use accounting and
+  secret-free audit) plus the nexus Connect vault client (`GetSecret` /
+  `ListSecrets`, loopback/token validation, bounded retries and error mapping).
+  Registered the `http_request` tool (bounded response, `Set-Cookie` stripping,
+  runtime-managed headers, fail-closed credential handling), wired lease
+  acquisition/cleanup into the engine tool loop, and wired the broker/vault into
+  `serve`, `run`, `doctor`, and `provider.api_key.source=vault`. Updated config
+  validation and docs (`DESIGN.md`, `config.md`, `PLATFORMS.md`, `README.md`).
 - P52 benchmark/soak second round: on P51 merge `6f2202d`, ran the three
   workloads serially with no self-created concurrent load: 20-sample
   `refresh.sh` (cold_start 73.449 ms, dispatch 1.391 ms, context_assembly

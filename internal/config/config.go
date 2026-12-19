@@ -667,6 +667,14 @@ func (c *Config) Validate() error {
 		}
 		c.Sandbox.EnvAllowlist[i] = key
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Vault.Type)) {
+	case "", "nexus":
+	default:
+		return fmt.Errorf("config: unsupported vault.type %q", c.Vault.Type)
+	}
+	if c.Vault.Timeout <= 0 {
+		return errors.New("config: vault.timeout must be > 0")
+	}
 	for id, cc := range c.Credentials {
 		if strings.TrimSpace(id) == "" {
 			return errors.New("config: credential id is required")
