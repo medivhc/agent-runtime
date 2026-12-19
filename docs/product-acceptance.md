@@ -261,7 +261,7 @@ ok  github.com/medivhc/agent-runtime/internal/api  5.385s
 | 性能绝对值 | 共享主机、负载波动；P8 已用 5 轮交替 + 中位数降低偏差 | 跨天/跨机器比较时重跑 `bench/regression` |
 | 创建吞吐 | 相对 v0.4.0 下降约 77%，P95 约 49 ms | 若创建是主路径，单独立项优化审计写路径 |
 | 并发幂等 | 现有契约覆盖同 key 不同 body 的 `409`，本轮未专门压测并发同 key 竞态 | 增加并发 idempotency 压测/契约用例 |
-| 长稳 | 已提供有界 `make soak`（RSS/SQLite WAL 阈值、审计链、优雅退出）；24h 连续运行仍需按运维周期在目标环境执行 | 用 `SOAK_TURNS=0 SOAK_DURATION=24h` 运行 [`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)，归档报告 |
+| 长稳 | 已提供有界 `make soak`（RSS/SQLite WAL 阈值、审计链、优雅退出）；24h 连续运行仍需按运维周期在目标环境执行 | 用 `SOAK_TURNS=0 SOAK_DURATION=24h` 运行 [`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)，归档 `out/soak*/soak-report.{json,md}`；回归集成补充入口见 [`bench/soak/README.md`](../bench/soak/README.md) |
 
 ---
 
@@ -310,7 +310,7 @@ out/release-demo/
 
 ---
 
-## 8. P48 长稳工具补充（2026-12-19）
+## 8. P48/P49 长稳工具补充（2026-12-19）
 
 P48 新增黑盒长稳工具 [`bench/soak`](../bench/soak/README.md) 与包装脚本
 [`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)（`make soak`），用于观测内存增长
@@ -331,3 +331,17 @@ P48 新增黑盒长稳工具 [`bench/soak`](../bench/soak/README.md) 与包装�
 
 该项关闭了“长稳完全未测”的风险，但**不替代 24h soak**：24h 连续运行、真实模型
 负载与目标环境（含沙箱）仍按 GA 清单在发布前单独执行并归档报告。
+
+P48 两条并行分支合并后还保留了回归集成补充入口 `bench/soak/run.sh` →
+`bench/regression -mode soak`（逐样本 RSS/fd/DB/WAL/SHM 时间序列与可选增长阈值，
+不校验工作区和 SIGTERM）。P49 在合入后的 `main`（`94fb47b`）上串行复跑两者：
+
+- `make soak`：**PASS 11/11**，60 turns / 12 sessions，RSS baseline→peak 43.8→46.3 MiB
+  （增长 2.5 MiB），WAL max 16.1 MiB，health 4/0，audit `ok=true`，SIGTERM 114.2 ms；
+- `bench/soak/run.sh`（8s 冒烟）：**PASS**，316 ops（308 turns + 8 sessions），0 错误，
+  audit `checked=1555`，RSS 15.3→62.0 MiB、SQLite+WAL+SHM 0.3→21.6 MiB（8 秒数字
+  仅用于验证工具，不作 24h 泄漏率）。
+
+GA 默认入口与归档文件名已统一为 `make soak` / `scripts/soak-smoke.sh` 和
+`out/soak*/soak-report.{json,md}`；完整复测数据、命令与入口对照见
+[`docs/benchmarks.md`](./benchmarks.md) §19。

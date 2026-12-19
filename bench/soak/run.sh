@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-OUT=${OUT:-/tmp/opencode/p48-soak-results}
+OUT=${OUT:-$ROOT/out/soak-regression}
 DURATION=${DURATION:-30s}
 WORKERS=${WORKERS:-4}
 CREATE_EVERY=${CREATE_EVERY:-50}

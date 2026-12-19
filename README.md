@@ -368,7 +368,7 @@ NDJSON 在 `AGENT_TRACE_DIR`（默认 `./out`）；验收报告在
 - 故障排查手册（症状/诊断/处理）：[`docs/troubleshooting.md`](docs/troubleshooting.md)
 - 产品视角验收报告：[`docs/product-acceptance.md`](docs/product-acceptance.md)
 - 性能基准（首 token / 并发）：[`docs/benchmarks.md`](docs/benchmarks.md)
-- 长稳压测（soak）：[`bench/soak/README.md`](bench/soak/README.md)
+- 长稳压测（soak，`make soak` / 回归集成模式）：[`bench/soak/README.md`](bench/soak/README.md)
 - HTTP API：[`docs/API.md`](docs/API.md)
 - API 请求/响应契约（P26/P27/P28）：[`docs/api-contract.md`](docs/api-contract.md)
 - HTTP 错误码与边界快照：[`internal/api/testdata/error-contract.golden.json`](internal/api/testdata/error-contract.golden.json)

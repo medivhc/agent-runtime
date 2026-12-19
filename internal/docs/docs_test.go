@@ -328,6 +328,94 @@ func TestNoTOMLConfigReferences(t *testing.T) {
 	}
 }
 
+// TestSoakDocsMatchEntrypoints keeps the two black-box soak entry points
+// documented in bench/soak/README.md, scripts/README.md and the GA/acceptance
+// docs in lock-step with the Go flags and shell environment variables they
+// expose. The two P48 soak branches merged with overlapping tooling, so a
+// renamed flag or wrapper variable must not silently drift out of the runbook.
+func TestSoakDocsMatchEntrypoints(t *testing.T) {
+	root := repoRoot(t)
+	flagRE := regexp.MustCompile(`flag\.[A-Za-z0-9]+Var\([^,]+,\s*"([^"]+)"`)
+	parseFlags := func(rel string) map[string]bool {
+		src := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		flags := make(map[string]bool)
+		for _, m := range flagRE.FindAllStringSubmatch(src, -1) {
+			flags[m[1]] = true
+		}
+		if len(flags) == 0 {
+			t.Fatalf("parsed zero flags from %s", rel)
+		}
+		return flags
+	}
+
+	soakReadme := readFile(t, filepath.Join(root, "bench", "soak", "README.md"))
+	standalone := parseFlags("bench/soak/main.go")
+	for name := range standalone {
+		if !strings.Contains(soakReadme, "`-"+name+"`") {
+			t.Errorf("bench/soak/README.md does not document standalone flag -%s", name)
+		}
+	}
+	docFlagRE := regexp.MustCompile("`-([a-z][a-z0-9-]*)`")
+	for _, m := range docFlagRE.FindAllStringSubmatch(soakReadme, -1) {
+		if !standalone[m[1]] {
+			t.Errorf("bench/soak/README.md documents unknown standalone flag -%s", m[1])
+		}
+	}
+
+	regression := parseFlags("bench/regression/main.go")
+	wrapper := readFile(t, filepath.Join(root, "bench", "soak", "run.sh"))
+	shellFlagRE := regexp.MustCompile(`(?m)^\s+-([a-z][a-z0-9-]*)(?:=|\s)`)
+	for _, m := range shellFlagRE.FindAllStringSubmatch(wrapper, -1) {
+		if !regression[m[1]] {
+			t.Errorf("bench/soak/run.sh passes unknown bench/regression flag -%s", m[1])
+		}
+	}
+	wrapperEnvRE := regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*):-`)
+	wrapperEnvCount := 0
+	for _, m := range wrapperEnvRE.FindAllStringSubmatch(wrapper, -1) {
+		wrapperEnvCount++
+		if !strings.Contains(soakReadme, "`"+m[1]+"`") {
+			t.Errorf("bench/soak/README.md does not document run.sh variable %s", m[1])
+		}
+	}
+	if wrapperEnvCount == 0 {
+		t.Fatal("parsed zero environment variables from bench/soak/run.sh")
+	}
+
+	script := readFile(t, filepath.Join(root, "scripts", "soak-smoke.sh"))
+	envRE := regexp.MustCompile(`SOAK_[A-Z0-9_]+`)
+	scriptEnv := make(map[string]bool)
+	for _, name := range envRE.FindAllString(script, -1) {
+		scriptEnv[name] = true
+	}
+	if len(scriptEnv) == 0 {
+		t.Fatal("parsed zero SOAK_* variables from scripts/soak-smoke.sh")
+	}
+	scriptsReadme := readFile(t, filepath.Join(root, "scripts", "README.md"))
+	for name := range scriptEnv {
+		if !strings.Contains(scriptsReadme, "`"+name+"`") {
+			t.Errorf("scripts/README.md does not document soak-smoke.sh variable %s", name)
+		}
+	}
+
+	// The GA checklist and evidence docs must name both supported entry points
+	// and point the default path at the wrapper script.
+	for _, rel := range []string{
+		"bench/soak/README.md",
+		"scripts/README.md",
+		"docs/ga-checklist.md",
+		"docs/product-acceptance.md",
+		"docs/benchmarks.md",
+	} {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range []string{"scripts/soak-smoke.sh", "bench/soak/run.sh"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not mention soak entry point %s", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

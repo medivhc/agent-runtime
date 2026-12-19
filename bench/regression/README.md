@@ -42,8 +42,9 @@ bench-regression -bin ./agent-runtime -mode startup -trials 20
 # Turn dispatch: POST /turns -> turn.started(status=running)
 bench-regression -bin ./agent-runtime -mode dispatch -trials 20
 
-# Long-run soak: continuous create + SSE turns, periodic RSS/SQLite sampling.
-# Prefer the bench/soak/run.sh wrapper; sees [bench/soak/README.md](../soak/README.md).
+# Regression-integrated soak: continuous create + SSE turns, periodic RSS/fd/
+# SQLite sampling. The canonical bounded GA smoke is `make soak`; see
+# bench/soak/README.md for both entry points and their trade-offs.
 bench-regression -bin ./agent-runtime -mode soak -duration 30s -workers 4 \
   -cap-mode ga -max-concurrent-sessions 4 -per-client-sessions 0 -per-client-requests 0 \
   -json-out /tmp/soak.json -markdown-out /tmp/soak-report.md
