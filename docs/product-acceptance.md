@@ -394,3 +394,24 @@ P50 合入的 I2 公开接口（无需 Bearer token：`GET /healthz`、`GET /ver
 `TestBenchmarkDocsMatchFlagsAndEnv` 同时检查 `bench/soak/README.md` 记录
 `load_avg_start` / `load_avg_end`。完整基准数据见
 [`docs/benchmarks.md`](./benchmarks.md) §21。
+
+## 11. P52 基准与 soak 二轮复测（2026-12-19）
+
+> 分支：`p52-par-bench-soak`（基于 `origin/main` `6f2202d`）
+> 范围：仅串行实测、刷新 `docs/benchmarks.md` 与 soak 证据，不修改运行时。
+
+在 P51 合入后的 `6f2202d` 上按顺序执行三项，无同机自建并发任务；共享开发机仍有
+其他 worker 活动，故每项都保留 `/proc/loadavg` 上下文，作为有界二轮基线而非
+低负载回归判定：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 冷启动 / 派发 / 上下文装配刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p52-refresh bench/regression/refresh.sh` | **完成（20 样本）**，load 约 8.15–8.17 | `cold_start 73.449 ms` / `dispatch 1.391 ms` / `context_assembly 0.915 ms`；`metadata.load_avg_start/end` 见 [`docs/benchmarks.md`](./benchmarks.md) §22.1 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p52-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions，`standard_endpoints` **PASS**（4 个 I2 公开端点），RSS 39.3→47.6 MiB（增长 8.3 MiB），WAL max 16.1 MiB，health 6/0，audit `ok=true`，SIGTERM 38.0 ms；`load_avg` 11.43/5.91/3.98 → 12.43/6.21/4.09；报告 `/tmp/opencode/p52-soak/soak-report.{json,md}` |
+| 回归集成长稳（30s） | `OUT=/tmp/opencode/p52-regression-soak bench/soak/run.sh` | **PASS** | 30.1 s / 32 样本，1168 ops（1144 turns + 24 sessions），0 错误，audit `checked=5768`、`broken_seq=0`，吞吐 38.85 ops/s，RSS 16.17→79.03 MiB，SQLite+WAL+SHM 0.27→40.30 MiB，`load_avg` 12.00/6.22/4.10 → 9.91/6.29/4.20；报告 `/tmp/opencode/p52-regression-soak/soak-report.md` + `soak.json` |
+
+`bench/soak`（默认入口）在结束时无 token 校验 `GET /healthz`、`GET /version`、
+`GET /metrics?format=json` 与 `GET /api/trace/tail?lines=5`，本次二轮 `make soak`
+的 `standard_endpoints` 检查为 PASS；`bench/soak/run.sh` 仍作为回归集成的逐样本
+资源曲线补充，按文档分工不做该检查。完整数据、命令与负载窗口见
+[`docs/benchmarks.md`](./benchmarks.md) §22。

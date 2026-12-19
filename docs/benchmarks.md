@@ -1,17 +1,19 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
-> P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`
+> P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`，
+> P52 `p52-par-bench-soak`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
 > P37 被测 `52aa5b3`（P36 合入点），对照仍为 `4eed4c4`；
-> P41 被测 `828cac2`（P40 合入点），对照为 P37 分支 `0d1cf50` 构建的二进制
+> P41 被测 `828cac2`（P40 合入点），对照为 P37 分支 `0d1cf50` 构建的二进制；
+> P52 被测 `6f2202d`（P51 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
@@ -28,7 +30,8 @@
 > 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15；
 > P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17；P48 长稳压测工具与
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
-> 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21。
+> 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21；P52 基准与
+> soak 二轮复测见 §22。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1758,7 +1761,93 @@ PASS 12/12（60 turns / 12 sessions，`load_avg=[4.01, 3.46, 2.89]`，
 并以 JSON 的 `load_avg_*` 记录窗口条件；不要用本节共享主机绝对值替代 §16/§17 的
 回归判定。
 
-## 22. 变更记录
+## 22. P52：基准与 soak 二轮复测（2026-12-19）
+
+> 分支：`p52-par-bench-soak` · 基线：`origin/main` `6f2202d`
+> 范围：仅串行实测与文档/soak 报告刷新，不修改运行时。
+
+在 P51 合入后的 `6f2202d` 上依次执行基准刷新、默认有界 soak 与回归集成长稳；
+没有同机自建并发任务。共享开发机当时仍有其他 worker 活动，所以以下每项都同时
+记录 JSON 中的 `/proc/loadavg` 上下文，绝对值只作为本轮有界观测，不替代低负载
+同窗口 A/B 的回归判定。
+
+### 22.1 冷启动 / 派发 / 上下文装配刷新
+
+```bash
+SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p52-refresh bench/regression/refresh.sh
+```
+
+本轮 JSON 元数据记录 `load_avg_start=[8.17, 4.80, 3.57]`、
+`load_avg_end=[8.15, 4.85, 3.60]`（4 个 block 内基本稳定）：
+
+| 指标 | P52 本轮 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 73.449 ms | 48.901 | 97.494 | 20 |
+| `dispatch` | 1.391 ms | 1.098 | 2.358 | 20 |
+| `context_assembly` | 0.915 ms | 0.782 | 1.644 | 20 |
+
+与 §21（P51，load 约 3.4–4.0）相比，本轮共享主机 load 约 8.2，三项绝对值均更高；
+这只是共享主机负载差异，不能据此判定回归。
+
+### 22.2 默认有界 soak（`make soak` / `bench/soak`）
+
+```bash
+SOAK_OUT=/tmp/opencode/p52-soak make soak
+```
+
+结果 **PASS（12/12 checks）**，60 turns / 2 workers / 12 sessions，工作区与工具
+产物全部校验通过；`standard_endpoints` 检查 PASS（无需 Bearer token 的
+`GET /healthz`、`GET /version`、`GET /metrics?format=json`、
+`GET /api/trace/tail?lines=5` 均符合契约）。JSON/Markdown 报告位于
+`/tmp/opencode/p52-soak/soak-report.{json,md}`，`load_avg_start=[11.43, 5.91, 3.98]`
+→ `load_avg_end=[12.43, 6.21, 4.09]`。
+
+| 指标 | 结果 |
+|---|---:|
+| 耗时 / 启动 | 2.19 s / 137.4 ms（27.4 turns/s） |
+| Turn 延迟 P50 / P95 / P99 / max | 60.6 / 86.4 / 231.4 / 231.4 ms |
+| Sessions / workspaces / provider 请求 | 12 / 12 / 120 |
+| RSS baseline / peak / growth | 39.3 / 47.6 / 8.3 MiB（阈值 512 / 128 MiB） |
+| SQLite DB max / WAL max / SHM max | 1.4 MiB / 16.1 MiB / 64 KiB（WAL 阈值 64 MiB） |
+| `/v1/healthz` | 6 次采样，0 失败 |
+| I2 `standard_endpoints` | **PASS**：`GET /healthz, /version, /metrics?format=json, /api/trace/tail ok` |
+| `GET /v1/audit/verify` | `ok=true` |
+| SIGTERM 优雅退出 | 38.0 ms |
+
+### 22.3 回归集成长稳（`bench/soak/run.sh`，30s）
+
+```bash
+OUT=/tmp/opencode/p52-regression-soak bench/soak/run.sh
+```
+
+结果 **PASS**：30.1 s / 32 个样本，完成 1168 ops（1144 turns + 24 sessions），
+0 请求错误，38.85 ops/s；审计链 `ok=true`、`checked=5768`、`broken_seq=0`。
+阈值保持关闭（`MAX_RSS_GROWTH_MB=0`、`MAX_DB_GROWTH_MB=0`）。报告位于
+`/tmp/opencode/p52-regression-soak/soak.json` 与
+`soak-report.md`，`metadata.load_avg_start=[12.00, 6.22, 4.10]`
+→ `load_avg_end=[9.91, 6.29, 4.20]`。该入口按分工只做回归集成资源曲线，不包含
+`bench/soak` 的 `standard_endpoints` 检查。
+
+| 指标 | 结果 |
+|---|---:|
+| create 延迟 P50 / P95 / P99 | 1.25 / 2.32 / 2.66 ms（n=24） |
+| TTFT P50 / P95 / P99 | 16.55 / 20.82 / 1197.12 ms（n=1144） |
+| Turn 延迟 P50 / P95 / P99 | 61.58 / 168.48 / 1282.91 ms（n=1144） |
+| RSS start / end / peak | 16.17 / 79.03 / 79.03 MiB（开放 fds=15） |
+| `agent.db` / WAL / SHM end | 24.12 / 16.11 / 0.10 MiB |
+| SQLite+WAL+SHM start / end / peak | 0.27 / 40.30 / 40.30 MiB |
+
+30 秒窗口仍包含首轮堆扩张与 WAL checkpoint 周期，MiB/h 只是线性投影，不能当作
+24h 泄漏/膨胀率；正式发布仍须在目标部署跑满 24h 并归档报告。
+
+## 23. 变更记录
+
+- **P52（2026-12-19）**：在 P51 合入点 `6f2202d` 上串行完成基准与 soak 二轮复测：
+  `refresh.sh` 20 样本（`cold_start` 73.449 ms、`dispatch` 1.391 ms、
+  `context_assembly` 0.915 ms，load 约 8.2）；`make soak` PASS 12/12，明确覆盖
+  I2 `standard_endpoints`（load 11.43–12.43）；`bench/soak/run.sh` 30s PASS
+  （1168 ops、0 错误、audit `checked=5768`，load 12.00–9.91）。刷新本节与
+  [`docs/product-acceptance.md`](./product-acceptance.md) §11；不修改运行时。
 
 - **P51（2026-12-19）**：把 I2 公开标准接口（`/healthz`、`/version`、
   `/metrics?format=json`、`/api/trace/tail`）纳入 `examples/acceptance`（默认
