@@ -25,9 +25,12 @@
 - [ ] token 文件热加载：`token rotate` 后无需重启，旧 token 在 `-keep` 窗口内仍有效
 - [ ] 权限过宽、符号链接、重复 token、空文件时失败关闭（全部 401）
 - [ ] I2 公开标准接口 `GET /healthz`、`GET /version`、`GET /metrics?format=json`、
-      `GET /api/trace/tail?lines=N` 无需 Bearer token，字段与 `lines` 边界符合
-      [`docs/API.md`](./API.md) §1.5（`make acceptance` 覆盖 `standard.healthz`、
-      `standard.version`、`standard.metrics`、`standard.trace_tail` 4 项检查）
+      `GET /api/trace/tail?lines=N` 无需 Bearer token，字段、`lines/limit` 边界、
+      `Cache-Control: no-store` / `X-Content-Type-Options: nosniff`、统一
+      `405 method_not_allowed` + `Allow: GET` 符合 [`docs/API.md`](./API.md) §1.5
+      （`make acceptance` 覆盖 `standard.healthz`、`standard.version`、
+      `standard.metrics`、`standard.trace_tail`、`standard.methods`、
+      `standard.metrics_aliases`、`standard.trace_validation` 7 项检查）
 - [ ] `agent-runtime token list` 不输出明文 token
 - [ ] 审计只记录 `client_id` 与状态，不记录 Authorization / token / body
 - [ ] `Last-Event-ID` 与 SSE 请求同样要求鉴权
@@ -70,10 +73,11 @@
 - [ ] `make release-gate` 全绿，报告 `out/release-gate/release-gate-report.md`
       已归档（含验收、demo、归档校验和与解包 `version`/`doctor` 证据）。
 - [ ] `make quickstart`
-- [ ] `make acceptance`（serve → API → I2 公开标准接口 → SSE 断线重连 → audit，
-      报告无失败项；当前为 16 项检查，`ACCEPTANCE_SANDBOX=1` 为 19 项）
-- [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口检查与
-      SIGTERM 优雅退出；JSON 报告记录 `load_avg_start`/`load_avg_end` 负载上下文）
+- [ ] `make acceptance`（serve → API → I2 公开标准接口加固矩阵 → SSE 断线重连 →
+      audit，报告无失败项；当前为 19 项检查，`ACCEPTANCE_SANDBOX=1` 为 22 项）
+- [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口/加固
+      响应头/405 检查与 SIGTERM 优雅退出；JSON 报告记录
+      `load_avg_start`/`load_avg_end` 负载上下文）
 - [ ] 目标环境按运维周期执行 ≥24h 长稳并归档报告：
       `SOAK_TURNS=0 SOAK_DURATION=24h SOAK_WORKERS=4 SOAK_SAMPLE_INTERVAL=1m SOAK_OUT=out/soak-24h bash scripts/soak-smoke.sh`
       → `out/soak-24h/soak-report.{json,md}`；若使用回归集成入口

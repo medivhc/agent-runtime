@@ -534,6 +534,8 @@ func TestStandardInterfacesDocsAndAcceptance(t *testing.T) {
 	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
 	for _, want := range []string{
 		"standard.healthz", "standard.version", "standard.metrics", "standard.trace_tail",
+		"standard.methods", "standard.metrics_aliases", "standard.trace_validation",
+		"checkStandardHeaders", "checkNDJSONTail",
 		`"/healthz"`, `"/version"`, `"/metrics?format=json"`, `"/api/trace/tail?lines=5"`,
 	} {
 		if !strings.Contains(client, want) {
@@ -542,7 +544,10 @@ func TestStandardInterfacesDocsAndAcceptance(t *testing.T) {
 	}
 	for _, rel := range []string{"examples/acceptance/README.md", "docs/product-acceptance.md", "docs/ga-checklist.md"} {
 		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
-		for _, want := range []string{"I2", "standard.healthz", "/healthz"} {
+		for _, want := range []string{
+			"I2", "standard.healthz", "standard.methods",
+			"standard.metrics_aliases", "standard.trace_validation", "/healthz",
+		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s does not mention standard interface evidence %q", rel, want)
 			}
@@ -585,6 +590,18 @@ func TestStandardInterfacesHardeningDocs(t *testing.T) {
 		},
 		"README.md": {
 			"1 MiB", "X-Content-Type-Options: nosniff",
+		},
+		"examples/acceptance/README.md": {
+			"Cache-Control: no-store", "X-Content-Type-Options: nosniff",
+			"405 method_not_allowed", "Allow: GET", "NDJSON",
+		},
+		"bench/soak/README.md": {
+			"Cache-Control: no-store", "X-Content-Type-Options: nosniff",
+			"405 method_not_allowed", "Allow: GET", "valid NDJSON",
+		},
+		"docs/product-acceptance.md": {
+			"standard.methods", "standard.metrics_aliases",
+			"standard.trace_validation", "Cache-Control: no-store",
 		},
 	}
 	for rel, wants := range checks {

@@ -1276,17 +1276,30 @@ func (e *soakEnv) publicRequest(ctx context.Context, method, path string) (int, 
 
 // verifyStandardEndpoints checks the public I2 endpoints once at the end of a
 // soak run without a bearer token: liveness, version discovery, metrics JSON
-// summary, and the trace tail contract.
+// summary, trace tail NDJSON validity, hardened headers and 405 semantics.
 func verifyStandardEndpoints(env *soakEnv) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	status, _, body, err := env.publicRequest(ctx, http.MethodGet, "/healthz")
+	checkHeaders := func(label string, hdr http.Header) string {
+		if got := hdr.Get("Cache-Control"); got != "no-store" {
+			return fmt.Sprintf("%s: Cache-Control = %q, want no-store", label, got)
+		}
+		if got := hdr.Get("X-Content-Type-Options"); got != "nosniff" {
+			return fmt.Sprintf("%s: X-Content-Type-Options = %q, want nosniff", label, got)
+		}
+		return ""
+	}
+
+	status, hdr, body, err := env.publicRequest(ctx, http.MethodGet, "/healthz")
 	if err != nil {
 		return false, "GET /healthz: " + err.Error()
 	}
 	if status != http.StatusOK {
 		return false, fmt.Sprintf("GET /healthz: status %d: %s", status, truncate(string(body), 200))
+	}
+	if detail := checkHeaders("GET /healthz", hdr); detail != "" {
+		return false, detail
 	}
 	var health map[string]any
 	if err := json.Unmarshal(body, &health); err != nil {
@@ -1299,12 +1312,15 @@ func verifyStandardEndpoints(env *soakEnv) (bool, string) {
 		return false, fmt.Sprintf("GET /healthz: uptime = %#v", health["uptime"])
 	}
 
-	status, _, body, err = env.publicRequest(ctx, http.MethodGet, "/version")
+	status, hdr, body, err = env.publicRequest(ctx, http.MethodGet, "/version")
 	if err != nil {
 		return false, "GET /version: " + err.Error()
 	}
 	if status != http.StatusOK || health["version"] == nil {
 		return false, fmt.Sprintf("GET /version: status %d: %s", status, truncate(string(body), 200))
+	}
+	if detail := checkHeaders("GET /version", hdr); detail != "" {
+		return false, detail
 	}
 	var ver struct {
 		Version string `json:"version"`
@@ -1316,12 +1332,15 @@ func verifyStandardEndpoints(env *soakEnv) (bool, string) {
 		return false, fmt.Sprintf("GET /version = %q, /healthz version = %v", ver.Version, health["version"])
 	}
 
-	status, _, body, err = env.publicRequest(ctx, http.MethodGet, "/metrics?format=json")
+	status, hdr, body, err = env.publicRequest(ctx, http.MethodGet, "/metrics?format=json")
 	if err != nil {
 		return false, "GET /metrics?format=json: " + err.Error()
 	}
 	if status != http.StatusOK {
 		return false, fmt.Sprintf("GET /metrics?format=json: status %d: %s", status, truncate(string(body), 200))
+	}
+	if detail := checkHeaders("GET /metrics?format=json", hdr); detail != "" {
+		return false, detail
 	}
 	var summary map[string]any
 	if err := json.Unmarshal(body, &summary); err != nil {
@@ -1336,17 +1355,58 @@ func verifyStandardEndpoints(env *soakEnv) (bool, string) {
 		return false, fmt.Sprintf("GET /metrics?format=json: requests_total = %#v", summary["requests_total"])
 	}
 
-	status, hdr, body, err := env.publicRequest(ctx, http.MethodGet, "/api/trace/tail?lines=5")
+	status, hdr, body, err = env.publicRequest(ctx, http.MethodGet, "/api/trace/tail?lines=5")
 	if err != nil {
 		return false, "GET /api/trace/tail: " + err.Error()
 	}
 	if status != http.StatusOK {
 		return false, fmt.Sprintf("GET /api/trace/tail: status %d: %s", status, truncate(string(body), 200))
 	}
+	if detail := checkHeaders("GET /api/trace/tail", hdr); detail != "" {
+		return false, detail
+	}
 	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		return false, fmt.Sprintf("GET /api/trace/tail: Content-Type = %q", ct)
 	}
-	return true, "GET /healthz, /version, /metrics?format=json, /api/trace/tail ok"
+	if len(body) > 0 {
+		if body[len(body)-1] != '\n' {
+			return false, "GET /api/trace/tail: response does not end with newline"
+		}
+		lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+		if len(lines) > 5 {
+			return false, fmt.Sprintf("GET /api/trace/tail: %d lines, want <= 5", len(lines))
+		}
+		for i, line := range lines {
+			if !json.Valid([]byte(line)) {
+				return false, fmt.Sprintf("GET /api/trace/tail: line %d is not valid JSON", i+1)
+			}
+		}
+	}
+
+	for _, path := range []string{"/healthz", "/version", "/api/trace/tail", "/metrics"} {
+		status, hdr, body, err := env.publicRequest(ctx, http.MethodPost, path)
+		if err != nil {
+			return false, fmt.Sprintf("POST %s: %v", path, err)
+		}
+		if status != http.StatusMethodNotAllowed {
+			return false, fmt.Sprintf("POST %s: status %d, want 405", path, status)
+		}
+		if detail := checkHeaders("POST "+path, hdr); detail != "" {
+			return false, detail
+		}
+		if got := hdr.Get("Allow"); got != "GET" {
+			return false, fmt.Sprintf("POST %s: Allow = %q, want GET", path, got)
+		}
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(body, &env); err != nil || env.Error.Code != "method_not_allowed" {
+			return false, fmt.Sprintf("POST %s: error.code = %q, want method_not_allowed", path, env.Error.Code)
+		}
+	}
+	return true, "GET /healthz, /version, /metrics?format=json, /api/trace/tail + hardening/405 ok"
 }
 
 func verifyAudit(env *soakEnv) (bool, string) {
