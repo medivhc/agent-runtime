@@ -153,6 +153,24 @@ stage_contract() {
 stage_modules() {
     go mod download all
 
+    # Derive the pinned tracekit version from go.mod so upgrading the
+    # dependency never leaves this gate checking a stale version. Both the
+    # require and replace directives must agree.
+    local tk_version
+    tk_version=$(awk '
+        $1 == "require" && $2 == "medivhc/tracekit" { req = $3 }
+        $1 == "medivhc/tracekit" && $2 ~ /^v/ { req = $2 }
+        $1 == "replace" && $2 == "medivhc/tracekit" && $3 == "=>" { rep = $5 }
+        END {
+            if (req == "" || rep == "" || req != rep) {
+                printf "go.mod: tracekit require (%s) and replace (%s) must pin the same version\n", req, rep > "/dev/stderr"
+                exit 1
+            }
+            print req
+        }
+    ' go.mod) || return 1
+    echo "tracekit pinned version: ${tk_version}"
+
     local out rc unexpected
     set +e
     out=$(go mod verify 2>&1)
@@ -165,7 +183,7 @@ stage_modules() {
         # tagged GitHub module. `go mod verify` cannot resolve the redirected
         # path, so accept that one diagnostic and verify the rest separately.
         unexpected=$(printf '%s\n' "$out" |
-            grep -v '^medivhc/tracekit v0.2\.0: missing ziphash' |
+            grep -vF "medivhc/tracekit ${tk_version}: missing ziphash" |
             grep -v '^$' || true)
         if [[ -n "$unexpected" ]]; then
             echo "$out" >&2
@@ -184,16 +202,16 @@ stage_modules() {
         rm -rf "$tmp"
 
         local json sum gomod
-        json=$(go mod download -json github.com/medivhc/tracekit@v0.2.0)
+        json=$(go mod download -json "github.com/medivhc/tracekit@${tk_version}")
         sum=$(printf '%s' "$json" |
             python3 -c 'import json,sys; print(json.load(sys.stdin)["Sum"])')
         gomod=$(printf '%s' "$json" |
             python3 -c 'import json,sys; print(json.load(sys.stdin)["GoModSum"])')
-        grep -qx "github.com/medivhc/tracekit v0.2.0 $sum" go.sum ||
+        grep -qxF "github.com/medivhc/tracekit ${tk_version} $sum" go.sum ||
             fail "go.sum is missing the tracekit module sum $sum"
-        grep -qx "github.com/medivhc/tracekit v0.2.0/go.mod $gomod" go.sum ||
+        grep -qxF "github.com/medivhc/tracekit ${tk_version}/go.mod $gomod" go.sum ||
             fail "go.sum is missing the tracekit go.mod sum $gomod"
-        echo "tracekit v0.2.0: redirected module sum verified"
+        echo "tracekit ${tk_version}: redirected module sum verified"
     fi
 
     go mod tidy

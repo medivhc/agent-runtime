@@ -9,6 +9,13 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P47-par release/doc acceptance hardening: `scripts/release-gate.sh` now
+  derives the pinned tracekit version from `go.mod` (requiring `require` and
+  `replace` to match) instead of hard-coding `v0.2.0`, so the `modules` stage
+  verifies `v0.5.0` and future bumps need no script edit. Added
+  `TestTracekitVersionConsistent` to keep `go.mod`, `scripts/release-gate.sh`
+  and user-facing docs in sync, and refreshed stale `v0.2.0` references in
+  quickstart, examples, benchmarks, release-gate and the P44 assessment docs.
 - P46 release hardening: added release runbook section for the tracekit
   `v0.5.0` dependency and rollback steps, plus an end-to-end smoke script
   `scripts/process-stop-smoke.sh` that asserts `process.start`/`process.stop`

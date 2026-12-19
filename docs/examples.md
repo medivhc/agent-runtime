@@ -24,7 +24,7 @@ lifecycle、acceptance、release-demo）见 [`examples/README.md`](../examples/R
 - `jq`（仅 `examples/curl` 需要）
 - 可用的 Go 模块代理（首次构建会下载依赖）
 
-tracekit 已固定到 `v0.2.0`，通过 `go.mod` 的 `replace` 从 GitHub 模块解析，不需要
+tracekit 已固定到 `v0.5.0`，通过 `go.mod` 的 `replace` 从 GitHub 模块解析，不需要
 同级 checkout。单独 clone `agent-runtime` 即可。
 
 先确认基础构建通过：

@@ -6,7 +6,6 @@
 | 脚本 | 用途 | 耗时 / 依赖 |
 |---|---|---|
 | [`process-stop-smoke.sh`](#process-stop-smokesh) | 端到端验收：CLI 与 `serve` SIGTERM 路径都落 `process.start`/`process.stop` | 秒级；需要 Go + `curl` |
-
 | [`quickstart.sh`](#quickstartsh) | 验证 README 安装路径：构建 → `version` → `doctor` | 秒级；需要 Go 1.22+ |
 | [`release-gate.sh`](#release-gatesh) | 一键发布门禁：格式/构建/vet/测试/契约/模块/验收/演示/归档 | 数分钟；需要 Go + `bash` + `tar` + `sha256sum` |
 | [`release.sh`](#releasesh) | 构建跨平台发布归档 + `SHA256SUMS` + `release.json` | 分钟级；需要 Go + `tar` |

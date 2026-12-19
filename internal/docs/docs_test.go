@@ -392,6 +392,70 @@ func TestReleaseRunbookConsistent(t *testing.T) {
 	}
 }
 
+// TestTracekitVersionConsistent keeps the pinned tracekit version in lock-step
+// across go.mod, the release gate script and user-facing docs. A dependency
+// bump that forgets one of these places should fail CI rather than surface as a
+// stale release instruction.
+func TestTracekitVersionConsistent(t *testing.T) {
+	root := repoRoot(t)
+	gomod := readFile(t, filepath.Join(root, "go.mod"))
+
+	requireBlockRE := regexp.MustCompile(`(?m)^\s*medivhc/tracekit\s+(v\S+)`)
+	requireInlineRE := regexp.MustCompile(`(?m)^\s*require\s+medivhc/tracekit\s+(v\S+)`)
+	replaceRE := regexp.MustCompile(`(?m)^replace\s+medivhc/tracekit\s*=>\s*\S+\s+(v\S+)`)
+
+	requireVersion := ""
+	if m := requireBlockRE.FindStringSubmatch(gomod); len(m) == 2 {
+		requireVersion = m[1]
+	}
+	if m := requireInlineRE.FindStringSubmatch(gomod); len(m) == 2 {
+		if requireVersion != "" && requireVersion != m[1] {
+			t.Fatalf("go.mod has conflicting tracekit require versions %q and %q", requireVersion, m[1])
+		}
+		requireVersion = m[1]
+	}
+	if requireVersion == "" {
+		t.Fatal("go.mod does not require medivhc/tracekit")
+	}
+	replaceMatch := replaceRE.FindStringSubmatch(gomod)
+	if len(replaceMatch) != 2 {
+		t.Fatal("go.mod does not replace medivhc/tracekit with a pinned version")
+	}
+	if replaceMatch[1] != requireVersion {
+		t.Fatalf("go.mod tracekit require %q != replace %q", requireVersion, replaceMatch[1])
+	}
+
+	// The release gate must derive the version from go.mod. Hard-coding it is
+	// what previously left the gate verifying the pre-upgrade version.
+	script := readFile(t, filepath.Join(root, "scripts", "release-gate.sh"))
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`medivhc/tracekit@v\d`),
+		regexp.MustCompile(`medivhc/tracekit\s+v\d`),
+	} {
+		if loc := re.FindString(script); loc != "" {
+			t.Errorf("scripts/release-gate.sh hard-codes a tracekit version (%q); read it from go.mod instead", loc)
+		}
+	}
+
+	for _, rel := range []string{
+		"RELEASE.md",
+		"docs/PLATFORMS.md",
+		"docs/TRACEKIT.md",
+		"docs/benchmarks.md",
+		"docs/examples.md",
+		"docs/p44-tracekit-v05-upgrade.md",
+		"docs/quickstart.md",
+		"docs/release-gate.md",
+		"docs/tracing.md",
+		"examples/README.md",
+	} {
+		body := readFile(t, filepath.Join(root, rel))
+		if !strings.Contains(body, requireVersion) {
+			t.Errorf("%s does not mention the pinned tracekit version %s", rel, requireVersion)
+		}
+	}
+}
+
 // TestTracingEventsDocumented keeps the observability catalog in
 // docs/tracing.md aligned with the events the runtime actually emits. It walks
 // every non-test Go file, extracts the name argument of tracing.Event calls

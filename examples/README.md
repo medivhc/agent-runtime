@@ -23,7 +23,7 @@
 - `jq`（curl / lifecycle / acceptance / release-demo 需要）
 - 默认端口：curl / sse-client / resume 为 `7519`/`7520`；demo / lifecycle 为
   `7419`/`7420`；acceptance 为 `17419`/`17420`；release-demo 为 `17519`/`17520`
-- 可用的 Go 模块代理；tracekit 固定为 `v0.2.0`，不需要同级 checkout
+- 可用的 Go 模块代理；tracekit 固定为 `v0.5.0`，不需要同级 checkout
 
 共用 `examples/lib/stack.sh` 的 curl / sse-client / resume 支持：
 
