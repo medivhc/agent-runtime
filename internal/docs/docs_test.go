@@ -500,11 +500,66 @@ func TestBenchmarkDocsMatchFlagsAndEnv(t *testing.T) {
 		t.Fatal("found zero scripts to cross-check")
 	}
 
-	for _, rel := range []string{"bench/regression/README.md", "docs/benchmarks.md"} {
+	for _, rel := range []string{"bench/regression/README.md", "bench/soak/README.md", "docs/benchmarks.md"} {
 		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
 		for _, field := range []string{"load_avg_start", "load_avg_end"} {
 			if !strings.Contains(body, field) {
 				t.Errorf("%s does not document benchmark metadata field %s", rel, field)
+			}
+		}
+	}
+}
+
+// TestStandardInterfacesDocsAndAcceptance keeps the I2 public endpoints
+// (/healthz, /version, /api/trace/tail, /metrics) wired into the acceptance
+// client, soak harness and runbook docs. P50 added the endpoints at runtime;
+// P51 makes the black-box acceptance/soak/reporting surfaces exercise them.
+func TestStandardInterfacesDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	apiSrc := readFile(t, filepath.Join(root, "internal", "api", "api.go"))
+	for _, route := range []string{"GET /healthz", "GET /version", "GET /api/trace/tail", "GET /metrics"} {
+		if !strings.Contains(apiSrc, `"`+route+`"`) {
+			t.Errorf("internal/api/api.go does not register %q", route)
+		}
+	}
+	for _, rel := range []string{"docs/API.md", "docs/observability.md"} {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, route := range []string{"/healthz", "/version", "/api/trace/tail", "/metrics"} {
+			if !strings.Contains(body, route) {
+				t.Errorf("%s does not document public standard endpoint %s", rel, route)
+			}
+		}
+	}
+
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"standard.healthz", "standard.version", "standard.metrics", "standard.trace_tail",
+		`"/healthz"`, `"/version"`, `"/metrics?format=json"`, `"/api/trace/tail?lines=5"`,
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go does not exercise standard interface marker %s", want)
+		}
+	}
+	for _, rel := range []string{"examples/acceptance/README.md", "docs/product-acceptance.md", "docs/ga-checklist.md"} {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range []string{"I2", "standard.healthz", "/healthz"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not mention standard interface evidence %q", rel, want)
+			}
+		}
+	}
+
+	soak := readFile(t, filepath.Join(root, "bench", "soak", "main.go"))
+	for _, want := range []string{"verifyStandardEndpoints", "standard_endpoints", "LoadAvgStart", "LoadAvgEnd"} {
+		if !strings.Contains(soak, want) {
+			t.Errorf("bench/soak/main.go does not contain %s", want)
+		}
+	}
+	for _, rel := range []string{"bench/soak/README.md", "scripts/README.md"} {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range []string{"standard_endpoints", "/healthz", "/version", "/metrics?format=json", "/api/trace/tail"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document soak standard endpoint marker %s", rel, want)
 			}
 		}
 	}

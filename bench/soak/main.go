@@ -161,6 +161,8 @@ type Report struct {
 	Error        string         `json:"error,omitempty"`
 	StartedAt    string         `json:"started_at"`
 	FinishedAt   string         `json:"finished_at"`
+	LoadAvgStart []float64      `json:"load_avg_start,omitempty"`
+	LoadAvgEnd   []float64      `json:"load_avg_end,omitempty"`
 	Config       map[string]any `json:"config"`
 	Summary      Summary        `json:"summary"`
 	Thresholds   Thresholds     `json:"thresholds"`
@@ -172,38 +174,40 @@ type Report struct {
 }
 
 type Summary struct {
-	TargetTurns        int64   `json:"target_turns"`
-	DurationMS         int64   `json:"duration_ms"`
-	StartupMS          float64 `json:"startup_ms"`
-	TurnsCompleted     int64   `json:"turns_completed"`
-	SessionsCreated    int64   `json:"sessions_created"`
-	SessionsCompleted  int64   `json:"sessions_completed"`
-	WorkspacesVerified int64   `json:"workspaces_verified"`
-	ProviderRequests   int64   `json:"provider_requests"`
-	TurnsPerSecond     float64 `json:"turns_per_second"`
-	LatencyP50MS       float64 `json:"latency_p50_ms"`
-	LatencyP95MS       float64 `json:"latency_p95_ms"`
-	LatencyP99MS       float64 `json:"latency_p99_ms"`
-	LatencyMaxMS       float64 `json:"latency_max_ms"`
-	RSSSupported       bool    `json:"rss_supported"`
-	RSSInitialBytes    uint64  `json:"rss_initial_bytes"`
-	RSSBaselineBytes   uint64  `json:"rss_baseline_bytes"`
-	RSSPeakBytes       uint64  `json:"rss_peak_bytes"`
-	RSSFinalBytes      uint64  `json:"rss_final_bytes"`
-	RSSGrowthBytes     uint64  `json:"rss_growth_bytes"`
-	DBMaxBytes         uint64  `json:"db_max_bytes"`
-	DBFinalBytes       uint64  `json:"db_final_bytes"`
-	WALMaxBytes        uint64  `json:"wal_max_bytes"`
-	WALFinalBytes      uint64  `json:"wal_final_bytes"`
-	SHMMaxBytes        uint64  `json:"shm_max_bytes"`
-	SHMFinalBytes      uint64  `json:"shm_final_bytes"`
-	HealthChecks       int     `json:"health_checks"`
-	HealthFailures     int     `json:"health_failures"`
-	AuditVerifyOK      bool    `json:"audit_verify_ok"`
-	AuditDetail        string  `json:"audit_detail,omitempty"`
-	GracefulShutdown   bool    `json:"graceful_shutdown"`
-	ShutdownMS         float64 `json:"shutdown_ms"`
-	ShutdownError      string  `json:"shutdown_error,omitempty"`
+	TargetTurns         int64   `json:"target_turns"`
+	DurationMS          int64   `json:"duration_ms"`
+	StartupMS           float64 `json:"startup_ms"`
+	TurnsCompleted      int64   `json:"turns_completed"`
+	SessionsCreated     int64   `json:"sessions_created"`
+	SessionsCompleted   int64   `json:"sessions_completed"`
+	WorkspacesVerified  int64   `json:"workspaces_verified"`
+	ProviderRequests    int64   `json:"provider_requests"`
+	TurnsPerSecond      float64 `json:"turns_per_second"`
+	LatencyP50MS        float64 `json:"latency_p50_ms"`
+	LatencyP95MS        float64 `json:"latency_p95_ms"`
+	LatencyP99MS        float64 `json:"latency_p99_ms"`
+	LatencyMaxMS        float64 `json:"latency_max_ms"`
+	RSSSupported        bool    `json:"rss_supported"`
+	RSSInitialBytes     uint64  `json:"rss_initial_bytes"`
+	RSSBaselineBytes    uint64  `json:"rss_baseline_bytes"`
+	RSSPeakBytes        uint64  `json:"rss_peak_bytes"`
+	RSSFinalBytes       uint64  `json:"rss_final_bytes"`
+	RSSGrowthBytes      uint64  `json:"rss_growth_bytes"`
+	DBMaxBytes          uint64  `json:"db_max_bytes"`
+	DBFinalBytes        uint64  `json:"db_final_bytes"`
+	WALMaxBytes         uint64  `json:"wal_max_bytes"`
+	WALFinalBytes       uint64  `json:"wal_final_bytes"`
+	SHMMaxBytes         uint64  `json:"shm_max_bytes"`
+	SHMFinalBytes       uint64  `json:"shm_final_bytes"`
+	HealthChecks        int     `json:"health_checks"`
+	HealthFailures      int     `json:"health_failures"`
+	StandardEndpointsOK bool    `json:"standard_endpoints_ok"`
+	StandardDetail      string  `json:"standard_detail,omitempty"`
+	AuditVerifyOK       bool    `json:"audit_verify_ok"`
+	AuditDetail         string  `json:"audit_detail,omitempty"`
+	GracefulShutdown    bool    `json:"graceful_shutdown"`
+	ShutdownMS          float64 `json:"shutdown_ms"`
+	ShutdownError       string  `json:"shutdown_error,omitempty"`
 }
 
 type Thresholds struct {
@@ -273,6 +277,9 @@ func runSoak(o options) *Report {
 		StartedAt:  time.Now().UTC().Format(time.RFC3339),
 		Config:     configMap(o),
 		Thresholds: thresholdsOf(o),
+	}
+	if la, ok := hostLoadAvg(); ok {
+		rep.LoadAvgStart = la[:]
 	}
 	root, err := os.MkdirTemp("", "ar-soak-*")
 	if err != nil {
@@ -382,6 +389,7 @@ func runSoak(o options) *Report {
 
 	// Final consistency checks must happen before SIGTERM stops the server.
 	auditOK, auditDetail := verifyAudit(agent.env)
+	standardOK, standardDetail := verifyStandardEndpoints(agent.env)
 
 	shutdownStart := time.Now()
 	shutdownErr := agent.stop(o.shutdownTimeout)
@@ -413,6 +421,8 @@ func runSoak(o options) *Report {
 			sum.HealthFailures++
 		}
 	}
+	sum.StandardEndpointsOK = standardOK
+	sum.StandardDetail = standardDetail
 	sum.AuditVerifyOK = auditOK
 	sum.AuditDetail = auditDetail
 	sum.GracefulShutdown = shutdownErr == nil
@@ -424,6 +434,9 @@ func runSoak(o options) *Report {
 	rep.Failures = failItems
 	rep.Samples = samples
 	rep.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	if la, ok := hostLoadAvg(); ok {
+		rep.LoadAvgEnd = la[:]
+	}
 
 	evaluate(rep)
 	return rep
@@ -579,6 +592,7 @@ func evaluate(rep *Report) {
 	}
 	add("health", s.HealthChecks > 0 && s.HealthFailures == 0,
 		fmt.Sprintf("checks=%d failures=%d", s.HealthChecks, s.HealthFailures))
+	add("standard_endpoints", s.StandardEndpointsOK, s.StandardDetail)
 	add("audit_verify", s.AuditVerifyOK, s.AuditDetail)
 	if s.RSSSupported && th.MaxRSSMB > 0 {
 		limit := uint64(th.MaxRSSMB) * mebibyte
@@ -1242,6 +1256,99 @@ func (e *soakEnv) request(ctx context.Context, method, path string, payload any)
 	return resp.StatusCode, data, nil
 }
 
+func (e *soakEnv) publicRequest(ctx context.Context, method, path string) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, e.baseURL+path, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	// Deliberately no Authorization header: I2 public endpoints must not need it.
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return resp.StatusCode, resp.Header, nil, err
+	}
+	return resp.StatusCode, resp.Header, data, nil
+}
+
+// verifyStandardEndpoints checks the public I2 endpoints once at the end of a
+// soak run without a bearer token: liveness, version discovery, metrics JSON
+// summary, and the trace tail contract.
+func verifyStandardEndpoints(env *soakEnv) (bool, string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	status, _, body, err := env.publicRequest(ctx, http.MethodGet, "/healthz")
+	if err != nil {
+		return false, "GET /healthz: " + err.Error()
+	}
+	if status != http.StatusOK {
+		return false, fmt.Sprintf("GET /healthz: status %d: %s", status, truncate(string(body), 200))
+	}
+	var health map[string]any
+	if err := json.Unmarshal(body, &health); err != nil {
+		return false, fmt.Sprintf("GET /healthz: decode: %v", err)
+	}
+	if len(health) != 4 || health["ok"] != true || health["status"] != "ok" {
+		return false, fmt.Sprintf("GET /healthz: unexpected body %s", truncate(string(body), 200))
+	}
+	if up, ok := health["uptime"].(float64); !ok || up < 0 {
+		return false, fmt.Sprintf("GET /healthz: uptime = %#v", health["uptime"])
+	}
+
+	status, _, body, err = env.publicRequest(ctx, http.MethodGet, "/version")
+	if err != nil {
+		return false, "GET /version: " + err.Error()
+	}
+	if status != http.StatusOK || health["version"] == nil {
+		return false, fmt.Sprintf("GET /version: status %d: %s", status, truncate(string(body), 200))
+	}
+	var ver struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(body, &ver); err != nil || ver.Version == "" {
+		return false, fmt.Sprintf("GET /version: invalid body %s", truncate(string(body), 200))
+	}
+	if ver.Version != health["version"] {
+		return false, fmt.Sprintf("GET /version = %q, /healthz version = %v", ver.Version, health["version"])
+	}
+
+	status, _, body, err = env.publicRequest(ctx, http.MethodGet, "/metrics?format=json")
+	if err != nil {
+		return false, "GET /metrics?format=json: " + err.Error()
+	}
+	if status != http.StatusOK {
+		return false, fmt.Sprintf("GET /metrics?format=json: status %d: %s", status, truncate(string(body), 200))
+	}
+	var summary map[string]any
+	if err := json.Unmarshal(body, &summary); err != nil {
+		return false, fmt.Sprintf("GET /metrics?format=json: decode: %v", err)
+	}
+	for _, field := range []string{"ok", "status", "uptime", "version", "requests_total", "errors_total", "latency_ms_p99"} {
+		if _, present := summary[field]; !present {
+			return false, fmt.Sprintf("GET /metrics?format=json: missing %s", field)
+		}
+	}
+	if reqs, ok := summary["requests_total"].(float64); !ok || reqs < 1 {
+		return false, fmt.Sprintf("GET /metrics?format=json: requests_total = %#v", summary["requests_total"])
+	}
+
+	status, hdr, body, err := env.publicRequest(ctx, http.MethodGet, "/api/trace/tail?lines=5")
+	if err != nil {
+		return false, "GET /api/trace/tail: " + err.Error()
+	}
+	if status != http.StatusOK {
+		return false, fmt.Sprintf("GET /api/trace/tail: status %d: %s", status, truncate(string(body), 200))
+	}
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		return false, fmt.Sprintf("GET /api/trace/tail: Content-Type = %q", ct)
+	}
+	return true, "GET /healthz, /version, /metrics?format=json, /api/trace/tail ok"
+}
+
 func verifyAudit(env *soakEnv) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -1362,6 +1469,14 @@ func renderMarkdown(rep *Report) string {
 	}
 	fmt.Fprintf(&b, "- started: `%s`\n", rep.StartedAt)
 	fmt.Fprintf(&b, "- finished: `%s`\n", rep.FinishedAt)
+	if len(rep.LoadAvgStart) == 3 {
+		fmt.Fprintf(&b, "- load avg start / end: `%.2f/%.2f/%.2f` / ", rep.LoadAvgStart[0], rep.LoadAvgStart[1], rep.LoadAvgStart[2])
+		if len(rep.LoadAvgEnd) == 3 {
+			fmt.Fprintf(&b, "`%.2f/%.2f/%.2f`\n", rep.LoadAvgEnd[0], rep.LoadAvgEnd[1], rep.LoadAvgEnd[2])
+		} else {
+			fmt.Fprintf(&b, "n/a\n")
+		}
+	}
 	fmt.Fprintf(&b, "- duration: `%d ms` (startup `%.1f ms`)\n", s.DurationMS, s.StartupMS)
 	fmt.Fprintf(&b, "- target turns: `%d` (0 = duration)\n", s.TargetTurns)
 	fmt.Fprintf(&b, "\n## Workload\n\n")
@@ -1374,6 +1489,7 @@ func renderMarkdown(rep *Report) string {
 	fmt.Fprintf(&b, "| tool workspaces verified | %d |\n", s.WorkspacesVerified)
 	fmt.Fprintf(&b, "| provider requests | %d |\n", s.ProviderRequests)
 	fmt.Fprintf(&b, "| health samples / failures | %d / %d |\n", s.HealthChecks, s.HealthFailures)
+	fmt.Fprintf(&b, "| I2 standard endpoints | %t (%s) |\n", s.StandardEndpointsOK, s.StandardDetail)
 	fmt.Fprintf(&b, "| audit verify | %t (%s) |\n", s.AuditVerifyOK, s.AuditDetail)
 	fmt.Fprintf(&b, "| graceful shutdown | %t (%.1f ms, error=%q) |\n",
 		s.GracefulShutdown, s.ShutdownMS, s.ShutdownError)

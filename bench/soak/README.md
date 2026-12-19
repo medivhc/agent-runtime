@@ -31,16 +31,24 @@ While the workload runs, the harness samples at `-sample-interval`:
 - process RSS from `/proc/<pid>/statm` (Linux; on other platforms `rss_supported`
   is false and RSS thresholds are skipped);
 - SQLite `agent.db`, `agent.db-wal` and `agent.db-shm` file sizes;
-- `GET /v1/healthz` reachability.
+- `GET /v1/healthz` reachability (authenticated health sampling).
 
 At the end it verifies:
 
 - target turns completed with no worker failures;
+- the public I2 standard endpoints work without a bearer token: `GET /healthz`
+  fields, `GET /version`, `GET /metrics?format=json` summary fields, and
+  `GET /api/trace/tail?lines=5` (`text/plain`, empty when tracing is off);
 - every created session was verified and completed (`POST .../complete`);
 - every tool workspace contains the expected `soak.txt` content;
 - `GET /v1/audit/verify` returns `ok=true`;
 - `SIGTERM` exits cleanly within `-shutdown-timeout`;
 - RSS peak, post-warmup RSS growth and max SQLite WAL stay within thresholds.
+
+The JSON report also records `load_avg_start` / `load_avg_end` (`[1m, 5m, 15m]`)
+when Linux `/proc/loadavg` is readable, so bounded soak runs carry the same
+shared-host load context as `bench/regression` reports. The report checks table
+includes `standard_endpoints` for the I2 endpoint verification above.
 
 RSS growth compares the peak after `-warmup` against the last sample at or
 after warmup; short runs that finish before warmup fall back to the first

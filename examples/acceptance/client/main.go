@@ -1,7 +1,8 @@
 // Command acceptance-client drives one real agent-runtime session through the
 // public HTTP API and writes a machine-readable + human-readable acceptance
-// report. It is intentionally black-box: it only uses /v1 endpoints, so the
-// same client can point at a locally started binary or a running deployment.
+// report. It is intentionally black-box: it drives the /v1 API plus the public
+// I2 standard interfaces (/healthz, /version, /metrics, /api/trace/tail), so
+// the same client can point at a locally started binary or a running deployment.
 package main
 
 import (
@@ -137,6 +138,63 @@ func run(opts options) (*report, error) {
 	}
 	ok("version", fmt.Sprintf("%s (%s) schema v%d",
 		rep.Version.Version, rep.Version.Commit, rep.Version.SchemaVersion))
+
+	// P51: exercise the public I2 standard interfaces without a bearer token.
+	var stdHealth map[string]any
+	if err := c.publicGetJSON(ctx, "/healthz", &stdHealth); err != nil {
+		return fail("standard.healthz", err, "")
+	}
+	if len(stdHealth) != 4 {
+		return fail("standard.healthz", fmt.Errorf("keys = %v, want exactly ok/status/uptime/version", stdHealth), "")
+	}
+	if stdHealth["ok"] != true || stdHealth["status"] != "ok" {
+		return fail("standard.healthz", fmt.Errorf("body = %v", stdHealth), "")
+	}
+	if up, ok := stdHealth["uptime"].(float64); !ok || up < 0 {
+		return fail("standard.healthz", fmt.Errorf("uptime = %#v", stdHealth["uptime"]), "")
+	}
+	if stdHealth["version"] != rep.Version.Version {
+		return fail("standard.healthz", fmt.Errorf("version = %v, want %s", stdHealth["version"], rep.Version.Version), "")
+	}
+	ok("standard.healthz", "GET /healthz (no auth) returned standard fields")
+
+	var stdVersion struct {
+		Version string `json:"version"`
+	}
+	if err := c.publicGetJSON(ctx, "/version", &stdVersion); err != nil {
+		return fail("standard.version", err, "")
+	}
+	if stdVersion.Version != rep.Version.Version {
+		return fail("standard.version", fmt.Errorf("version = %q, want %s", stdVersion.Version, rep.Version.Version), "")
+	}
+	ok("standard.version", fmt.Sprintf("GET /version (no auth) returned %s", stdVersion.Version))
+
+	var stdMetrics map[string]any
+	if err := c.publicGetJSON(ctx, "/metrics?format=json", &stdMetrics); err != nil {
+		return fail("standard.metrics", err, "")
+	}
+	for _, field := range []string{"ok", "status", "uptime", "version", "requests_total", "errors_total", "latency_ms_p99"} {
+		if _, present := stdMetrics[field]; !present {
+			return fail("standard.metrics", fmt.Errorf("missing field %s in %v", field, stdMetrics), "")
+		}
+	}
+	if reqs, ok := stdMetrics["requests_total"].(float64); !ok || reqs < 1 {
+		return fail("standard.metrics", fmt.Errorf("requests_total = %#v, want >= 1", stdMetrics["requests_total"]), "")
+	}
+	ok("standard.metrics", fmt.Sprintf("GET /metrics?format=json requests_total=%.0f errors_total=%.0f",
+		stdMetrics["requests_total"].(float64), stdMetrics["errors_total"].(float64)))
+
+	status, hdr, tailBody, err := c.publicGet(ctx, "/api/trace/tail?lines=5")
+	if err != nil {
+		return fail("standard.trace_tail", err, "")
+	}
+	if status != http.StatusOK {
+		return fail("standard.trace_tail", fmt.Errorf("status = %d, want 200", status), string(tailBody))
+	}
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+		return fail("standard.trace_tail", fmt.Errorf("Content-Type = %q, want text/plain", ct), "")
+	}
+	ok("standard.trace_tail", fmt.Sprintf("GET /api/trace/tail?lines=5 (no auth) returned %d bytes", len(tailBody)))
 
 	sess, err := c.createSession(ctx, opts.workspace)
 	if err != nil {
@@ -581,6 +639,41 @@ func readUntilDelta(stream *sseStream, turnID string) (sseEvent, int, error) {
 
 func (c *client) getJSON(ctx context.Context, path string, out any) error {
 	return c.doJSON(ctx, http.MethodGet, path, nil, out)
+}
+
+func (c *client) publicGetJSON(ctx context.Context, path string, out any) error {
+	status, _, body, err := c.publicGet(ctx, path)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("GET %s: status %d: %s", path, status, strings.TrimSpace(string(body)))
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		return fmt.Errorf("decode GET %s: %w", path, err)
+	}
+	return nil
+}
+
+func (c *client) publicGet(ctx context.Context, path string) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	// Deliberately no Authorization header: I2 public endpoints must not need it.
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	return resp.StatusCode, resp.Header, body, nil
 }
 
 func (c *client) doJSON(ctx context.Context, method, path string, body any, out any) error {

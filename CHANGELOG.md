@@ -9,6 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P51 I2 acceptance/soak/docs alignment: `examples/acceptance` now checks the
+  public I2 standard endpoints without a bearer token (`GET /healthz`,
+  `GET /version`, `GET /metrics?format=json`, `GET /api/trace/tail?lines=5`),
+  bringing default acceptance to 16/16 checks (sandbox 19/19). `bench/soak`
+  verifies the same endpoints (`standard_endpoints`, 12/12 checks) and records
+  Linux `/proc/loadavg` `load_avg_start`/`load_avg_end` in JSON/Markdown
+  reports (`bench/soak/loadavg_test.go`). Added
+  `TestStandardInterfacesDocsAndAcceptance`, extended benchmark doc checks for
+  `bench/soak/README.md`, and synced GA/acceptance/benchmark/soak docs. Re-ran
+  `make quickstart`, `make acceptance` (16/16; sandbox 19/19),
+  `make release-demo` (18/18 MATCH), `make soak` (12/12), 8s
+  `bench/soak/run.sh`, and 20-sample `refresh.sh` on `875eb16`; recorded the
+  load context in `docs/benchmarks.md` §21 and `docs/product-acceptance.md` §10.
+  No runtime changes.
 - P50 benchmark context/docs consistency: `bench/regression` aggregate JSON now
   records `finished_at` and Linux `/proc/loadavg` `load_avg_start` /
   `load_avg_end` in `metadata` (inherited by `bench/regression -mode soak` /
