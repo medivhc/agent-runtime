@@ -118,6 +118,42 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `max_tool_result_bytes` | int | `65536` | 单个工具结果回填上限 |
 | `max_request_body_bytes` | int64 | `1048576` | HTTP 请求体上限（超出返回 413） |
 
+### 2.6 `mcp_servers`
+
+可选的外部工具适配器：启动 stdio MCP（Model Context Protocol）服务器进程，完成
+`initialize` 握手后拉取 `tools/list`，并把每个工具注册为
+`mcp_<server>_<tool>`（非法字符替换为 `_`，超长或改写时追加 8 位哈希后缀）。
+`serve` 与 `run` 启动时连接所有列出的服务器；连接、握手或拉取工具失败会阻止启动
+并清理已启动的子进程。服务器进程是运维配置的可信本地进程，命令以 argv 直接执行，
+不经过 shell；子进程继承当前环境，`env` 中的键值会覆盖或追加。
+
+```json
+{
+  "mcp_servers": {
+    "fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/ws"],
+      "env": {"MCP_LOG": "debug"},
+      "timeout": "30s"
+    }
+  }
+}
+```
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `mcp_servers.<name>` | object | 空 | 服务器名，`[A-Za-z0-9][A-Za-z0-9_-]{0,31}`；用于工具名前缀 |
+| `mcp_servers.<name>.command` | string | 必填 | 要执行的服务器可执行文件；不以 shell 解析 |
+| `mcp_servers.<name>.args` | []string | `[]` | 传给 `command` 的参数数组 |
+| `mcp_servers.<name>.env` | map[string]string | `{}` | 附加/覆盖的子进程环境变量；建议优先用继承环境，避免把密钥写进配置文件 |
+| `mcp_servers.<name>.timeout` | duration | `30s` | 单次 MCP 请求（`initialize`、`tools/list`、`tools/call`）超时，必须 `> 0` |
+
+工具参数按服务器返回的 `inputSchema` 经统一 JSON Schema 校验后转发到
+`tools/call`；文本内容回填模型，`isError=true` 归一化为 `error` 结果
+（`error_code=mcp_tool_error`）。工具结果仍受全局 redaction 与
+`max_tool_result_bytes` 截断/artifact 规则约束；MCP 响应只支持 tools 能力，
+未实现 resources/prompts 客户端能力。
+
 ## 3. 环境变量覆盖
 
 | 环境变量 | 覆盖字段 |

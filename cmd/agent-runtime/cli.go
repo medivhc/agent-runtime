@@ -156,6 +156,11 @@ func runOnce(args []string) error {
 			return fmt.Errorf("run: register run_command: %w", err)
 		}
 	}
+	cleanupMCP, err := registerMCPTools(context.Background(), cfg, registry)
+	if err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	defer cleanupMCP()
 	eng, err := engine.New(engine.Deps{
 		Sessions: sessions,
 		Provider: prov,

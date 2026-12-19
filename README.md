@@ -220,6 +220,27 @@ Android/Termux 继承 Linux 能力，内核不支持时自动降级。能力与�
 DEMO_SANDBOX=1 bash examples/demo/run.sh
 ```
 
+### 场景 3.1：接入 MCP stdio 工具
+
+`mcp_servers` 配置会在 `serve` / `run` 启动时拉起外部 stdio MCP 服务器，完成
+`initialize` 后把远端工具按 `mcp_<server>_<tool>` 注册进工具注册表：
+
+```json
+{
+  "mcp_servers": {
+    "fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp/ws"],
+      "timeout": "30s"
+    }
+  }
+}
+```
+
+服务器进程不经过 shell、不暴露给模型作为命令入口；连接/工具列表失败会阻止启动。
+每个工具的参数按远端 `inputSchema` 做统一校验，结果复用 redaction 与结果截断规则。
+字段、命名与超时语义见 [`docs/config.md`](docs/config.md) §2.6。
+
 ### 场景 4：端到端验收与发布演示
 
 以下脚本都会构建真实二进制、启动本地确定性 mock provider，不需要联网或密钥：

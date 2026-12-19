@@ -9,6 +9,15 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P54 MCP stdio tools adapter: added `internal/mcp` (newline-delimited JSON-RPC
+  2.0 client with `initialize` handshake, concurrent/paginated `tools/list` and
+  `tools/call`, per-request timeout, stderr diagnostics and clean child
+  shutdown) plus a `tools.Registry` adapter that registers remote tools as
+  `mcp_<server>_<tool>` with schema validation, text/structured content
+  flattening and normalized `mcp_tool_error` results. Added `mcp_servers`
+  config (`command`, `args`, `env`, `timeout`) wired into `serve` and `run`
+  with deterministic startup and cleanup on failure; updated config example,
+  README, config and design docs and added subprocess-backed tests.
 - P53 credential-proxy acceptance/docs alignment: `examples/acceptance` gained an
   `ACCEPTANCE_CREDENTIALS=1` mode backed by `examples/acceptance/mock-cred` (local
   fake nexus vault implementing `GetSecret`/loopback-token/Connect-version checks
