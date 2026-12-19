@@ -13,6 +13,10 @@
 # dry-run and real modes and verifies session purge/cascade, idempotency
 # cleanup, compliance retention and audit hash-chain verification.
 #
+# P55 adds ACCEPTANCE_MCP=1: a local stdio MCP fixture server
+# (`examples/acceptance/mock-mcp`) registered under mcp_servers exercises tool
+# registration, text flattening, isError normalization and tool audit events.
+#
 # Requires: go, curl, git. No API key and no network access.
 #
 # Outputs (default):
@@ -31,6 +35,7 @@ CRED_SECRET="${ACCEPTANCE_CRED_SECRET:-acceptance-credential-secret-7b1e5d9c}"
 DELAY="${ACCEPTANCE_DELAY:-1500ms}"
 SANDBOX="${ACCEPTANCE_SANDBOX:-0}"
 CREDENTIALS="${ACCEPTANCE_CREDENTIALS:-0}"
+MCP="${ACCEPTANCE_MCP:-0}"
 SCENARIO="write"
 SANDBOX_JSON='{"enabled": false}'
 SANDBOX_FLAG=()
@@ -97,10 +102,14 @@ die() {
 if [ "$SANDBOX" = "1" ] && [ "$CREDENTIALS" = "1" ]; then
   die "ACCEPTANCE_SANDBOX=1 and ACCEPTANCE_CREDENTIALS=1 are mutually exclusive (single mock scenario)"
 fi
+if [ "$MCP" = "1" ] && { [ "$SANDBOX" = "1" ] || [ "$CREDENTIALS" = "1" ]; }; then
+  die "ACCEPTANCE_MCP=1 is mutually exclusive with ACCEPTANCE_SANDBOX=1 and ACCEPTANCE_CREDENTIALS=1 (single mock scenario)"
+fi
 
 EXTRA_JSON=""
 MOCK_CRED_FLAG=()
 CRED_CLIENT_FLAG=()
+MCP_CLIENT_FLAG=()
 if [ "$CREDENTIALS" = "1" ]; then
   SCENARIO="credential"
   MOCK_CRED_FLAG=(
@@ -140,6 +149,18 @@ if [ "$CREDENTIALS" = "1" ]; then
   }"
 fi
 
+if [ "$MCP" = "1" ]; then
+  SCENARIO="mcp"
+  MCP_CLIENT_FLAG=(-mcp)
+  EXTRA_JSON=",
+  \"mcp_servers\": {
+    \"acceptance\": {
+      \"command\": \"${BIN}/mock-mcp\",
+      \"timeout\": \"5s\"
+    }
+  }"
+fi
+
 for tool in go curl git; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
@@ -160,6 +181,9 @@ stage "build release binary + mock provider + acceptance client"
   go build -o "$BIN/mock-openai" ./examples/demo/mock-openai
   if [ "$CREDENTIALS" = "1" ]; then
     go build -o "$BIN/mock-cred" ./examples/acceptance/mock-cred
+  fi
+  if [ "$MCP" = "1" ]; then
+    go build -o "$BIN/mock-mcp" ./examples/acceptance/mock-mcp
   fi
   go build -o "$BIN/acceptance-client" ./examples/acceptance/client
   go build -o "$BIN/gc-check" ./examples/acceptance/gc-check
@@ -248,6 +272,7 @@ stage "drive API + SSE reconnect + audit"
   -report "$OUT/acceptance-report.json" \
   "${SANDBOX_FLAG[@]}" \
   "${CRED_CLIENT_FLAG[@]}" \
+  "${MCP_CLIENT_FLAG[@]}" \
   -defer-summary \
   -timeout 90s
 

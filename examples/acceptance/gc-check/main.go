@@ -68,6 +68,7 @@ type report struct {
 	SSE         sseReport   `json:"sse"`
 	Sandbox     bool        `json:"sandbox"`
 	Credential  bool        `json:"credential"`
+	MCP         bool        `json:"mcp"`
 	GC          bool        `json:"gc"`
 	Checks      []check     `json:"checks"`
 }
@@ -533,6 +534,7 @@ func writeReport(path string, rep *report) error {
 	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
 	fmt.Fprintf(&b, "- **Sandbox**: %t\n", rep.Sandbox)
 	fmt.Fprintf(&b, "- **Credential proxy**: %t\n", rep.Credential)
+	fmt.Fprintf(&b, "- **MCP adapter**: %t\n", rep.MCP)
 	fmt.Fprintf(&b, "- **Data retention / gc**: %t\n", rep.GC)
 	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
 	fmt.Fprintf(&b, "## SSE reconnect\n\n")

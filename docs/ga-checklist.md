@@ -32,6 +32,11 @@
       `standard.metrics`、`standard.trace_tail`、`standard.methods`、
       `standard.metrics_aliases`、`standard.trace_validation` 7 项检查）
 - [ ] `agent-runtime token list` 不输出明文 token
+- [ ] MCP stdio 适配器：`mcp_servers` 配置的服务器完成 `initialize`/`tools/list` 并
+      注册为 `mcp_<server>_<tool>`；工具调用、`isError` 归一化（`error_code=mcp_tool_error`）
+      与 `tool.start`/`tool.finish` 审计符合 [`config.md`](./config.md) §2.6
+      （`ACCEPTANCE_MCP=1 make acceptance` 覆盖 `mcp.tool_call`、`mcp.error`、
+      `mcp.audit` 3 项检查，当前 27 项）
 - [ ] 审计只记录 `client_id` 与状态，不记录 Authorization / token / body
 - [ ] `Last-Event-ID` 与 SSE 请求同样要求鉴权
 
@@ -82,7 +87,8 @@
 - [ ] `make acceptance`（serve → API → I2 公开标准接口加固矩阵 → SSE 断线重连 →
       audit → 停止 serve → 离线数据保留/`gc`，报告无失败项；当前默认 24 项检查，
       `ACCEPTANCE_SANDBOX=1` 为 27 项，`ACCEPTANCE_CREDENTIALS=1` 为 30 项并覆盖
-      凭据注入/越权与内网拒绝/lease 审计/秘密不外泄；三种模式都追加 5 项 `gc.*` 检查）
+      凭据注入/越权与内网拒绝/lease 审计/秘密不外泄，`ACCEPTANCE_MCP=1` 为 27 项并
+      覆盖 MCP 工具注册/调用/错误归一化/审计；四种模式都追加 5 项 `gc.*` 检查）
 - [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口/加固
       响应头/405 检查与 SIGTERM 优雅退出；JSON 报告记录
       `load_avg_start`/`load_avg_end` 负载上下文）

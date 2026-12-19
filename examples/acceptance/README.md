@@ -9,7 +9,8 @@
 场景，校验运行时注入请求头、越权/未知凭据/内网目标拒绝、lease 审计与秘密不外泄；
 P54 起在线阶段结束时优雅停止 `serve`，再以离线 `agent-runtime gc` 校验数据保留与
 删除语义（dry-run 只读、会话级联删除、过期幂等键清理、审计与凭据 lease 永久保留、
-审计哈希链仍可验证）。脚本不需要 API key 或外网。
+审计哈希链仍可验证）；P55 起新增 MCP stdio 适配器模式，校验 `mcp_servers` 启动握手、
+工具注册与调用、`isError` 归一化及 tool 审计。脚本不需要 API key 或外网。
 
 ## 运行
 
@@ -31,6 +32,13 @@ ACCEPTANCE_AGENT_PORT=18419 ACCEPTANCE_MOCK_PORT=18420 bash examples/acceptance/
 
 ```bash
 ACCEPTANCE_CREDENTIALS=1 make acceptance
+```
+
+MCP stdio 适配器场景使用本地 fixture `examples/acceptance/mock-mcp`（与沙箱/凭据
+模式互斥）：
+
+```bash
+ACCEPTANCE_MCP=1 make acceptance
 ```
 
 ## I2 公开接口验收矩阵（P51 加固后）
@@ -65,8 +73,8 @@ ACCEPTANCE_SANDBOX=1 make acceptance
 
 P51 新增 4 项 I2 标准接口检查，P52 再新增 `standard.methods`、
 `standard.metrics_aliases`、`standard.trace_validation` 3 项加固契约检查，因此当前
-默认（关闭沙箱）是 24 项检查、沙箱运行是 27 项（均含 5 项数据保留/`gc` 检查）；
-P11 历史记录见
+默认（关闭沙箱）是 24 项检查、沙箱运行是 27 项、MCP 模式是 27 项（均含 5 项
+数据保留/`gc` 检查）；P11 历史记录见
 [`docs/sandbox-acceptance.md`](../../docs/sandbox-acceptance.md)。
 
 ## 凭据代理模式（P53）
@@ -99,6 +107,27 @@ P11 历史记录见
 脚本结束时还会在 server/mock/vault 日志与 JSON/Markdown 报告中 grep 测试秘密值，
 命中即失败；报告本身不记录秘密值。
 
+## MCP stdio 工具适配器模式（P55）
+
+`ACCEPTANCE_MCP=1` 让 mock provider 走 `mcp` 场景，并在配置的
+`mcp_servers.acceptance` 下启动本地 stdio fixture `examples/acceptance/mock-mcp`：
+它按换行分隔 JSON-RPC 2.0 完成 `initialize` 握手，`tools/list` 返回 `ping` 与
+`fail` 两个工具，`tools/call` 分别返回文本 `pong:<message>` 与 `isError=true` 的
+`remote boom`。运行时将二者注册为 `mcp_acceptance_ping` /
+`mcp_acceptance_fail`，场景依次执行 `write_file`、`mcp_acceptance_ping`
+（`{"message":"hello-mcp"}`）、`mcp_acceptance_fail`。`ACCEPTANCE_MCP=1` 与
+`ACCEPTANCE_SANDBOX=1`、`ACCEPTANCE_CREDENTIALS=1` 互斥；当前共 27 项检查
+（19 项基线 + 3 项 MCP + 5 项数据保留/`gc`）：
+
+| 检查 | 覆盖契约 |
+|---|---|
+| `mcp.tool_call` | `initialize` 握手与 `tools/list` 注册后，`mcp_acceptance_ping` 经 JSON Schema 参数校验转发 `tools/call`，文本内容回填为 `pong:hello-mcp` |
+| `mcp.error` | `mcp_acceptance_fail` 返回 `isError=true` 的 `remote boom`，归一化为 error 结果（tool 结果为 `remote boom`，审计 outcome=`error`、`error_code=mcp_tool_error`） |
+| `mcp.audit` | 两个 MCP 工具均有 `tool.start`（outcome=ok）与 `tool.finish`，outcome 分别为 `ok` / `error` |
+
+报告模式标记为 `MCP adapter`（`mcp: true`）；fixture 子进程由 `serve` 在启动/退出时
+清理，验收结束时仍会先停 `serve` 再执行离线 `gc` 阶段。
+
 ## 数据保留与离线 `gc` 验收（P54）
 
 在线阶段结束后，脚本先向 `serve` 发送 `SIGTERM` 并等待退出（`gc` 是离线命令；
@@ -112,7 +141,8 @@ P11 历史记录见
   `--session-retention 24h --dry-run --json` 和 `--session-retention 24h --json`；
 - 校验 JSON 报告字段、SQLite 行状态、级联子表计数、审计事件和哈希链。
 
-当前默认共 **24 项**检查、沙箱 **27 项**、凭据代理 **30 项**；P54 新增的 5 项为：
+当前默认共 **24 项**检查、沙箱 **27 项**、凭据代理 **30 项**、MCP 模式 **27 项**；
+P54 新增的 5 项为：
 
 | 检查 | 覆盖契约 |
 |---|---|
@@ -141,7 +171,7 @@ out/acceptance/acceptance-report.md
 报告包含：
 
 - 构建元数据（version / commit / build_date / schema_version）
-- `Sandbox` / `Credential proxy` / `Data retention / gc` 模式标记
+- `Sandbox` / `Credential proxy` / `MCP adapter` / `Data retention / gc` 模式标记
 - session 与 turn id
 - SSE 首个事件 id、断线前事件数、重连回放事件数、重建文本
 - 检查表：`/v1/healthz`、`/v1/version`、I2 标准接口（`standard.healthz`、
@@ -150,7 +180,8 @@ out/acceptance/acceptance-report.md
   session、turn、SSE 首 delta、断线、完成、重连、消息落盘、工作区文件、审计动作、
   审计哈希链；凭据代理模式另含 `credential.inject`、`credential.scope_denied`、
   `credential.lease_denied`、`credential.private_target_denied`、
-  `credential.audit`、`credential.secret_safe`；离线阶段追加
+  `credential.audit`、`credential.secret_safe`；MCP 模式另含 `mcp.tool_call`、
+  `mcp.error`、`mcp.audit`；离线阶段追加
   `gc.dry_run`、`gc.session_purge`、`gc.idempotency`、
   `gc.compliance_retention`、`gc.audit_chain`
 
@@ -163,9 +194,11 @@ examples/acceptance/run.sh
   ├─ go build ./cmd/agent-runtime      （真实发布二进制）
   ├─ go build ./examples/demo/mock-openai
   ├─ go build ./examples/acceptance/mock-cred（ACCEPTANCE_CREDENTIALS=1）
+  ├─ go build ./examples/acceptance/mock-mcp（ACCEPTANCE_MCP=1）
   ├─ go build ./examples/acceptance/client
   ├─ go build ./examples/acceptance/gc-check
   ├─ mock-cred -vault-addr ... -target-addr ... -vault-home ...（凭据模式）
+  ├─ mock-mcp（stdio MCP fixture，由 serve 按 mcp_servers 拉起）
   ├─ mock-openai -delay 1500ms
   ├─ agent-runtime serve --config ...
   └─ acceptance-client
@@ -190,6 +223,7 @@ examples/acceptance/run.sh
        ├─ GET /v1/audit/verify
        ├─ 凭据模式：http_request allowed/forbidden/missing/private 目标与
        │  vault/target 统计、lease/use/deny 审计、秘密值不外泄检查
+       ├─ MCP 模式：ping/fail 调用、isError 归一化、tool.start/finish 审计
        └─ SIGTERM 停止 serve（等待退出）
             └─ gc-check
                  ├─ agent-runtime gc --config ... --session-retention 24h --dry-run --json

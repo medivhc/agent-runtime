@@ -1,13 +1,15 @@
 // Command mock-openai is a deterministic OpenAI-compatible Chat Completions
 // server used by the end-to-end demo. It never contacts a real model.
 //
-// Three scenarios are supported:
+// Four scenarios are supported:
 //
 //	write      - write hello.txt, then summarize (default)
 //	sandbox    - write hello.txt, run `ls`, attempt a denied `rm`, then summarize
 //	credential - write hello.txt, exercise http_request credential injection,
 //	             scope denial, unknown-credential fail-closed and private-target
 //	             denial against -target-url, then summarize
+//	mcp        - write hello.txt, call the acceptance stdio MCP tools ping and
+//	             fail, then summarize
 package main
 
 import (
@@ -77,6 +79,7 @@ const (
 	writeText      = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
 	sandboxText    = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
 	credentialText = "hello.txt 已写入；带凭据的 http_request 由运行时注入请求头并成功，越权路径、未知凭据和未授权的内网目标均被拒绝。"
+	mcpText        = "hello.txt 已写入；MCP 工具 mcp_acceptance_ping 返回 pong，mcp_acceptance_fail 的 isError 已归一化为 error 结果。"
 )
 
 func main() {
@@ -260,6 +263,15 @@ func nextCall(scenario string, toolCount int, targetURL string) (toolCall, bool)
 			// be denied before any process runs.
 			return commandCall("call_demo_3", []string{"rm", "-rf", "hello.txt"}), true
 		}
+	case "mcp":
+		switch toolCount {
+		case 0:
+			return writeFileCall(), true
+		case 1:
+			return mcpToolCall("call_mcp_ping", "mcp_acceptance_ping", map[string]any{"message": "hello-mcp"}), true
+		case 2:
+			return mcpToolCall("call_mcp_fail", "mcp_acceptance_fail", map[string]any{}), true
+		}
 	default:
 		if toolCount == 0 {
 			return writeFileCall(), true
@@ -274,6 +286,8 @@ func finalText(scenario string) string {
 		return sandboxText
 	case "credential":
 		return credentialText
+	case "mcp":
+		return mcpText
 	}
 	return writeText
 }
@@ -300,6 +314,14 @@ func commandCall(id string, argv []string) toolCall {
 	call.Function.Name = "run_command"
 	payload, _ := json.Marshal(map[string]any{"argv": argv})
 	call.Function.Arguments = string(payload)
+	return call
+}
+
+func mcpToolCall(id, name string, args map[string]any) toolCall {
+	call := toolCall{ID: id, Type: "function"}
+	call.Function.Name = name
+	raw, _ := json.Marshal(args)
+	call.Function.Arguments = string(raw)
 	return call
 }
 

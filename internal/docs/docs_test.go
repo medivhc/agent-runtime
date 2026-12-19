@@ -776,6 +776,86 @@ func TestDataRetentionGCDocsAndAcceptance(t *testing.T) {
 	}
 }
 
+// TestMCPDocsAndAcceptance keeps the P54 stdio MCP adapter wired into the
+// black-box acceptance matrix (mock-mcp fixture + ACCEPTANCE_MCP mode + mock
+// provider scenario) and the runbook/acceptance/benchmark docs in lock-step.
+func TestMCPDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	mockMCP := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-mcp", "main.go"))
+	for _, want := range []string{
+		"initialize", "tools/list", "tools/call", "notifications/initialized",
+		`"ping"`, `"fail"`, "isError", "pong:", "remote boom", "2024-11-05",
+	} {
+		if !strings.Contains(mockMCP, want) {
+			t.Errorf("examples/acceptance/mock-mcp/main.go missing marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{
+		"mcp_acceptance_ping", "mcp_acceptance_fail", "call_mcp_ping",
+		"call_mcp_fail", "mcpToolCall", "MCP 工具",
+	} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go missing MCP scenario marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"mcp.tool_call", "mcp.error", "mcp.audit",
+		"mcp_acceptance_ping", "mcp_acceptance_fail", "pong:hello-mcp", "remote boom",
+		"MCP adapter", `json:"mcp"`, `"mcp"`,
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing MCP marker %s", want)
+		}
+	}
+	gcCheck := readFile(t, filepath.Join(root, "examples", "acceptance", "gc-check", "main.go"))
+	for _, want := range []string{`json:"mcp"`, "MCP adapter"} {
+		if !strings.Contains(gcCheck, want) {
+			t.Errorf("examples/acceptance/gc-check/main.go does not preserve MCP report marker %s", want)
+		}
+	}
+	run := readFile(t, filepath.Join(root, "examples", "acceptance", "run.sh"))
+	for _, want := range []string{
+		"ACCEPTANCE_MCP", "mock-mcp", "mcp_servers",
+		`\"acceptance\"`, "-mcp",
+	} {
+		if !strings.Contains(run, want) {
+			t.Errorf("examples/acceptance/run.sh missing MCP marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"ACCEPTANCE_MCP", "mcp.tool_call", "mcp.error", "mcp.audit",
+			"mock-mcp", "mcp_servers", "27 项", "pong:hello-mcp", "remote boom",
+		},
+		"docs/product-acceptance.md": {
+			"P55", "ACCEPTANCE_MCP", "mcp.tool_call", "mcp.error", "mcp.audit",
+			"27/27", "mock-mcp", "MCP adapter",
+		},
+		"docs/ga-checklist.md": {
+			"ACCEPTANCE_MCP", "mcp.tool_call", "mcp.error", "mcp.audit", "27 项",
+		},
+		"docs/benchmarks.md": {
+			"P55", "ACCEPTANCE_MCP", "mcp.tool_call", "mcp.error", "mcp.audit",
+			"27/27", "§26", "mock-mcp",
+		},
+		"CHANGELOG.md": {
+			"P55", "ACCEPTANCE_MCP", "mcp.tool_call", "mcp.error", "mcp.audit",
+			"27/27", "mock-mcp",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document MCP acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of
