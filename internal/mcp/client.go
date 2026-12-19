@@ -4,8 +4,8 @@
 // The client speaks newline-delimited JSON-RPC 2.0 to a trusted server process
 // configured by the operator. It supports the initialize handshake, paginated
 // tools/list and resources/list + resources/templates/list, concurrent
-// tools/call and resources/read requests. No MCP server is started unless it
-// is listed in mcp_servers.
+// tools/call and resources/read requests, and prompts/list + prompts/get.
+// No MCP server is started unless it is listed in mcp_servers.
 package mcp
 
 import (
@@ -40,6 +40,8 @@ const (
 	maxResources = 512
 	// maxResourceTemplates bounds the number of resource templates returned.
 	maxResourceTemplates = 512
+	// maxPrompts bounds the number of prompt templates returned by one server.
+	maxPrompts = 512
 	// stderrTailBytes bounds the diagnostics captured from a server's stderr.
 	stderrTailBytes = 4 << 10
 	// closeGrace is how long Close waits for a server to exit after stdin EOF.
@@ -215,6 +217,39 @@ type ReadResourceResult struct {
 	Contents []ResourceContent `json:"contents"`
 }
 
+// PromptArgument describes one argument accepted by a prompt template.
+type PromptArgument struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// PromptInfo is one prompts/list entry.
+type PromptInfo struct {
+	Name        string           `json:"name"`
+	Title       string           `json:"title,omitempty"`
+	Description string           `json:"description,omitempty"`
+	Arguments   []PromptArgument `json:"arguments,omitempty"`
+}
+
+// PromptMessage is one message returned by prompts/get. Content stays raw so
+// text, image, audio and embedded resource items round-trip unchanged.
+type PromptMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+// GetPromptResult is the result of prompts/get.
+type GetPromptResult struct {
+	Description string          `json:"description,omitempty"`
+	Messages    []PromptMessage `json:"messages"`
+}
+
+type promptsListResult struct {
+	Prompts    []PromptInfo `json:"prompts"`
+	NextCursor string       `json:"nextCursor"`
+}
+
 type toolsListResult struct {
 	Tools      []ToolInfo `json:"tools"`
 	NextCursor string     `json:"nextCursor"`
@@ -250,6 +285,7 @@ type Client struct {
 	serverInfo       ServerInfo
 	toolsCapable     bool
 	resourcesCapable bool
+	promptsCapable   bool
 
 	done        chan struct{}
 	closeOnce   sync.Once
@@ -313,6 +349,7 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 		processDone:      make(chan struct{}),
 		toolsCapable:     true,
 		resourcesCapable: true,
+		promptsCapable:   true,
 	}
 	go c.readLoop()
 	go c.readStderr()
@@ -341,6 +378,7 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	if initRes.Capabilities != nil {
 		_, c.toolsCapable = initRes.Capabilities["tools"]
 		_, c.resourcesCapable = initRes.Capabilities["resources"]
+		_, c.promptsCapable = initRes.Capabilities["prompts"]
 	}
 	c.mu.Lock()
 	c.protocol = initRes.ProtocolVersion
@@ -418,6 +456,14 @@ func (c *Client) SupportsResources() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.resourcesCapable
+}
+
+// SupportsPrompts reports whether the server advertised the prompts capability
+// (or omitted capabilities entirely).
+func (c *Client) SupportsPrompts() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.promptsCapable
 }
 
 // StderrTail returns up to the last 4 KiB of stderr captured from the server.
@@ -629,6 +675,84 @@ func listPaged[T any](ctx context.Context, c *Client, method, label string, maxI
 func isMethodNotFound(err error) bool {
 	var rpcErr *rpcError
 	return errors.As(err, &rpcErr) && rpcErr.Code == -32601
+}
+
+// ListPrompts fetches every page of prompts/list. Servers that do not advertise
+// the prompts capability return an empty slice without a request.
+func (c *Client) ListPrompts(ctx context.Context) ([]PromptInfo, error) {
+	if !c.SupportsPrompts() {
+		return nil, nil
+	}
+	all, err := listPaged(ctx, c, "prompts/list", "prompts", maxPrompts, func(raw json.RawMessage) ([]PromptInfo, string, error) {
+		var res promptsListResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, "", fmt.Errorf("mcp: decode prompts/list result: %w", err)
+		}
+		return res.Prompts, res.NextCursor, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(all))
+	for _, info := range all {
+		if strings.TrimSpace(info.Name) == "" {
+			return nil, fmt.Errorf("mcp: server %q returned a prompt with an empty name", serverLabel(c.cfg))
+		}
+		if seen[info.Name] {
+			return nil, fmt.Errorf("mcp: server %q returned duplicate prompt %q", serverLabel(c.cfg), info.Name)
+		}
+		seen[info.Name] = true
+	}
+	return all, nil
+}
+
+// GetPrompt invokes prompts/get with string arguments and validates that every
+// returned message has a role and content JSON.
+func (c *Client) GetPrompt(ctx context.Context, name string, arguments map[string]string) (*GetPromptResult, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("mcp: prompt name is required")
+	}
+	if strings.IndexByte(name, 0) >= 0 {
+		return nil, errors.New("mcp: prompt name contains NUL")
+	}
+	if !c.SupportsPrompts() {
+		return nil, fmt.Errorf("mcp: server %q does not advertise prompts", serverLabel(c.cfg))
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	params := map[string]any{"name": name}
+	if len(arguments) > 0 {
+		copied := make(map[string]string, len(arguments))
+		for key, value := range arguments {
+			if strings.TrimSpace(key) == "" {
+				return nil, errors.New("mcp: prompt argument name is required")
+			}
+			if strings.IndexByte(key, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
+				return nil, errors.New("mcp: prompt argument contains NUL")
+			}
+			copied[key] = value
+		}
+		params["arguments"] = copied
+	}
+	var res GetPromptResult
+	if err := c.call(ctx, "prompts/get", params, &res); err != nil {
+		return nil, err
+	}
+	out := make([]PromptMessage, 0, len(res.Messages))
+	for i, msg := range res.Messages {
+		role := strings.TrimSpace(msg.Role)
+		if role == "" {
+			return nil, fmt.Errorf("mcp: prompt %q message[%d] has an empty role", name, i)
+		}
+		content := bytes.TrimSpace(msg.Content)
+		if len(content) == 0 || !json.Valid(content) {
+			return nil, fmt.Errorf("mcp: prompt %q message[%d] has invalid content JSON", name, i)
+		}
+		out = append(out, PromptMessage{Role: role, Content: append(json.RawMessage(nil), content...)})
+	}
+	return &GetPromptResult{Description: res.Description, Messages: out}, nil
 }
 
 // CallTool invokes one remote tool with raw JSON arguments.

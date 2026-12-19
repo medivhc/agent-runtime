@@ -289,3 +289,168 @@ func renderResourceContents(contents []ResourceContent) string {
 
 // RemoteName returns the original tool name advertised by the MCP server.
 func (t *Tool) RemoteName() string { return t.remoteName }
+
+// RegisterPrompts registers the two helper tools that expose a server's prompt
+// capability: mcp_<server>_list_prompts and mcp_<server>_get_prompt. Servers
+// that do not advertise prompts return no names and add nothing. These names
+// are reserved; a collision with a remote tool fails startup.
+func RegisterPrompts(r *tools.Registry, server string, client *Client) ([]string, error) {
+	if r == nil {
+		return nil, errors.New("mcp: nil tool registry")
+	}
+	if client == nil {
+		return nil, errors.New("mcp: nil client")
+	}
+	server = strings.TrimSpace(server)
+	if server == "" {
+		return nil, errors.New("mcp: server name is required")
+	}
+	if !client.SupportsPrompts() {
+		return nil, nil
+	}
+	list := &promptListTool{
+		server: server,
+		name:   ToolName(server, "list_prompts"),
+		client: client,
+	}
+	get := &promptGetTool{
+		server: server,
+		name:   ToolName(server, "get_prompt"),
+		client: client,
+	}
+	for _, name := range []string{list.name, get.name} {
+		if _, exists := r.Lookup(name); exists {
+			return nil, fmt.Errorf("mcp: register prompt helper for server %q: %w: %q", server, tools.ErrDuplicateTool, name)
+		}
+	}
+	if err := r.Register(list); err != nil {
+		return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, "list_prompts", list.name, err)
+	}
+	if err := r.Register(get); err != nil {
+		return nil, fmt.Errorf("mcp: register %s/%s as %s: %w", server, "get_prompt", get.name, err)
+	}
+	return []string{list.name, get.name}, nil
+}
+
+type promptListing struct {
+	Prompts []PromptInfo `json:"prompts"`
+}
+
+type promptListTool struct {
+	server string
+	name   string
+	client *Client
+}
+
+func (t *promptListTool) Spec() domain.ToolSpec {
+	return domain.ToolSpec{
+		Name:        t.name,
+		Description: fmt.Sprintf("[MCP %s] List available prompt templates.", t.server),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`),
+	}
+}
+
+func (t *promptListTool) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
+	prompts, err := t.client.ListPrompts(ctx)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: list prompts from %s: %w", t.server, err)
+	}
+	if prompts == nil {
+		prompts = []PromptInfo{}
+	}
+	payload, err := json.Marshal(promptListing{Prompts: prompts})
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: encode prompts from %s: %w", t.server, err)
+	}
+	return tools.Result{
+		Content:    string(payload),
+		Structured: append(json.RawMessage(nil), payload...),
+		Meta:       map[string]string{tools.MetaOutcome: tools.OutcomeOK},
+	}, nil
+}
+
+type promptGetTool struct {
+	server string
+	name   string
+	client *Client
+}
+
+func (t *promptGetTool) Spec() domain.ToolSpec {
+	return domain.ToolSpec{
+		Name:        t.name,
+		Description: fmt.Sprintf("[MCP %s] Render a prompt template by name with optional string arguments.", t.server),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"name":{"type":"string","minLength":1},"arguments":{"type":"object","additionalProperties":{"type":"string"}}},"required":["name"],"additionalProperties":false}`),
+	}
+}
+
+func (t *promptGetTool) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
+	var args struct {
+		Name      string            `json:"name"`
+		Arguments map[string]string `json:"arguments,omitempty"`
+	}
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return tools.Result{}, fmt.Errorf("invalid arguments: %w", err)
+	}
+	res, err := t.client.GetPrompt(ctx, args.Name, args.Arguments)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: get prompt %q from %s: %w", args.Name, t.server, err)
+	}
+	payload, err := json.Marshal(res)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("mcp: encode prompt %q from %s: %w", args.Name, t.server, err)
+	}
+	return tools.Result{
+		Content:    renderPromptMessages(res.Messages),
+		Structured: append(json.RawMessage(nil), payload...),
+		Meta:       map[string]string{tools.MetaOutcome: tools.OutcomeOK},
+	}, nil
+}
+
+func renderPromptMessages(messages []PromptMessage) string {
+	parts := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		parts = append(parts, msg.Role+": "+renderPromptContent(msg.Content))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func renderPromptContent(raw json.RawMessage) string {
+	var item struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		MIMEType string `json:"mimeType"`
+		Data     string `json:"data"`
+		Resource *struct {
+			URI      string  `json:"uri"`
+			MIMEType string  `json:"mimeType"`
+			Text     *string `json:"text"`
+			Blob     string  `json:"blob"`
+		} `json:"resource"`
+	}
+	if json.Unmarshal(raw, &item) == nil {
+		switch item.Type {
+		case "text":
+			return item.Text
+		case "image", "audio":
+			mime := item.MIMEType
+			if mime == "" {
+				mime = "application/octet-stream"
+			}
+			return fmt.Sprintf("[%s %s, base64 length %d]", item.Type, mime, len(item.Data))
+		case "resource":
+			if item.Resource != nil {
+				if item.Resource.Text != nil {
+					return *item.Resource.Text
+				}
+				if item.Resource.Blob != "" {
+					mime := item.Resource.MIMEType
+					if mime == "" {
+						mime = "application/octet-stream"
+					}
+					return fmt.Sprintf("[binary resource %s (%s), base64 length %d]\n%s", item.Resource.URI, mime, len(item.Resource.Blob), item.Resource.Blob)
+				}
+			}
+		}
+	}
+	return compactJSON(raw)
+}
