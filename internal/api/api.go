@@ -135,18 +135,18 @@ func (s *Server) routes() {
 	// Operational metrics are intentionally outside /v1 and unauthenticated:
 	// Prometheus scrapes locally and the server binds to loopback by default.
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
-	s.mux.HandleFunc("/metrics", s.methodNotAllowed("GET"))
+	s.mux.HandleFunc("/metrics", standardHeadersHandler(s.methodNotAllowed("GET")))
 
 	// Standard fleet integration interfaces (I2): public liveness, version and
 	// trace tail endpoints. They are outside /v1 so nexus-ui / watchtower can
 	// probe them without an API token. They are counted in /metrics but skip
 	// auth, audit and request tracing; /metrics itself is never self-counted.
 	s.mux.HandleFunc("GET /healthz", s.metricsRequest("/healthz", s.handleStandardHealthz))
-	s.mux.HandleFunc("/healthz", s.metricsRequest("/healthz", s.methodNotAllowed("GET")))
+	s.mux.HandleFunc("/healthz", s.metricsRequest("/healthz", standardHeadersHandler(s.methodNotAllowed("GET"))))
 	s.mux.HandleFunc("GET /version", s.metricsRequest("/version", s.handleStandardVersion))
-	s.mux.HandleFunc("/version", s.metricsRequest("/version", s.methodNotAllowed("GET")))
+	s.mux.HandleFunc("/version", s.metricsRequest("/version", standardHeadersHandler(s.methodNotAllowed("GET"))))
 	s.mux.HandleFunc("GET /api/trace/tail", s.metricsRequest("/api/trace/tail", s.handleTraceTail))
-	s.mux.HandleFunc("/api/trace/tail", s.metricsRequest("/api/trace/tail", s.methodNotAllowed("GET")))
+	s.mux.HandleFunc("/api/trace/tail", s.metricsRequest("/api/trace/tail", standardHeadersHandler(s.methodNotAllowed("GET"))))
 
 	// Unknown routes still use the unified error envelope and require the same
 	// bearer token as every other /v1 endpoint.

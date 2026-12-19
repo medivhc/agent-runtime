@@ -24,9 +24,25 @@ func (s *Server) uptimeSeconds() float64 {
 	return math.Round(seconds*1000) / 1000
 }
 
+// standardHeaders marks public I2 responses as machine-consumed, uncached and
+// non-sniffable. It is applied before error writing too so 405/400 responses
+// have the same hardening headers as successful responses.
+func standardHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+}
+
+func standardHeadersHandler(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		standardHeaders(w)
+		next(w, r)
+	}
+}
+
 // handleStandardHealthz is the public I2 liveness endpoint. It does not query
 // storage or the engine, matching /v1/healthz semantics.
 func (s *Server) handleStandardHealthz(w http.ResponseWriter, r *http.Request) {
+	standardHeaders(w)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"status":  "ok",
@@ -37,6 +53,7 @@ func (s *Server) handleStandardHealthz(w http.ResponseWriter, r *http.Request) {
 
 // handleStandardVersion is the public I2 version-discovery endpoint.
 func (s *Server) handleStandardVersion(w http.ResponseWriter, r *http.Request) {
+	standardHeaders(w)
 	s.writeJSON(w, http.StatusOK, map[string]any{"version": s.deps.Version})
 }
 
@@ -44,6 +61,7 @@ func (s *Server) handleStandardVersion(w http.ResponseWriter, r *http.Request) {
 // lines (or limit) defaults to 200 and accepts 1..5000. When tracing is off
 // the response is still 200 text/plain with an empty body.
 func (s *Server) handleTraceTail(w http.ResponseWriter, r *http.Request) {
+	standardHeaders(w)
 	raw := strings.TrimSpace(r.URL.Query().Get("lines"))
 	if raw == "" {
 		raw = strings.TrimSpace(r.URL.Query().Get("limit"))
@@ -58,8 +76,6 @@ func (s *Server) handleTraceTail(w http.ResponseWriter, r *http.Request) {
 	}
 	text := tracing.Tail(lines)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, text)
 }

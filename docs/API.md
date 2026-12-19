@@ -131,26 +131,35 @@ Bearer token**，便于本机 Prometheus 抓取：
   `agent_runtime_latency_ms_p99`：I2 标准汇总指标（总请求数、总错误响应数、
   最近 10000 次完成请求的 P99 延迟毫秒值）。
 
-`GET /metrics?format=prometheus` 与默认响应相同；`GET /metrics?format=json` 返回
-包含 `requests_total`、`errors_total`、`latency_ms_p99` 的 JSON 汇总（含 `ok`、
-`status`、`uptime`、`version`），供 nexus-ui / watchtower 统一解析。非法 `format`
+`GET /metrics?format=prometheus`（或 `?format=text`）与默认响应相同；
+`GET /metrics?format=json` 返回包含 `requests_total`、`errors_total`、
+`latency_ms_p99` 的 JSON 汇总（含 `ok`、`status`、`uptime`、`version`），供
+nexus-ui / watchtower 统一解析。`format` 忽略大小写和首尾空白；非法 `format`
 返回 `400 invalid_request`。`route` 使用路径模式（如 `/v1/sessions/{id}`），不会
-包含具体 ID。指标在进程内聚合，重启后归零；SSE 长连接的耗时在连接结束时记录。
+包含具体 ID。指标在进程内聚合，重启后归零；汇总与各路由直方图在同一把锁内取
+一致快照，`latency_ms_p99` 取最近 10000 次完成请求并四舍五入到 3 位小数；SSE
+长连接的耗时在连接结束时记录。`/metrics` 的文本、JSON 与错误响应均带
+`Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
 完整的抓取配置、PromQL 查询与告警示例见 [`observability.md`](observability.md)。
 
 ### 1.5 组合标准接口（I2，非 `/v1`，公开）
 
 以下端点与 platoon `docs/integration-registry.md` 的登记一致，默认只监听 loopback，
 不要求 Bearer token，便于 nexus-ui / watchtower-go 直接探测；它们会计入
-`/metrics` 的请求汇总（`/metrics` 自身不计入），但不写审计、不参与请求 trace：
+`/metrics` 的请求汇总（`/metrics` 自身不计入），但不写审计、不参与请求 trace。
+成功与错误响应均带 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`；
+非 `GET` 方法返回统一 JSON 错误体 `405 method_not_allowed` 与 `Allow: GET`：
 
 - `GET /healthz`：返回 `{"ok":true,"status":"ok","uptime":<秒>,"version":"<版本>"}`，
   与 `/v1/healthz` 一样仅表示进程存活，不查询 DB。
 - `GET /version`：返回 `{"version":"<版本>"}`，与 `/v1/version` 的四字段版本详情
   互为补充。
 - `GET /api/trace/tail?lines=200`：以 `text/plain; charset=utf-8` 返回 tracekit
-  NDJSON 分段最近的 `lines`（也接受 `limit` 别名，范围 `1..5000`）条非空行；
-  未开启追踪时返回 `200` 空文本。非法行数返回 `400 invalid_request`。
+  NDJSON 分段最近的 `lines`（也接受 `limit` 别名，范围 `1..5000`）条有效行；
+  仅按文件名校验并读取追踪目录下的普通 `.ndjson` 文件，跳过符号链接、空行、
+  非 JSON 行、未以换行结束的残缺尾行和超过 1 MiB 的超长行，因此响应始终是
+  合法 NDJSON；未开启追踪时返回 `200` 空文本。非法行数返回
+  `400 invalid_request`（`lines` 非空时优先于 `limit` 校验）。
 
 ```json
 {"ok": true, "status": "ok", "uptime": 12.345, "version": "0.8.0-dev"}

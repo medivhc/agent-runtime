@@ -143,33 +143,53 @@ type durationSample struct {
 // milliseconds. It is used by both the Prometheus and JSON /metrics forms.
 func (r *Registry) Summary() Summary {
 	r.mu.Lock()
-	var summary Summary
-	for _, count := range r.requests {
-		summary.RequestsTotal += count
-	}
-	for _, count := range r.errors {
-		summary.ErrorsTotal += count
-	}
+	summary := Summary{RequestsTotal: r.requestsTotalLocked(), ErrorsTotal: r.errorsTotalLocked()}
 	latencies := append([]float64(nil), r.latencyMS...)
 	r.mu.Unlock()
-	if len(latencies) > 0 {
-		sort.Float64s(latencies)
-		idx := int(math.Ceil(0.99*float64(len(latencies)))) - 1
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= len(latencies) {
-			idx = len(latencies) - 1
-		}
-		summary.LatencyMSP99 = latencies[idx]
-	}
+	summary.LatencyMSP99 = p99Milliseconds(latencies)
 	return summary
+}
+
+func (r *Registry) requestsTotalLocked() uint64 {
+	var total uint64
+	for _, count := range r.requests {
+		total += count
+	}
+	return total
+}
+
+func (r *Registry) errorsTotalLocked() uint64 {
+	var total uint64
+	for _, count := range r.errors {
+		total += count
+	}
+	return total
+}
+
+// p99Milliseconds computes nearest-rank p99 over a copy of the recent latency
+// samples, rounded to three decimal places like the other I2 services.
+func p99Milliseconds(samples []float64) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	sort.Float64s(samples)
+	idx := int(math.Ceil(0.99*float64(len(samples)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(samples) {
+		idx = len(samples) - 1
+	}
+	return math.Round(samples[idx]*1000) / 1000
 }
 
 // Render writes the registry in Prometheus text exposition format 0.0.4.
 func (r *Registry) Render(w io.Writer, build BuildInfo) error {
-	summary := r.Summary()
+	// Take one lock for the summary and per-route samples so a scrape never
+	// mixes totals from one instant with histograms from another.
 	r.mu.Lock()
+	summary := Summary{RequestsTotal: r.requestsTotalLocked(), ErrorsTotal: r.errorsTotalLocked()}
+	latencies := append([]float64(nil), r.latencyMS...)
 	requests := make([]requestSample, 0, len(r.requests))
 	for key, count := range r.requests {
 		requests = append(requests, requestSample{key: key, count: count})
@@ -191,6 +211,7 @@ func (r *Registry) Render(w io.Writer, build BuildInfo) error {
 	}
 	buckets := append([]float64(nil), r.buckets...)
 	r.mu.Unlock()
+	summary.LatencyMSP99 = p99Milliseconds(latencies)
 
 	sort.Slice(requests, func(i, j int) bool {
 		return requestLess(requests[i].key, requests[j].key)
