@@ -123,6 +123,9 @@ cp config.example.json config.json      # 按需修改 base_url / model / sandbo
 ./agent-runtime run --workspace ./scratch "在 hello.txt 里写入一句话"
 ./agent-runtime replay                  # 列出已落盘会话
 ./agent-runtime replay -session ses_... # 查看转录
+
+# 停服后离线回收：清理过期幂等键，可选清理超过保留期的非活动会话（先 --dry-run）
+./agent-runtime gc --session-retention 720h --dry-run --json
 ```
 
 配置字段、环境变量覆盖与 CLI 用法见 [`docs/config.md`](docs/config.md)；完整样例是

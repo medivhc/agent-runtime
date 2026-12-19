@@ -92,7 +92,7 @@ func TestCLIContractUsage(t *testing.T) {
 			}
 			for _, want := range []string{
 				"usage: agent-runtime",
-				"serve", "run", "replay", "doctor", "token", "version",
+				"serve", "run", "replay", "doctor", "token", "gc", "version",
 			} {
 				if !strings.Contains(stderr, want) {
 					t.Fatalf("run(%v) usage missing %q:\n%s", tc.args, want, stderr)
@@ -121,7 +121,7 @@ func TestCLIContractUnknownSubcommand(t *testing.T) {
 func TestCLIContractFlagErrors(t *testing.T) {
 	// Every subcommand uses flag.ContinueOnError, so an unknown flag must be a
 	// returned error (non-zero exit) and must not fall through to config.Load.
-	for _, sub := range []string{"serve", "run", "replay", "doctor", "token"} {
+	for _, sub := range []string{"serve", "run", "replay", "doctor", "token", "gc"} {
 		t.Run(sub, func(t *testing.T) {
 			t.Setenv("AGENT_TRACE", "off")
 			stdout, stderr, err := runCLICapture(t, sub, "--bogus")

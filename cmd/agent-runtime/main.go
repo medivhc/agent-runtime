@@ -68,7 +68,7 @@ func runWithContext(parent context.Context, args []string) error {
 	}
 
 	switch args[0] {
-	case "serve", "run", "replay", "doctor", "token", "service":
+	case "serve", "run", "replay", "doctor", "token", "service", "gc":
 		started := time.Now()
 		if err := tracing.Init(tracing.FromEnv()); err != nil {
 			return err
@@ -102,6 +102,8 @@ func runWithContext(parent context.Context, args []string) error {
 		return runDoctor(args[1:])
 	case "token":
 		return runToken(args[1:])
+	case "gc":
+		return runGC(args[1:])
 	case "__sandbox-exec":
 		return sandbox.RunHelperFromArgs(args[1:])
 	case "version", "-version", "--version":
@@ -117,7 +119,7 @@ func runWithContext(parent context.Context, args []string) error {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|token|service|version> [flags]
+	fmt.Fprint(os.Stderr, `usage: agent-runtime <serve|run|replay|doctor|token|service|gc|version> [flags]
 
   serve    run the HTTP API and engine
   run      run one task in a workspace
@@ -125,6 +127,7 @@ func usage() {
   doctor   check database, vault and sandbox capabilities
   token    list, add, rotate or remove API tokens
   service  install/uninstall/run as a Windows service
+  gc       remove expired idempotency keys and optionally old inactive sessions
 `)
 }
 

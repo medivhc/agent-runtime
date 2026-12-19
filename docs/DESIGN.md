@@ -1581,7 +1581,12 @@ data: {"turn_id":"turn_...","status":"completed","finish_reason":"stop"}
 - `GET /sessions/{id}` 返回累计 tokens/cost，按 `provider_calls` 聚合。
 - 取消语义：取消 running turn（context cancel + 杀沙箱）和所有 queued turn；
   session 回到 `idle`；已完成的工具结果保留。
-- 删除会话不在 MVP；需要清理时用 `agent-runtime gc`（后续工作项）。
+- 会话删除不在在线 API 中；离线维护用 `agent-runtime gc --session-retention <duration>`
+  清理超过保留期且无 `queued`/`running` turn 的 `idle`/`completed`/`failed`/`cancelled`
+  会话（级联删除 turns/messages/tool_calls/sandbox_runs/provider_calls，保留
+  `audit_events` 与 `credential_leases`，并写 `session.delete` / `gc.run` 审计）。
+  同时清理过期的幂等键；`--dry-run` 只读预览。必须先停服执行以避免审计链头缓存
+  分叉（P53）。
 
 ### 8.3 会话状态机
 
@@ -1866,7 +1871,11 @@ W-14 的 `Vault` 接口在 W-02 就定义，W-10/W-12 可用 fake 实现解耦�
 4. **Windows/macOS 的隔离验收标准。** 本文建议只保证超时/进程组/路径约束，不承诺 rlimit 等价。
 5. **Provider 是否需要在 MVP 支持 Responses API。** 本文建议不支持，先稳定 Chat Completions。
 6. **审计尾部截断检测。** 哈希链不能发现删除最后 N 条；是否增加外部 head 锚点仍开放。
-7. **会话删除/数据保留策略。** MVP 不删除；后续 `gc` 需定义审计保留期。
+7. **（已解决，P53）会话删除/数据保留策略。** `agent-runtime gc` 离线执行：
+   `--session-retention` 清理超过保留期且无活动 turn 的非运行会话，级联删除会话数据；
+   `--idempotency` 清理过期幂等键；`--dry-run` 只读预览。**审计保留期定义为永久保留、
+   `gc` 永不裁剪 `audit_events` 或 `credential_leases`**，以维持哈希链可验证与合规
+   历史；每次删除写 `session.delete` 审计，实际运行写 `gc.run` 汇总审计。
 
 ---
 

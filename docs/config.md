@@ -193,7 +193,7 @@ ops:fedcba9876543210...
 ## 4. CLI
 
 ```text
-agent-runtime <serve|run|replay|doctor|token|service|version> [flags]
+agent-runtime <serve|run|replay|doctor|token|service|gc|version> [flags]
 ```
 
 ### 退出码
@@ -266,6 +266,35 @@ agent-runtime token remove -client ops
 
 `rotate` 默认保留新旧两个 token，便于客户端无中断切换；切换完成后再
 `rotate -keep 1` 或手动删除旧 token。`remove` 不允许删除最后一个 token。
+
+### `gc`
+
+离线清理本地数据。先停止 `serve` 再执行，避免运行中的审计 logger 缓存旧链头。
+默认只删除已过期的幂等键；指定 `--session-retention` 后，还会删除超过保留期且没有
+queued/running turn 的 `idle` / `completed` / `failed` / `cancelled` 会话。删除会话会
+级联清理其 turns、messages、tool_calls、sandbox_runs、provider_calls；**审计事件与
+凭据 lease 元数据永久保留**，会话删除写 `session.delete` 审计，每次实际运行写
+`gc.run` 汇总审计（`--dry-run` 不写任何内容）。
+
+```bash
+agent-runtime gc --config config.json --session-retention 720h --dry-run --json
+agent-runtime gc --config config.json --session-retention 720h
+agent-runtime gc --data-dir /tmp/agent-runtime-data --idempotency=false
+```
+
+| flag | 默认值 | 说明 |
+|---|---|---|
+| `--config` | 空 | 配置文件路径 |
+| `--data-dir` | 配置的 `data_dir` | 覆盖数据目录 |
+| `--session-retention` | `0` | 会话保留期；`0` 表示不删除任何会话，负值报错 |
+| `--idempotency` | `true` | 删除 `expires_at <= now` 的幂等键（含过期 pending 预留） |
+| `--dry-run` | `false` | 只统计将删除的数量与 session id，不删除、不写审计 |
+| `--json` | `false` | 输出 JSON 报告（dry-run 下计数表示“将删除”） |
+
+会话删除资格：状态为 `idle`/`completed`/`failed`/`cancelled`、`updated_at` 早于
+`now - session-retention`，且没有任何 `queued`/`running` turn。`running`/`paused` 会话
+以及仍有排队/运行 turn 的会话始终受保护。审计采用**永久保留、不自动裁剪**策略，以
+保持哈希链可验证；详细语义与测试见 [`recovery.md`](./recovery.md) §4。
 
 ### `service`
 
