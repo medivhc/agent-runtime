@@ -7,6 +7,7 @@ package metrics
 import (
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +49,17 @@ type histogram struct {
 	sum     float64
 }
 
+// maxLatencySamples bounds the rolling window used for the standard
+// latency_ms_p99 summary gauge.
+const maxLatencySamples = 10000
+
+// Summary is the standard integration metrics summary across all routes.
+type Summary struct {
+	RequestsTotal uint64
+	ErrorsTotal   uint64
+	LatencyMSP99  float64
+}
+
 // Registry is safe for concurrent use by HTTP handlers.
 type Registry struct {
 	mu        sync.Mutex
@@ -55,6 +67,9 @@ type Registry struct {
 	requests  map[requestKey]uint64
 	errors    map[errorKey]uint64
 	durations map[durationKey]*histogram
+
+	latencyMS   []float64
+	latencyNext int
 }
 
 // New returns an empty registry with the default latency buckets.
@@ -75,6 +90,17 @@ func (r *Registry) ObserveRequest(method, route string, status int, elapsed time
 	defer r.mu.Unlock()
 
 	r.requests[requestKey{Method: method, Route: route, Status: status}]++
+
+	ms := float64(elapsed) / float64(time.Millisecond)
+	if ms < 0 {
+		ms = 0
+	}
+	if len(r.latencyMS) < maxLatencySamples {
+		r.latencyMS = append(r.latencyMS, ms)
+	} else {
+		r.latencyMS[r.latencyNext] = ms
+		r.latencyNext = (r.latencyNext + 1) % maxLatencySamples
+	}
 
 	key := durationKey{Method: method, Route: route}
 	h := r.durations[key]
@@ -113,8 +139,36 @@ type durationSample struct {
 	value histogram
 }
 
+// Summary returns the standard aggregate counters and recent p99 latency in
+// milliseconds. It is used by both the Prometheus and JSON /metrics forms.
+func (r *Registry) Summary() Summary {
+	r.mu.Lock()
+	var summary Summary
+	for _, count := range r.requests {
+		summary.RequestsTotal += count
+	}
+	for _, count := range r.errors {
+		summary.ErrorsTotal += count
+	}
+	latencies := append([]float64(nil), r.latencyMS...)
+	r.mu.Unlock()
+	if len(latencies) > 0 {
+		sort.Float64s(latencies)
+		idx := int(math.Ceil(0.99*float64(len(latencies)))) - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(latencies) {
+			idx = len(latencies) - 1
+		}
+		summary.LatencyMSP99 = latencies[idx]
+	}
+	return summary
+}
+
 // Render writes the registry in Prometheus text exposition format 0.0.4.
 func (r *Registry) Render(w io.Writer, build BuildInfo) error {
+	summary := r.Summary()
 	r.mu.Lock()
 	requests := make([]requestSample, 0, len(r.requests))
 	for key, count := range r.requests {
@@ -185,6 +239,18 @@ func (r *Registry) Render(w io.Writer, build BuildInfo) error {
 	b.WriteString("# TYPE agent_runtime_build_info gauge\n")
 	fmt.Fprintf(&b, "agent_runtime_build_info{%s,%s} 1\n",
 		label("version", build.Version), label("commit", build.Commit))
+
+	b.WriteString("# HELP agent_runtime_requests_total Total completed HTTP API requests.\n")
+	b.WriteString("# TYPE agent_runtime_requests_total counter\n")
+	fmt.Fprintf(&b, "agent_runtime_requests_total %d\n", summary.RequestsTotal)
+
+	b.WriteString("# HELP agent_runtime_errors_total Total HTTP API error responses.\n")
+	b.WriteString("# TYPE agent_runtime_errors_total counter\n")
+	fmt.Fprintf(&b, "agent_runtime_errors_total %d\n", summary.ErrorsTotal)
+
+	b.WriteString("# HELP agent_runtime_latency_ms_p99 HTTP API request p99 latency in milliseconds over recent requests.\n")
+	b.WriteString("# TYPE agent_runtime_latency_ms_p99 gauge\n")
+	fmt.Fprintf(&b, "agent_runtime_latency_ms_p99 %s\n", formatFloat(summary.LatencyMSP99))
 
 	_, err := io.WriteString(w, b.String())
 	return err

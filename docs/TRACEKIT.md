@@ -29,13 +29,15 @@
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `AGENT_TRACE` | 开 | `off` / `false` / `0` / `no` 关闭 |
-| `AGENT_TRACE_DIR` | `./out` | NDJSON 分段目录；生产建议 `/var/log/tracekit/agent-runtime` |
-| `AGENT_TRACE_LEVEL` | `info` | `trace` / `debug` / `info` / `warn` / `error` / `fatal` |
-| `AGENT_TRACE_CAPACITY` | `65536` | ring 容量，非 2 的幂会向上取整 |
+| `PLTN_TRACE` / `AGENT_TRACE` | 开 | `off` / `false` / `0` / `no` 关闭；`PLTN_` 优先 |
+| `PLTN_TRACE_DIR` / `AGENT_TRACE_DIR` | `./out` | NDJSON 分段目录；生产建议 `/var/log/tracekit/agent-runtime`；也接受 `PLTN_TRACE_PATH` |
+| `PLTN_TRACE_LEVEL` / `AGENT_TRACE_LEVEL` | `info` | `trace` / `debug` / `info` / `warn` / `error` / `fatal` |
+| `PLTN_TRACE_CAPACITY` / `AGENT_TRACE_CAPACITY` | `65536` | ring 容量，非 2 的幂会向上取整 |
 
-只读取 `AGENT_TRACE*`；`AGENT_RUNTIME_TRACE*` 不是已实现的回退前缀。
-分段文件名为 `tracekit-<start-unix-ns>-<seq>.ndjson`。
+`PLTN_TRACE*`（含模块作用域 `PLTN_AGENT_TRACE_*`）优先于历史 `AGENT_TRACE*`；
+同一变量同时存在时取第一个非空值。分段文件名为
+`tracekit-<start-unix-ns>-<seq>.ndjson`。`GET /api/trace/tail?lines=200` 以
+`text/plain` 返回当前活动 tracer 目录最近的非空 NDJSON 行（未开启追踪时为空响应）。
 
 ## 3. 进程生命周期
 

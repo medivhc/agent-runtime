@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/metrics"
@@ -42,20 +43,41 @@ func (s *Server) metricsRequest(route string, next http.HandlerFunc) http.Handle
 // handleMetrics exposes the in-process registry. It is intentionally outside
 // /v1 and unauthenticated so a loopback Prometheus scrape needs no bearer
 // token; the server still binds to loopback unless --allow-remote is set.
+// The default exposition remains Prometheus text for backward compatibility;
+// ?format=json returns the same standard summary fields as JSON.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	var buf bytes.Buffer
-	if err := s.metrics.Render(&buf, metrics.BuildInfo{
-		Version: s.deps.Version,
-		Commit:  s.deps.Commit,
-	}); err != nil {
-		s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
-		return
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	switch format {
+	case "", "prometheus", "text":
+		var buf bytes.Buffer
+		if err := s.metrics.Render(&buf, metrics.BuildInfo{
+			Version: s.deps.Version,
+			Commit:  s.deps.Commit,
+		}); err != nil {
+			s.writeError(w, http.StatusInternalServerError, "internal_error", "internal server error", false)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+	case "json":
+		summary := s.metrics.Summary()
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s.writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"status":         "ok",
+			"uptime":         s.uptimeSeconds(),
+			"version":        s.deps.Version,
+			"requests_total": summary.RequestsTotal,
+			"errors_total":   summary.ErrorsTotal,
+			"latency_ms_p99": summary.LatencyMSP99,
+		})
+	default:
+		s.writeError(w, http.StatusBadRequest, "invalid_request", "format must be json or prometheus", false)
 	}
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(buf.Bytes())
 }
 
 type metricsWriter struct {

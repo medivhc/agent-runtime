@@ -1,8 +1,10 @@
 # 可观测性：Prometheus 指标与查询
 
-> 状态：**P39 已落地**（2026-12-14，分支 `p39-observability-iter`）。
-> 运行时指标在 `GET /metrics` 以 Prometheus 文本格式暴露；tracekit 事件目录见
-> [`tracing.md`](tracing.md)，审计链见 [`API.md`](API.md) §4.12。
+> 状态：**P39 已落地**（2026-12-14，分支 `p39-observability-iter`）；P50 补齐 I2
+> 标准汇总字段、JSON 形式与公开 trace 尾部端点。
+> 运行时指标在 `GET /metrics` 默认以 Prometheus 文本格式暴露（`?format=json`
+> 返回标准 JSON 汇总）；tracekit 事件目录见 [`tracing.md`](tracing.md)，审计链见
+> [`API.md`](API.md) §4.12。
 
 ## 1. 端点概览
 
@@ -10,13 +12,19 @@
 curl -sS http://127.0.0.1:7419/metrics | head
 ```
 
-- 路径：`GET /metrics`，不在 `/v1` 前缀下。
-- **不需要 Bearer token**，方便本机 Prometheus 直接抓取；服务默认只监听
+- 路径：`GET /metrics`，不在 `/v1` 前缀下。默认和 `?format=prometheus` 输出
+  Prometheus 文本；`?format=json` 输出 `requests_total` / `errors_total` /
+  `latency_ms_p99`（以及 `ok` / `status` / `uptime` / `version`）JSON 汇总。
+- **不需要 Bearer token**，方便本机 Prometheus / nexus-ui 直接抓取；服务默认只监听
   `127.0.0.1:7419`。如果使用 `--allow-remote` 或反向代理暴露服务，请只在受信网络
   内开放该路径，或由代理层追加鉴权。
-- `Content-Type: text/plain; version=0.0.4; charset=utf-8`，`Cache-Control: no-store`。
+- Prometheus 文本的 `Content-Type: text/plain; version=0.0.4; charset=utf-8`，
+  JSON 的 `Content-Type: application/json; charset=utf-8`，均带 `Cache-Control: no-store`。
 - 指标在进程内聚合，进程重启后归零；不写 SQLite，也不替代审计与 tracekit。
-- `/metrics` 自身不计入指标，避免抓取频率污染请求统计。
+- `/metrics` 自身不计入指标，避免抓取频率污染请求统计；公开标准端点
+  `GET /healthz`、`GET /version`、`GET /api/trace/tail` 会以各自路径计入请求汇总。
+- `GET /api/trace/tail?lines=200` 返回 tracekit NDJSON 尾部（`lines` 或 `limit`，
+  `1..5000`；未开启追踪时返回空 `text/plain`），供 nexus-ui / watchtower 聚合。
 
 ## 2. 指标目录
 
@@ -26,6 +34,9 @@ curl -sS http://127.0.0.1:7419/metrics | head
 | `agent_runtime_api_request_duration_seconds` | histogram | `method`、`route` | API 请求耗时（秒） |
 | `agent_runtime_api_errors_total` | counter | `code`、`method`、`route`、`status` | 错误响应数，按统一错误体里的稳定 `error.code` 分类 |
 | `agent_runtime_build_info` | gauge | `version`、`commit` | 当前二进制版本，值恒为 `1` |
+| `agent_runtime_requests_total` | counter | 无 | 全部已完成请求数（I2 汇总） |
+| `agent_runtime_errors_total` | counter | 无 | 全部错误响应数（I2 汇总） |
+| `agent_runtime_latency_ms_p99` | gauge | 无 | 最近 10000 次完成请求的 P99 延迟（毫秒） |
 
 说明：
 
@@ -62,6 +73,18 @@ agent_runtime_api_errors_total{code="invalid_request",method="POST",route="/v1/s
 # HELP agent_runtime_build_info Build version and commit of the running binary.
 # TYPE agent_runtime_build_info gauge
 agent_runtime_build_info{version="0.8.0",commit="abc1234"} 1
+
+# HELP agent_runtime_requests_total Total completed HTTP API requests.
+# TYPE agent_runtime_requests_total counter
+agent_runtime_requests_total 14
+
+# HELP agent_runtime_errors_total Total HTTP API error responses.
+# TYPE agent_runtime_errors_total counter
+agent_runtime_errors_total 2
+
+# HELP agent_runtime_latency_ms_p99 HTTP API request p99 latency in milliseconds over recent requests.
+# TYPE agent_runtime_latency_ms_p99 gauge
+agent_runtime_latency_ms_p99 12.5
 ```
 
 ## 3. Prometheus 抓取
@@ -195,9 +218,10 @@ groups:
 
 - 指标注册表与文本编码：`internal/metrics/metrics.go`
 - API 中间件与 `/metrics` 处理器：`internal/api/metrics.go`
-- 单元测试：`internal/metrics/metrics_test.go`
+- 单元测试：`internal/metrics/metrics_test.go`、`internal/tracing/tail_test.go`
 - HTTP 契约测试：`internal/api/metrics_test.go`（请求计数、直方图、错误码、公开
-  抓取端点、405）
+  抓取端点、405）与 `internal/api/standard_test.go`（I2 healthz/version/metrics/
+  trace tail）
 
 ```bash
 go test ./internal/metrics ./internal/api -count=1
