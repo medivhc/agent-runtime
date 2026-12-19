@@ -261,7 +261,7 @@ ok  github.com/medivhc/agent-runtime/internal/api  5.385s
 | 性能绝对值 | 共享主机、负载波动；P8 已用 5 轮交替 + 中位数降低偏差 | 跨天/跨机器比较时重跑 `bench/regression` |
 | 创建吞吐 | 相对 v0.4.0 下降约 77%，P95 约 49 ms | 若创建是主路径，单独立项优化审计写路径 |
 | 并发幂等 | 现有契约覆盖同 key 不同 body 的 `409`，本轮未专门压测并发同 key 竞态 | 增加并发 idempotency 压测/契约用例 |
-| 长稳 | 未做 24h soak、内存增长、SQLite 文件膨胀观测 | GA 后按运维周期补 soak |
+| 长稳 | P48 新增 `bench/soak` 长稳工具并完成 10s 冒烟（[`benchmarks.md §18`](./benchmarks.md)）；尚未在目标部署做 24h soak、内存增长与 SQLite 膨胀的正式观测 | 上线前按 [`bench/soak/README.md`](../bench/soak/README.md) 跑满 24h 并归档报告 |
 
 ---
 

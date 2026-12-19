@@ -1,11 +1,11 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
 > 2026-12-14（P41）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
-> P41 `p41-perf-bench`
+> P41 `p41-perf-bench`，P48 `p48-par-stability`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
@@ -25,7 +25,8 @@
 > P11 的数据见 §7；P8 的 TTFT 数据保持不变；P18 的 5 轮复测见 §10；
 > P23 的启动/吞吐/取消完整 profile 见 §11；P28 的对照见 §12；P29 的最新 HTTP
 > 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15；
-> P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17。
+> P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17；P48 长稳压测工具与
+> 冒烟见 §18。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1570,7 +1571,53 @@ P37 文档值保留为“低负载窗口”的历史锚点，后续刷新应始�
 `[-2.8%, +30.5%]`、`[-16.5%, +23.2%]`、`[-17.6%, +24.2%]`，区间宽由主机争用
 导致，因此同样只能用于排除“稳定复现的 >10% 变慢”。
 
-## 18. 变更记录
+## 18. P48：长稳压测工具与冒烟（2026-12-19）
+
+> 分支：`p48-par-stability`（基于 `origin/main` `14d5dfd`）
+> 工具：[`bench/soak`](../bench/soak)（复用 [`bench/regression`](../bench/regression) 的 `-mode=soak`）
+
+P48 补齐产品验收中“未做 24h soak、内存增长、SQLite 文件膨胀观测”的工具缺口：
+新增 [`bench/soak/run.sh`](../bench/soak/run.sh)，用真实 `agent-runtime serve`
+进程持续执行“打开 SSE → 提交 turn → 等 `turn.finished`”混合负载，定时采样
+`/proc/<pid>/status` 的 `VmRSS`、`/proc/<pid>/fd` 与 `agent.db`/`-wal`/`-shm`
+大小，结束时调用 `GET /v1/audit/verify`，输出 `soak.json`（逐样本时间序列）和
+`soak-report.md`。发现请求错误、审计链失败或超过可选增长阈值时非零退出。
+
+10 秒冒烟（空闲窗口，`DURATION=10s WORKERS=4 CREATE_EVERY=50`，GA profile 关闭
+每客户端配额；仅验证工具与基线，非 24h 结论）：
+
+| 项目 | 值 |
+|---|---:|
+| 时长 / 样本数 | 10.9 s / 12 |
+| 完成操作 / 吞吐 | 489 ops / 44.75 ops/s（477 turns + 12 sessions） |
+| create P50 / P95 | 0.90 / 1.86 ms |
+| TTFT P50 / P95 | 14.91 / 20.01 ms |
+| turn P50 / P95 | 59.28 / 169.00 ms |
+| RSS 开始 / 结束 / 峰值 | 16.18 / 66.35 / 66.35 MiB |
+| SQLite+WAL+SHM 开始 / 结束 | 0.27 / 25.98 MiB（db 9.79 + WAL 16.13） |
+| 审计链 | `ok=true`，`checked=2411`，`broken_seq=0` |
+| 请求错误 | 0 |
+
+**解读与边界**：10 秒窗口的 `+50.17 MiB` RSS 与 `+25.71 MiB` 磁盘增长包含首轮
+堆扩张和 WAL checkpoint 周期，不能外推为 24h 泄漏率或膨胀率；报告中的 MiB/h
+是观测窗口的线性投影。正式验收需在目标部署规格上跑满 24h 并归档报告，命令、
+阈值与磁盘估算见 [`bench/soak/README.md`](../bench/soak/README.md)。本轮不修改
+运行时实现，也不替代产品验收中的 24h 长稳项。
+
+复现：
+
+```bash
+OUT=/tmp/opencode/p48-soak-10s DURATION=10s bench/soak/run.sh
+sed -n '1,120p' /tmp/opencode/p48-soak-10s/soak-report.md
+```
+
+## 19. 变更记录
+
+- **P48（2026-12-19）**：新增 `bench/soak` 长稳压测入口（复用
+  `bench/regression -mode soak`），采样 RSS / fd / SQLite+WAL+SHM、结束校验审计链、
+  支持可选增长阈值并生成 JSON+Markdown 报告；完成 10s 冒烟（489 ops、0 错误、
+  审计链 `checked=2411` 通过）。新增 `bench/regression/soak_test.go` 覆盖采样汇总、
+  `/proc` 解析、阈值判定与报告渲染；同步产品验收风险表与 GA 检查清单。详见 §18。
 
 - **P41（2026-12-14）**：在 P40 合入点 `828cac2` 上复测冷启动、任务派发与上下文
   装配，对照为 P37 分支 `0d1cf50` 构建的二进制。主 run 40 样本、8 block 交替，

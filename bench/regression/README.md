@@ -41,6 +41,12 @@ bench-regression -bin ./agent-runtime -mode startup -trials 20
 
 # Turn dispatch: POST /turns -> turn.started(status=running)
 bench-regression -bin ./agent-runtime -mode dispatch -trials 20
+
+# Long-run soak: continuous create + SSE turns, periodic RSS/SQLite sampling.
+# Prefer the bench/soak/run.sh wrapper; sees [bench/soak/README.md](../soak/README.md).
+bench-regression -bin ./agent-runtime -mode soak -duration 30s -workers 4 \
+  -cap-mode ga -max-concurrent-sessions 4 -per-client-sessions 0 -per-client-requests 0 \
+  -json-out /tmp/soak.json -markdown-out /tmp/soak-report.md
 ```
 
 `refresh.sh` runs the three P37 latency baselines (cold start, dispatch and
@@ -61,6 +67,7 @@ can add `max_concurrent_sessions`, `max_concurrent_sessions_per_client` and
 | file | purpose |
 |---|---|
 | `main.go` | harness, mock provider, server lifecycle, JSON output |
+| `soak.go` | `-mode soak` workload, `/proc` + SQLite sampling, verdict and Markdown report |
 | `run.sh` | build both revisions and run the interleaved case suite |
 | `refresh.sh` | 20-sample cold-start / dispatch / context refresh (§16) |
 | `merge.py` | merge per-round single-trial JSON into one aggregate |

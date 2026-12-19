@@ -38,6 +38,8 @@
 - [ ] 排队 turn 在 worker 释放后自动继续，最终状态为 `completed`/`failed`
 - [ ] 取消 running + queued turn 不会泄漏 worker、配额槽或 SQLite 锁
 - [ ] 压测：多客户端并发提交，观察无死锁、无重复执行、无事件乱序
+- [ ] 长稳：在目标部署运行 `bench/soak/run.sh` ≥24h，无请求错误、审计链校验
+      通过，内存与 SQLite/WAL 增长样本归档（见 [`bench/soak/README.md`](../bench/soak/README.md)）
 
 ## 4. SSE 断点续传边界
 
