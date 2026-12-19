@@ -9,19 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P57 MCP dynamic catalog refresh: JSON-RPC notifications are now delivered to a
-  client handler, and each MCP server's registry entries are owned by a `Catalog`
-  that listens for `notifications/tools/list_changed`,
-  `notifications/resources/list_changed` and `notifications/prompts/list_changed`.
-  Bursts are coalesced, refreshes run asynchronously under the configured request
-  timeout, and `serve`/`run` atomically swap that server's remote tools plus
-  resource/prompt helpers via the new `tools.Registry.Replace` (validated and
-  compiled before mutation). Failed refreshes retain the previous catalog, expose
-  `Catalog.LastError` and report to stderr via the error handler; later successful
-  refreshes recover. `Catalog.Close` detaches notifications, stops the worker and
-  removes only the tools it owns. Added toolkit/catalog/wiring tests covering
-  atomic replacement, refresh success/failure/recovery and cleanup; synced
-  README, config, design docs and CHANGELOG.
+- P57 MCP-prompts acceptance/docs alignment: `examples/acceptance/mock-mcp` now
+  advertises `tools` + `resources` + `prompts`, implementing `prompts/list`
+  (`review` prompt with required `path`/optional `tone` arguments and a `media`
+  prompt) and `prompts/get` (parameter substitution for `review`; text plus
+  `image/png` `iVBORw0KGgo=` and embedded `acceptance://greeting/blob` base64
+  `AAECAw==` content for `media`). The `mcp` mock-provider scenario calls the
+  registered helper tools `mcp_acceptance_list_prompts` and
+  `mcp_acceptance_get_prompt` (review and media), appending `mcp.prompts_list`
+  and `mcp.prompt_get` checks and extending `mcp.audit` to all 6 MCP tools
+  (ping/helpers `ok`, fail `error`). MCP mode grows from 29 to 31 checks; current
+  counts are default 24/24, sandbox 27/27, credential mode 30/30, MCP mode 31/31.
+  Added `TestMCPPromptsDocsAndAcceptance`, synced acceptance/GA/product/benchmark
+  docs and refreshed soak (12/12) plus 20-sample benchmark evidence on `37119e1`
+  (docs/benchmarks.md §28, docs/product-acceptance.md §17). No runtime changes.
 - P56 MCP-resources acceptance/docs alignment: `examples/acceptance/mock-mcp` now
   advertises `tools` + `resources`, implementing `resources/list`,
   `resources/templates/list` and `resources/read` (text `hello resource` plus

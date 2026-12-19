@@ -6,8 +6,10 @@
 //	fail - returns isError=true with text content "remote boom"
 //	resources/list + resources/templates/list - one text/blob resource and template
 //	resources/read - "acceptance://greeting" returns text + base64 blob contents
+//	prompts/list - two prompt templates (review with arguments, media)
+//	prompts/get - renders review text or media/image/embedded-blob messages
 //
-// It advertises both tools and resources capabilities, never contacts the
+// It advertises tools, resources and prompts capabilities, never contacts the
 // network and exits when stdin closes.
 package main
 
@@ -69,6 +71,7 @@ func main() {
 					"capabilities": map[string]any{
 						"tools":     map[string]any{},
 						"resources": map[string]any{},
+						"prompts":   map[string]any{},
 					},
 					"serverInfo": map[string]any{"name": "acceptance-mock-mcp", "version": "1"},
 				})
@@ -188,6 +191,93 @@ func main() {
 						},
 					},
 				})
+			}
+		case "prompts/list":
+			if !isNotification {
+				reply(req.ID, map[string]any{
+					"prompts": []any{
+						map[string]any{
+							"name":        "review",
+							"title":       "Review a file",
+							"description": "Acceptance review prompt",
+							"arguments": []any{
+								map[string]any{"name": "path", "description": "Workspace file path", "required": true},
+								map[string]any{"name": "tone", "description": "Review tone", "required": false},
+							},
+						},
+						map[string]any{
+							"name":        "media",
+							"description": "Acceptance media prompt",
+						},
+					},
+				})
+			}
+		case "prompts/get":
+			if !isNotification {
+				var params struct {
+					Name      string            `json:"name"`
+					Arguments map[string]string `json:"arguments"`
+				}
+				if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+					failRPC(req.ID, -32602, "invalid params: name is required")
+					continue
+				}
+				switch params.Name {
+				case "review":
+					path := strings.TrimSpace(params.Arguments["path"])
+					if path == "" {
+						failRPC(req.ID, -32602, "invalid params: path is required")
+						continue
+					}
+					tone := strings.TrimSpace(params.Arguments["tone"])
+					if tone == "" {
+						tone = "neutral"
+					}
+					reply(req.ID, map[string]any{
+						"description": "Review a file",
+						"messages": []any{
+							map[string]any{
+								"role":    "user",
+								"content": map[string]any{"type": "text", "text": fmt.Sprintf("Please review %s (%s)", path, tone)},
+							},
+							map[string]any{
+								"role":    "assistant",
+								"content": map[string]any{"type": "text", "text": "I will review."},
+							},
+						},
+					})
+				case "media":
+					reply(req.ID, map[string]any{
+						"description": "Media prompt",
+						"messages": []any{
+							map[string]any{
+								"role":    "user",
+								"content": map[string]any{"type": "text", "text": "look"},
+							},
+							map[string]any{
+								"role": "assistant",
+								"content": map[string]any{
+									"type":     "image",
+									"mimeType": "image/png",
+									"data":     "iVBORw0KGgo=",
+								},
+							},
+							map[string]any{
+								"role": "user",
+								"content": map[string]any{
+									"type": "resource",
+									"resource": map[string]any{
+										"uri":      "acceptance://greeting/blob",
+										"mimeType": "application/octet-stream",
+										"blob":     "AAECAw==",
+									},
+								},
+							},
+						},
+					})
+				default:
+					failRPC(req.ID, -32602, fmt.Sprintf("unknown prompt %q", params.Name))
+				}
 			}
 		default:
 			if !isNotification {
