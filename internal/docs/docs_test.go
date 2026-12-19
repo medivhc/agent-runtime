@@ -926,6 +926,85 @@ func TestMCPResourcesDocsAndAcceptance(t *testing.T) {
 	}
 }
 
+// TestMCPPromptsDocsAndAcceptance keeps the P56 stdio MCP prompts capability
+// wired into the black-box acceptance matrix (fixture prompts methods +
+// helper tools + client checks/audit) and the acceptance/benchmark docs in
+// lock-step.
+func TestMCPPromptsDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	mockMCP := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-mcp", "main.go"))
+	for _, want := range []string{
+		`"prompts"`, "prompts/list", "prompts/get", `"review"`, `"media"`,
+		`"path"`, `"tone"`, "Please review", "I will review.",
+		"image/png", "iVBORw0KGgo=", "acceptance://greeting/blob", "AAECAw==",
+		"unknown prompt",
+	} {
+		if !strings.Contains(mockMCP, want) {
+			t.Errorf("examples/acceptance/mock-mcp/main.go missing prompts marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{
+		"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+		"call_mcp_list_prompts", "call_mcp_get_prompt_review",
+		"call_mcp_get_prompt_media", "prompts/list 与 get_prompt",
+	} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go missing MCP prompts scenario marker %s", want)
+		}
+	}
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"mcp.prompts_list", "mcp.prompt_get",
+		"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+		"call_mcp_list_prompts", "call_mcp_get_prompt_review",
+		"call_mcp_get_prompt_media", "Acceptance review prompt",
+		"Acceptance media prompt", "Please review hello.txt (brief)",
+		"[image image/png, base64 length 12]",
+		"[binary resource acceptance://greeting/blob (application/octet-stream), base64 length 8]",
+		"6 MCP tools",
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go missing MCP prompts marker %s", want)
+		}
+	}
+
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"P57", "31 项", "mcp.prompts_list", "mcp.prompt_get",
+			"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+			"Please review hello.txt (brief)", "image/png",
+			"iVBORw0KGgo=", "AAECAw==", "review", "media",
+		},
+		"docs/product-acceptance.md": {
+			"P57", "mcp.prompts_list", "mcp.prompt_get", "31/31",
+			"prompts/list", "prompts/get", "mcp_acceptance_list_prompts",
+			"mcp_acceptance_get_prompt", "image/png", "iVBORw0KGgo=", "AAECAw==",
+		},
+		"docs/ga-checklist.md": {
+			"mcp.prompts_list", "mcp.prompt_get", "31 项",
+			"mcp_<server>_list_prompts", "mcp_<server>_get_prompt", "29 项",
+		},
+		"docs/benchmarks.md": {
+			"P57", "mcp.prompts_list", "mcp.prompt_get", "31/31",
+			"§28", "prompts/list", "prompts/get", "image/png",
+		},
+		"CHANGELOG.md": {
+			"P57", "mcp.prompts_list", "mcp.prompt_get", "31/31",
+			"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
+			"prompts/list", "prompts/get", "iVBORw0KGgo=", "AAECAw==",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document MCP prompts acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of

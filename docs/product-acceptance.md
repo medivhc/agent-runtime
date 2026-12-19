@@ -614,3 +614,46 @@ resources 辅助工具 `mcp_acceptance_list_resources` 与
 校验与 README/GA/产品验收/基准/变更记录中的 P56 证据标记。本轮验收运行使用独立
 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace 段的干扰。完整基准/soak 数据与负载窗口
 见 [`docs/benchmarks.md`](./benchmarks.md) §27。
+
+## 17. P57 MCP stdio prompts 验收矩阵（2026-12-19）
+
+> 分支：`p57-par-acceptance`（基于 `origin/main` `37119e1`，已含 P56 MCP stdio prompts
+> 能力与辅助工具）· 范围：把 P56 MCP prompts 验收同步进黑盒验收矩阵，补验收用例、
+> 文档一致性测试与基准/soak 证据；不修改运行时。
+
+`examples/acceptance/mock-mcp` fixture 现声明 `tools` + `resources` + `prompts` 三能力，
+在原有 resources 方法之外实现 `prompts/list`（返回 `review` 与 `media` 两个模板，
+`review` 带 `path` 必填、`tone` 可选参数）与 `prompts/get`（`review` 按参数渲染文本、
+`media` 渲染文本 + `image/png` 图片 + 嵌入二进制资源）。`mcp` mock 场景在原有 5 个
+工具调用之后依次调用运行时注册的 prompts 辅助工具 `mcp_acceptance_list_prompts` 与
+`mcp_acceptance_get_prompt`（`review` 带 `{"path":"hello.txt","tone":"brief"}`，`media`
+带 `{"name":"media"}`）；在线阶段仍以 `SIGTERM` 停止 `serve` 后执行离线 `gc` 阶段。
+新增 2 项检查（MCP 模式由 29 项增至 31 项）：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `mcp.prompts_list` | `mcp_acceptance_list_prompts` 调用分页 `prompts/list`，返回 JSON 含 `review`（description=`Acceptance review prompt`，参数 `path` 必填、`tone` 非必填）与 `media`（description=`Acceptance media prompt`） |
+| `mcp.prompt_get` | `mcp_acceptance_get_prompt` 调用 `prompts/get`：`review` 渲染 `user: Please review hello.txt (brief)` + `assistant: I will review.`；`media` 渲染 `user: look`、`assistant: [image image/png, base64 length 12]` 与 `user: [binary resource acceptance://greeting/blob (application/octet-stream), base64 length 8]` + `AAECAw==` |
+
+`mcp.audit` 同步扩展为检查 6 个 MCP 工具（ping、fail、list/read resources、
+list/get prompts）的 `tool.start`（ok）与 `tool.finish`（ping/helpers=`ok`、
+fail=`error`）。当前验收计数：默认 `make acceptance` **PASS（24/24 checks）**，沙箱
+`ACCEPTANCE_SANDBOX=1` **PASS（27/27 checks）**，凭据代理 `ACCEPTANCE_CREDENTIALS=1`
+**PASS（30/30 checks）**，MCP 模式 `ACCEPTANCE_MCP=1` **PASS（31/31 checks）**；四种
+模式都包含 5 项离线 `gc` 检查。本轮在 `37119e1` 上串行执行（无同机自建并发任务；
+共享开发机负载约 8.6–8.8）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 ACCEPTANCE_OUT=/tmp/opencode/p57-acceptance-mcp ACCEPTANCE_AGENT_PORT=20519 ACCEPTANCE_MOCK_PORT=20520 bash examples/acceptance/run.sh` | **PASS（31/31 checks）** | 7 项 `mcp.*` 全过（prompts 2 模板 / review 参数替换 / media 图片 `iVBORw0KGgo=` + 嵌入 `AAECAw==`、6 工具审计）；SSE 重放 3 条（ids 20..22）；`gc` 级联 turns=1 messages=18 tool_calls=0 provider_calls=9，audit 33→35、1 条 lease 保留、hash chain 35 条通过 |
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p57-acceptance-default`（端口 20619/20620） | **PASS（24/24 checks）** | 5 项 `gc.*`；`gc` 级联 messages=4/provider_calls=2，audit 19→21、hash chain 21 条通过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1`（端口 20719/20720） | **PASS（27/27 checks）** | 沙箱 allow/deny/audit + 5 项 `gc.*`；级联 messages=8/provider_calls=4，audit 23→25、hash chain 25 条通过 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1`（端口 20819/20820，vault/target 20821/20822） | **PASS（30/30 checks）** | 6 项凭据检查 + 5 项 `gc.*`；2 条真实 lease 保留，audit 34→36、hash chain 36 条通过 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p57-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions（16.1 turns/s，p50 56.6 ms / p95 554.0 ms）；`standard_endpoints` PASS；RSS 22.3→51.9 MiB（增长 29.6 MiB），WAL max 16.1 MiB，health 9/0，audit `ok=true`，SIGTERM 101.5 ms；`load_avg` 8.76/6.15/4.39 → 8.70/6.18/4.41（高负载窗口记录） |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p57-refresh bench/regression/refresh.sh` | **完成（20 样本）** | `cold_start 90.150 ms`、`dispatch 1.077 ms`、`context_assembly 0.800 ms`；load startup 8.70/6.18/4.41、dispatch 8.56/6.19/4.42，仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`internal/docs` 新增 `TestMCPPromptsDocsAndAcceptance`，锁定 fixture 的 `prompts/list`
+与 `prompts/get`、mock 场景、客户端 `mcp.prompts_list`/`mcp.prompt_get` 检查、审计 6
+工具校验与 README/GA/产品验收/基准/变更记录中的 P57 证据标记。本轮验收运行使用独立
+`AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace 段的干扰。完整基准/soak 数据与负载窗口
+见 [`docs/benchmarks.md`](./benchmarks.md) §28。

@@ -725,6 +725,73 @@ func run(opts options) (*report, error) {
 				errors.New("read_resource result missing rendered text content or binary blob marker/base64 payload"), readRaw)
 		}
 		ok("mcp.resource_read", "mcp_acceptance_read_resource rendered text content and base64 blob marker")
+
+		promptsRaw := toolContent["call_mcp_list_prompts"]
+		if promptsRaw == "" {
+			return fail("mcp.prompts_list", errors.New("missing mcp_acceptance_list_prompts tool result"), "")
+		}
+		var promptListing struct {
+			Prompts []struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+				Arguments   []struct {
+					Name     string `json:"name"`
+					Required bool   `json:"required"`
+				} `json:"arguments"`
+			} `json:"prompts"`
+		}
+		if err := json.Unmarshal([]byte(promptsRaw), &promptListing); err != nil {
+			return fail("mcp.prompts_list", fmt.Errorf("decode list_prompts result: %w", err), promptsRaw)
+		}
+		reviewFound := false
+		mediaFound := false
+		for _, p := range promptListing.Prompts {
+			switch p.Name {
+			case "review":
+				hasPath, hasTone := false, false
+				for _, arg := range p.Arguments {
+					if arg.Name == "path" && arg.Required {
+						hasPath = true
+					}
+					if arg.Name == "tone" && !arg.Required {
+						hasTone = true
+					}
+				}
+				reviewFound = hasPath && hasTone && p.Description == "Acceptance review prompt"
+			case "media":
+				mediaFound = p.Description == "Acceptance media prompt"
+			}
+		}
+		if !reviewFound || !mediaFound {
+			return fail("mcp.prompts_list",
+				fmt.Errorf("list_prompts review=%t media=%t, want both from fixture", reviewFound, mediaFound), promptsRaw)
+		}
+		ok("mcp.prompts_list", fmt.Sprintf("mcp_acceptance_list_prompts returned %d prompt(s) with review arguments + media", len(promptListing.Prompts)))
+
+		reviewRaw := toolContent["call_mcp_get_prompt_review"]
+		if reviewRaw == "" {
+			return fail("mcp.prompt_get", errors.New("missing mcp_acceptance_get_prompt review result"), "")
+		}
+		wantReview := "user: Please review hello.txt (brief)\n\nassistant: I will review."
+		if strings.TrimSpace(reviewRaw) != wantReview {
+			return fail("mcp.prompt_get",
+				fmt.Errorf("get_prompt review result = %q, want %q", strings.TrimSpace(reviewRaw), wantReview), reviewRaw)
+		}
+		mediaRaw := toolContent["call_mcp_get_prompt_media"]
+		if mediaRaw == "" {
+			return fail("mcp.prompt_get", errors.New("missing mcp_acceptance_get_prompt media result"), "")
+		}
+		for _, wantPart := range []string{
+			"user: look",
+			"assistant: [image image/png, base64 length 12]",
+			"user: [binary resource acceptance://greeting/blob (application/octet-stream), base64 length 8]\nAAECAw==",
+		} {
+			if !strings.Contains(mediaRaw, wantPart) {
+				return fail("mcp.prompt_get",
+					fmt.Errorf("get_prompt media result missing %q", wantPart), mediaRaw)
+			}
+		}
+		ok("mcp.prompt_get", "mcp_acceptance_get_prompt rendered review args and media image/embedded resource markers")
 	}
 
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
@@ -789,7 +856,8 @@ func run(opts options) (*report, error) {
 			}
 			switch ev.Target {
 			case "mcp_acceptance_ping", "mcp_acceptance_fail",
-				"mcp_acceptance_list_resources", "mcp_acceptance_read_resource":
+				"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
+				"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt":
 			default:
 				continue
 			}
@@ -802,9 +870,11 @@ func run(opts options) (*report, error) {
 				finish[ev.Target] = ev.Outcome
 			}
 		}
+		// P56 audited 4 MCP tools; P57 adds the two prompt helpers (6 MCP tools).
 		names := []string{
 			"mcp_acceptance_ping", "mcp_acceptance_fail",
 			"mcp_acceptance_list_resources", "mcp_acceptance_read_resource",
+			"mcp_acceptance_list_prompts", "mcp_acceptance_get_prompt",
 		}
 		for _, name := range names {
 			if !startOK[name] {
@@ -816,6 +886,8 @@ func run(opts options) (*report, error) {
 			"mcp_acceptance_fail":           "error",
 			"mcp_acceptance_list_resources": "ok",
 			"mcp_acceptance_read_resource":  "ok",
+			"mcp_acceptance_list_prompts":   "ok",
+			"mcp_acceptance_get_prompt":     "ok",
 		}
 		for _, name := range names {
 			if finish[name] != wantOutcome[name] {
@@ -823,7 +895,7 @@ func run(opts options) (*report, error) {
 					fmt.Errorf("tool.finish outcome for %s = %q, want %s", name, finish[name], wantOutcome[name]), "")
 			}
 		}
-		ok("mcp.audit", "tool.start/tool.finish recorded for 4 MCP tools; outcomes ping/helpers=ok fail=error")
+		ok("mcp.audit", "tool.start/tool.finish recorded for 6 MCP tools; outcomes ping/helpers=ok fail=error")
 	}
 
 	if opts.credential {

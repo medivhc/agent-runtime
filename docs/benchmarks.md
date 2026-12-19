@@ -1,14 +1,15 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56 / P57）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56 / P57）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
 > P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`，
 > P52 `p52-par-bench-soak` / `p52-par-acceptance`，P53 `p53-par-acceptance`，
-> P54 `p54-par-acceptance`，P55 `p55-par-acceptance`，P56 `p56-par-acceptance`
+> P54 `p54-par-acceptance`，P55 `p55-par-acceptance`，P56 `p56-par-acceptance`，
+> P57 `p57-par-acceptance`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
@@ -17,7 +18,7 @@
 > P52 被测 `6f2202d`（P51 合入点）；P52 验收/文档对 `1e15b63`（P51 加固 + P52 二轮合入点）；
 > P53 凭据代理验收对 `81b27bd`；P54 数据保留/`gc` 验收对 `051c2fc`（P53 合入点）；
 > P55 MCP 适配器验收对 `c8a8f46`（P54 合入点）；P56 MCP resources 验收对 `915065c`
-> （P55 合入点）
+> （P55 合入点）；P57 MCP prompts 验收对 `37119e1`（P56 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
@@ -36,8 +37,8 @@
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
 > 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21；P52 基准与
 > soak 二轮复测见 §22；P52 I2 加固验收、P53 凭据代理验收、P54 数据保留/`gc`
-> 验收、P55 MCP 适配器验收、P56 MCP resources 验收与各轮基准刷新见
-> §23/§24/§25/§26/§27。
+> 验收、P55 MCP 适配器验收、P56 MCP resources 验收、P57 MCP prompts 验收与各轮
+> 基准刷新见 §23/§24/§25/§26/§27/§28。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -2064,8 +2065,66 @@ provider 走 `mcp` 场景依次执行 `write_file`、`mcp_acceptance_ping`
 [`docs/product-acceptance.md`](./product-acceptance.md) §16 与
 [`docs/config.md`](./config.md) §2.6。
 
-## 28. 变更记录
+## 28. P57：MCP stdio prompts 验收与最新 main 基准/soak 同步（2026-12-19）
 
+> 分支：`p57-par-acceptance` · 基线：`origin/main` `37119e1`（含 P56 MCP stdio
+> prompts 能力与辅助工具）· 范围：把 MCP prompts 同步进黑盒验收矩阵，补验收用例、
+> 文档一致性测试并串行刷新验收/soak/基准证据，不修改运行时。
+
+`examples/acceptance/mock-mcp` 现声明 `tools` + `resources` + `prompts` 三能力，实现
+`prompts/list`（`review` 带 `path`/`tone` 参数，`media` 无参数）与 `prompts/get`
+（`review` 参数替换渲染文本，`media` 渲染文本 + `image/png` 图片 + 嵌入二进制资源）。
+`mcp` mock 场景在 resources 之后调用 `mcp_acceptance_list_prompts` 与
+`mcp_acceptance_get_prompt`（`review`/`media`）。新增 2 项检查：
+
+- `mcp.prompts_list`：辅助工具调用分页 `prompts/list`，返回含 `review`（`path` 必填、
+  `tone` 可选）与 `media` 的 JSON；
+- `mcp.prompt_get`：辅助工具调用 `prompts/get`，`review` 渲染
+  `user: Please review hello.txt (brief)` + `assistant: I will review.`，`media`
+  渲染 `[image image/png, base64 length 12]` 与嵌入
+  `acceptance://greeting/blob` 的 `[binary resource ...]` + `AAECAw==`。
+
+`mcp.audit` 同步覆盖 6 个 MCP 工具（ping、fail、list/read resources、
+list/get prompts；ping/helpers=`ok`、fail=`error`）。当前验收计数：默认 **24/24**、
+沙箱 **27/27**、凭据代理 **30/30**、MCP 模式 **31/31**（四种模式均含 5 项 `gc.*`）。
+本轮在 `37119e1` 上串行执行（无同机自建并发任务；共享开发机负载约 8.6–8.8，
+绝对值仅作有界窗口记录，不替代低负载同窗口 A/B 回归判定）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 bash examples/acceptance/run.sh`（端口 20519/20520） | **PASS 31/31**；7 项 `mcp.*` 全过；`gc` 级联 messages=18/provider_calls=9，audit 33→35、hash chain 35 条 ok |
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 20619/20620） | **PASS 24/24**；`gc` 级联 messages=4/provider_calls=2，audit 19→21 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 20719/20720） | **PASS 27/27**；`gc` 级联 messages=8/provider_calls=4，audit 23→25 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 20819/20820，vault/target 20821/20822） | **PASS 30/30**；2 条真实 lease 保留，audit 34→36、hash chain 36 条 ok |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p57-soak make soak` | **PASS 12/12**；60 turns / 12 sessions（16.1 turns/s，p50 56.6 ms / p95 554.0 ms）；`standard_endpoints` PASS；RSS 22.3→51.9 MiB（增长 29.6 MiB），WAL max 16.1 MiB，health 9/0，audit `ok=true`，SIGTERM 101.5 ms；`load_avg` 8.76/6.15/4.39 → 8.70/6.18/4.41 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p57-refresh bench/regression/refresh.sh` | **完成 20 样本**；`cold_start 90.150 ms`、`dispatch 1.077 ms`、`context_assembly 0.800 ms`；`load_avg` startup 8.70/6.18/4.41、dispatch 8.56/6.19/4.42 |
+
+本轮基准刷新结果（共享主机负载约 8.6–8.8，`cold_start` 单次 max 112.141 ms，min
+46.444 ms；绝对值不替代低负载同窗口 A/B 回归判定）：
+
+| 指标 | P57 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 90.150 ms | 46.444 | 112.141 | 20 |
+| `dispatch` | 1.077 ms | 1.003 | 1.838 | 20 |
+| `context_assembly` | 0.800 ms | 0.741 | 1.114 | 20 |
+
+本轮验收运行使用独立 `AGENT_TRACE_DIR`；MCP fixture 进程由 `serve` 启动/退出时清理，
+不进入 TTFT/流式吞吐主基准，其正确性由上述黑盒验收与 `internal/mcp`、
+`cmd/agent-runtime/mcp_test.go` 覆盖。完整验收矩阵与 MCP prompts 说明见
+[`docs/product-acceptance.md`](./product-acceptance.md) §17 与
+[`docs/config.md`](./config.md) §2.6。
+
+## 29. 变更记录
+
+- **P57 验收/文档（2026-12-19）**：在 `37119e1` 上把 P56 MCP stdio prompts 能力
+  同步进 `examples/acceptance`（fixture 增加 `prompts/list`/`prompts/get`，
+  `mcp` 场景调用 `mcp_acceptance_list_prompts` 与 `mcp_acceptance_get_prompt`，
+  新增 `mcp.prompts_list`、`mcp.prompt_get` 检查并扩展 `mcp.audit` 到 6 个工具，
+  MCP 模式 31/31、默认 24/24、沙箱 27/27、凭据代理 30/30），并新增
+  `TestMCPPromptsDocsAndAcceptance`；串行复跑验收、`make soak`（12/12）与 20 样本
+  `refresh.sh`（`cold_start 90.150 ms`、`dispatch 1.077 ms`、
+  `context_assembly 0.800 ms`，load 约 8.6–8.8），记录于本节与
+  `docs/product-acceptance.md` §17；不修改运行时。
 - **P56 验收/文档（2026-12-19）**：在 `915065c` 上把 P55 MCP stdio resources 能力
   同步进 `examples/acceptance`（fixture 增加 `resources/list`/`templates/list`/`read`，
   `mcp` 场景调用 `mcp_acceptance_list_resources` 与 `mcp_acceptance_read_resource`，

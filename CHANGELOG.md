@@ -9,6 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P57 MCP-prompts acceptance/docs alignment: `examples/acceptance/mock-mcp` now
+  advertises `tools` + `resources` + `prompts`, implementing `prompts/list`
+  (`review` prompt with required `path`/optional `tone` arguments and a `media`
+  prompt) and `prompts/get` (parameter substitution for `review`; text plus
+  `image/png` `iVBORw0KGgo=` and embedded `acceptance://greeting/blob` base64
+  `AAECAw==` content for `media`). The `mcp` mock-provider scenario calls the
+  registered helper tools `mcp_acceptance_list_prompts` and
+  `mcp_acceptance_get_prompt` (review and media), appending `mcp.prompts_list`
+  and `mcp.prompt_get` checks and extending `mcp.audit` to all 6 MCP tools
+  (ping/helpers `ok`, fail `error`). MCP mode grows from 29 to 31 checks; current
+  counts are default 24/24, sandbox 27/27, credential mode 30/30, MCP mode 31/31.
+  Added `TestMCPPromptsDocsAndAcceptance`, synced acceptance/GA/product/benchmark
+  docs and refreshed soak (12/12) plus 20-sample benchmark evidence on `37119e1`
+  (docs/benchmarks.md §28, docs/product-acceptance.md §17). No runtime changes.
 - P56 MCP-resources acceptance/docs alignment: `examples/acceptance/mock-mcp` now
   advertises `tools` + `resources`, implementing `resources/list`,
   `resources/templates/list` and `resources/read` (text `hello resource` plus
