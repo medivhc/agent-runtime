@@ -362,3 +362,35 @@ P50 只扩展 `bench/regression` 的 JSON 元数据（`finished_at`、`load_avg_
 `load_avg_end`）并补全基准/脚本文档与一致性测试，未修改运行时。本轮 20 样本
 `refresh.sh` 的负载均值约 17/8/4.7，仅用于验证元数据与脚本，不作为回归判定；
 正式性能复测需在较低负载窗口重跑并引用 JSON 中记录的 `load_avg_*`。
+
+## 10. P51 I2 标准接口验收与基准/长稳对齐（2026-12-19）
+
+> 分支：`p51-par-docs-acceptance`（基于 `origin/main` `875eb16`）
+> 范围：验收客户端覆盖 I2 公开标准接口、soak 增加标准接口检查与负载上下文、
+> 基准/长稳/验收文档与一致性测试对齐；不修改运行时。
+
+P50 合入的 I2 公开接口（无需 Bearer token：`GET /healthz`、`GET /version`、
+`GET /metrics?format=json`、`GET /api/trace/tail?lines=N`）在 P51 进入黑盒验收和
+有界长稳：`examples/acceptance` 新增 4 项检查，默认验收从 12 项变为 16 项，沙箱
+验收从 15 项变为 19 项；`bench/soak` 结束时校验上述 4 个公开端点（`standard_endpoints`
+检查），并在 JSON 报告顶层记录 Linux `/proc/loadavg` 的 `load_avg_start` /
+`load_avg_end`，与 `bench/regression` 的共享主机负载上下文口径一致。
+
+本轮在 `875eb16` 上串行复跑（无同机自建并发任务；共享开发机仍有其他 worker 负载
+约 3.4–4.0）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 安装 / 版本 / 诊断 | `make quickstart` | **PASS** | schema v3，token `0600` |
+| HTTP + SSE + 审计 + I2 标准接口 | `make acceptance` | **PASS（16/16 checks）** | `out/acceptance/acceptance-report.json`；新增 `standard.healthz` / `standard.version` / `standard.metrics` / `standard.trace_tail` 全过，SSE 重放 3 条事件（ids 6..8） |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 make acceptance` | **PASS（19/19 checks）** | 沙箱三项 + 4 项 I2 标准接口检查通过 |
+| 多客户端 / 配额 / 令牌轮换 / 发布演示 | `make release-demo` | **PASS（18 checks）**，`expected output: MATCH` | `out/release-demo/release-demo.json` |
+| 有界默认长稳 | `SOAK_OUT=/tmp/opencode/p51-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions，RSS 43.5→47.1 MiB（增长 3.6 MiB），WAL max 16.1 MiB，`load_avg_start/end=[4.01,3.46,2.89]`，`standard_endpoints` PASS，SIGTERM 116.8 ms |
+| 回归集成长稳冒烟 | `OUT=/tmp/opencode/p51-regression-soak DURATION=8s WORKERS=4 bench/soak/run.sh` | **PASS** | 8.6 s / 10 样本，423 turns + 12 sessions，0 错误，audit `checked=2139`，`load_avg_start=[3.63,3.40,2.88]` → `end=[3.47,3.37,2.87]` |
+| 基准上下文复测 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p51-refresh bench/regression/refresh.sh` | 已复测（shared-host 负载约 3.4–3.5） | `cold_start 50.402 ms` / `dispatch 1.080 ms` / `context_assembly 0.789 ms`（20 样本中位数，仅验证工具与上下文记录，不作低负载回归判定） |
+
+`internal/docs` 新增 `TestStandardInterfacesDocsAndAcceptance`，校验公开 I2 端点同时
+出现在 `docs/API.md`、`docs/observability.md`、验收客户端/Runbook 与 soak 文档中；
+`TestBenchmarkDocsMatchFlagsAndEnv` 同时检查 `bench/soak/README.md` 记录
+`load_avg_start` / `load_avg_end`。完整基准数据见
+[`docs/benchmarks.md`](./benchmarks.md) §21。

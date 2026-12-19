@@ -183,8 +183,11 @@ PROCESS_STOP_KEEP=1 bash scripts/process-stop-smoke.sh
 有界长稳冒烟：在临时目录构建二进制，用确定性本地 OpenAI SSE mock 启动真实
 `agent-runtime serve`，通过公开 HTTP API 并发跑会话与 turn（默认带 `write_file`
 工具），周期采样进程 RSS（`/proc/<pid>/statm`，Linux）、SQLite DB/WAL/SHM 大小与
-`/v1/healthz`，结束后校验工具产物、`GET /v1/audit/verify`、SIGTERM 优雅退出，并写出
-JSON + Markdown 报告。
+`/v1/healthz`，结束后校验工具产物、I2 公开标准接口（`/healthz`、`/version`、
+`/metrics?format=json`、`/api/trace/tail`，对应 `standard_endpoints` 检查）、
+`GET /v1/audit/verify`、SIGTERM
+优雅退出，并写出 JSON + Markdown 报告；JSON 在 `/proc/loadavg` 可读时记录
+`load_avg_start`/`load_avg_end`。
 
 ```bash
 # 默认：60 turns、2 workers，报告写到 out/soak/soak-report.{json,md}

@@ -109,7 +109,10 @@ hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙�
 ```
 
 默认（沙箱关闭）运行是同一套 SSE/审计路径的 12 项检查，额外断言只有沙箱三项不执行；
-两次运行都返回 `Result: PASSED`。
+两次运行都返回 `Result: PASSED`。P51 为默认和沙箱验收各增加 4 项 I2 标准接口检查
+（`standard.healthz`、`standard.version`、`standard.metrics`、
+`standard.trace_tail`），因此当前默认运行是 16 项、沙箱运行是 19 项；本节 §4 的
+15/15 是 P11 时的历史快照。
 
 ## 5. 覆盖边界
 

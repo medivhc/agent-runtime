@@ -1,12 +1,12 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
-> P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`
+> P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
@@ -28,7 +28,7 @@
 > 对照见 §13；P29b 的 store/tools 微基准见 §14；P32 的 P30 基线复测见 §15；
 > P37 的冷启动/派发/上下文刷新见 §16；P41 的复测见 §17；P48 长稳压测工具与
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
-> 基准刷新见 §20。
+> 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1715,7 +1715,60 @@ SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p50-refresh bench/regression/refresh.sh
 `refresh.sh`，并以 JSON 中的 `load_avg_*` 记录当时的窗口条件；不要用本节高负载
 下的绝对值与 §16/§17 直接比较。
 
-## 21. 变更记录
+## 21. P51：I2 标准接口验收、soak 负载上下文与基准复测（2026-12-19）
+
+> 分支：`p51-par-docs-acceptance` · 基线：`origin/main` `875eb16`
+> 范围：验收客户端、soak harness、文档与一致性测试；不修改运行时。
+
+P51 把 P50 合入的公开 I2 标准接口纳入黑盒验收与长稳，并让 standalone soak 报告
+补齐与 `bench/regression` 相同的共享主机负载上下文：
+
+- `examples/acceptance` 无 Bearer token 校验 `GET /healthz`、`GET /version`、
+  `GET /metrics?format=json`、`GET /api/trace/tail?lines=5`，新增
+  `standard.healthz` / `standard.version` / `standard.metrics` /
+  `standard.trace_tail` 4 项检查（默认 16/16，沙箱 19/19）；
+- `bench/soak` 结束时执行同类 4 端点校验，报告 `checks` 增加
+  `standard_endpoints`（默认有界运行 12/12），JSON 顶层与 Markdown 报告记录
+  Linux `/proc/loadavg` 的 `load_avg_start` / `load_avg_end`；解析逻辑由
+  [`bench/soak/loadavg_test.go`](../bench/soak/loadavg_test.go) 覆盖；
+- `internal/docs` 新增 `TestStandardInterfacesDocsAndAcceptance`，并扩展
+  `TestBenchmarkDocsMatchFlagsAndEnv` 检查 `bench/soak/README.md` 的负载上下文字段。
+
+本轮在 `875eb16` 上串行复跑（无同机自建并发任务；共享开发机 load average 约
+3.4–4.0，绝对值只作工具/文档对齐证据）：
+
+```bash
+SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p51-refresh bench/regression/refresh.sh
+```
+
+本轮基准 JSON 记录 `load_avg_start=[3.47, 3.37, 2.87]`、
+`load_avg_end=[3.51, 3.38, 2.88]`：
+
+| 指标 | P51 本轮 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 50.402 ms | 45.925 | 1779.586 | 20 |
+| `dispatch` | 1.080 ms | 1.013 | 1.789 | 20 |
+| `context_assembly` | 0.789 ms | 0.739 | 1.159 | 20 |
+
+同轮长稳与验收：`make acceptance` PASS 16/16（沙箱 19/19），`make soak`
+PASS 12/12（60 turns / 12 sessions，`load_avg=[4.01, 3.46, 2.89]`，
+`standard_endpoints` PASS），`bench/soak/run.sh` 8s 冒烟 PASS（423 turns +
+12 sessions，0 错误，audit `checked=2139`，`load_avg` 3.63/3.40/2.88 →
+3.47/3.37/2.87）。正式性能比较仍需在较低负载窗口重跑 `bench/regression/run.sh`，
+并以 JSON 的 `load_avg_*` 记录窗口条件；不要用本节共享主机绝对值替代 §16/§17 的
+回归判定。
+
+## 22. 变更记录
+
+- **P51（2026-12-19）**：把 I2 公开标准接口（`/healthz`、`/version`、
+  `/metrics?format=json`、`/api/trace/tail`）纳入 `examples/acceptance`（默认
+  16/16、沙箱 19/19）与 `bench/soak`（`standard_endpoints`，12/12），并给
+  `bench/soak` JSON/Markdown 报告增加 Linux `/proc/loadavg` 的
+  `load_avg_start`/`load_avg_end`；新增 `TestStandardInterfacesDocsAndAcceptance`
+  并扩展基准文档一致性测试。在 `875eb16` 上复跑 `make quickstart`、
+  `make acceptance`（16/16、沙箱 19/19）、`make release-demo`（18/18 MATCH）、
+  `make soak`（12/12）、8s `bench/soak/run.sh` 与 20 样本 `refresh.sh`（负载上下文
+  见 §21）；不修改运行时。
 
 - **P50（2026-12-19）**：给 `bench/regression` 聚合 JSON 增加 `finished_at` 与
   Linux `load_avg_start` / `load_avg_end` 元数据（`bench/regression/loadavg_test.go`
