@@ -139,10 +139,22 @@ func run(opts options) (*report, error) {
 	ok("version", fmt.Sprintf("%s (%s) schema v%d",
 		rep.Version.Version, rep.Version.Commit, rep.Version.SchemaVersion))
 
-	// P51: exercise the public I2 standard interfaces without a bearer token.
+	// P51/P52: exercise the public I2 standard interfaces without a bearer token,
+	// including the hardened headers, 405 semantics, metrics aliases and trace
+	// tail input validation contracts.
 	var stdHealth map[string]any
-	if err := c.publicGetJSON(ctx, "/healthz", &stdHealth); err != nil {
+	status, hdr, body, err := c.publicGet(ctx, "/healthz")
+	if err != nil {
 		return fail("standard.healthz", err, "")
+	}
+	if status != http.StatusOK {
+		return fail("standard.healthz", fmt.Errorf("status = %d, want 200", status), string(body))
+	}
+	if err := checkStandardHeaders(hdr); err != nil {
+		return fail("standard.healthz", err, string(body))
+	}
+	if err := json.Unmarshal(body, &stdHealth); err != nil {
+		return fail("standard.healthz", fmt.Errorf("decode body: %w", err), string(body))
 	}
 	if len(stdHealth) != 4 {
 		return fail("standard.healthz", fmt.Errorf("keys = %v, want exactly ok/status/uptime/version", stdHealth), "")
@@ -156,22 +168,45 @@ func run(opts options) (*report, error) {
 	if stdHealth["version"] != rep.Version.Version {
 		return fail("standard.healthz", fmt.Errorf("version = %v, want %s", stdHealth["version"], rep.Version.Version), "")
 	}
-	ok("standard.healthz", "GET /healthz (no auth) returned standard fields")
+	ok("standard.healthz", "GET /healthz (no auth) returned standard fields + no-store/nosniff")
 
 	var stdVersion struct {
 		Version string `json:"version"`
 	}
-	if err := c.publicGetJSON(ctx, "/version", &stdVersion); err != nil {
+	status, hdr, body, err = c.publicGet(ctx, "/version")
+	if err != nil {
 		return fail("standard.version", err, "")
+	}
+	if status != http.StatusOK {
+		return fail("standard.version", fmt.Errorf("status = %d, want 200", status), string(body))
+	}
+	if err := checkStandardHeaders(hdr); err != nil {
+		return fail("standard.version", err, string(body))
+	}
+	if err := json.Unmarshal(body, &stdVersion); err != nil {
+		return fail("standard.version", fmt.Errorf("decode body: %w", err), string(body))
 	}
 	if stdVersion.Version != rep.Version.Version {
 		return fail("standard.version", fmt.Errorf("version = %q, want %s", stdVersion.Version, rep.Version.Version), "")
 	}
-	ok("standard.version", fmt.Sprintf("GET /version (no auth) returned %s", stdVersion.Version))
+	ok("standard.version", fmt.Sprintf("GET /version (no auth) returned %s + no-store/nosniff", stdVersion.Version))
 
 	var stdMetrics map[string]any
-	if err := c.publicGetJSON(ctx, "/metrics?format=json", &stdMetrics); err != nil {
+	status, hdr, body, err = c.publicGet(ctx, "/metrics?format=json")
+	if err != nil {
 		return fail("standard.metrics", err, "")
+	}
+	if status != http.StatusOK {
+		return fail("standard.metrics", fmt.Errorf("status = %d, want 200", status), string(body))
+	}
+	if err := checkStandardHeaders(hdr); err != nil {
+		return fail("standard.metrics", err, string(body))
+	}
+	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		return fail("standard.metrics", fmt.Errorf("Content-Type = %q, want application/json", ct), string(body))
+	}
+	if err := json.Unmarshal(body, &stdMetrics); err != nil {
+		return fail("standard.metrics", fmt.Errorf("decode body: %w", err), string(body))
 	}
 	for _, field := range []string{"ok", "status", "uptime", "version", "requests_total", "errors_total", "latency_ms_p99"} {
 		if _, present := stdMetrics[field]; !present {
@@ -191,10 +226,137 @@ func run(opts options) (*report, error) {
 	if status != http.StatusOK {
 		return fail("standard.trace_tail", fmt.Errorf("status = %d, want 200", status), string(tailBody))
 	}
+	if err := checkStandardHeaders(hdr); err != nil {
+		return fail("standard.trace_tail", err, string(tailBody))
+	}
 	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
 		return fail("standard.trace_tail", fmt.Errorf("Content-Type = %q, want text/plain", ct), "")
 	}
-	ok("standard.trace_tail", fmt.Sprintf("GET /api/trace/tail?lines=5 (no auth) returned %d bytes", len(tailBody)))
+	tailLines, err := checkNDJSONTail(tailBody, 5)
+	if err != nil {
+		return fail("standard.trace_tail", err, string(tailBody))
+	}
+	ok("standard.trace_tail", fmt.Sprintf("GET /api/trace/tail?lines=5 (no auth) returned %d bytes / %d valid NDJSON lines",
+		len(tailBody), tailLines))
+
+	for _, path := range []string{"/healthz", "/version", "/api/trace/tail", "/metrics"} {
+		status, hdr, body, err := c.publicRequest(ctx, http.MethodPost, path)
+		if err != nil {
+			return fail("standard.methods", err, "")
+		}
+		if status != http.StatusMethodNotAllowed {
+			return fail("standard.methods", fmt.Errorf("POST %s: status = %d, want 405", path, status), string(body))
+		}
+		if err := checkStandardHeaders(hdr); err != nil {
+			return fail("standard.methods", fmt.Errorf("POST %s: %w", path, err), string(body))
+		}
+		if got := hdr.Get("Allow"); got != "GET" {
+			return fail("standard.methods", fmt.Errorf("POST %s: Allow = %q, want GET", path, got), string(body))
+		}
+		if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			return fail("standard.methods", fmt.Errorf("POST %s: Content-Type = %q, want application/json", path, ct), string(body))
+		}
+		if got := errorCode(body); got != "method_not_allowed" {
+			return fail("standard.methods", fmt.Errorf("POST %s: error.code = %q, want method_not_allowed", path, got), string(body))
+		}
+	}
+	ok("standard.methods", "POST /healthz,/version,/api/trace/tail,/metrics -> 405 method_not_allowed, Allow: GET")
+
+	_, _, defaultMetrics, err := c.publicGet(ctx, "/metrics")
+	if err != nil {
+		return fail("standard.metrics_aliases", err, "")
+	}
+	for _, path := range []string{"/metrics?format=prometheus", "/metrics?format=TEXT", "/metrics?format=%20text%20"} {
+		status, hdr, body, err := c.publicGet(ctx, path)
+		if err != nil {
+			return fail("standard.metrics_aliases", err, "")
+		}
+		if status != http.StatusOK {
+			return fail("standard.metrics_aliases", fmt.Errorf("GET %s: status = %d, want 200", path, status), string(body))
+		}
+		if err := checkStandardHeaders(hdr); err != nil {
+			return fail("standard.metrics_aliases", fmt.Errorf("GET %s: %w", path, err), string(body))
+		}
+		if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			return fail("standard.metrics_aliases", fmt.Errorf("GET %s: Content-Type = %q, want text/plain", path, ct), string(body))
+		}
+		for _, metric := range []string{"agent_runtime_requests_total ", "agent_runtime_errors_total ", "agent_runtime_latency_ms_p99 "} {
+			if !bytes.Contains(body, []byte(metric)) {
+				return fail("standard.metrics_aliases", fmt.Errorf("GET %s missing %q", path, metric), string(body))
+			}
+		}
+		if !bytes.Equal(body, defaultMetrics) {
+			return fail("standard.metrics_aliases", fmt.Errorf("GET %s output differs from default /metrics", path), "")
+		}
+	}
+	status, hdr, body, err = c.publicGet(ctx, "/metrics?format=xml")
+	if err != nil {
+		return fail("standard.metrics_aliases", err, "")
+	}
+	if status != http.StatusBadRequest {
+		return fail("standard.metrics_aliases", fmt.Errorf("GET /metrics?format=xml: status = %d, want 400", status), string(body))
+	}
+	if err := checkStandardHeaders(hdr); err != nil {
+		return fail("standard.metrics_aliases", err, string(body))
+	}
+	if got := errorCode(body); got != "invalid_request" {
+		return fail("standard.metrics_aliases", fmt.Errorf("invalid format error.code = %q, want invalid_request", got), string(body))
+	}
+	ok("standard.metrics_aliases", "default/prometheus/TEXT aliases identical; invalid format -> 400 invalid_request")
+
+	for _, tc := range []struct {
+		path     string
+		maxLines int
+	}{
+		{"/api/trace/tail?lines=1", 1},
+		{"/api/trace/tail?lines=5000", 5000},
+		{"/api/trace/tail?lines=", 200},
+		{"/api/trace/tail?limit=1", 1},
+		{"/api/trace/tail?lines=1&limit=9999", 1},
+	} {
+		status, hdr, body, err := c.publicGet(ctx, tc.path)
+		if err != nil {
+			return fail("standard.trace_validation", err, "")
+		}
+		if status != http.StatusOK {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: status = %d, want 200", tc.path, status), string(body))
+		}
+		if err := checkStandardHeaders(hdr); err != nil {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: %w", tc.path, err), string(body))
+		}
+		if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: Content-Type = %q, want text/plain", tc.path, ct), string(body))
+		}
+		if _, err := checkNDJSONTail(body, tc.maxLines); err != nil {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: %w", tc.path, err), string(body))
+		}
+	}
+	for _, path := range []string{
+		"/api/trace/tail?lines=0",
+		"/api/trace/tail?lines=-1",
+		"/api/trace/tail?lines=5001",
+		"/api/trace/tail?lines=abc",
+		"/api/trace/tail?limit=abc",
+		"/api/trace/tail?lines=abc&limit=1",
+	} {
+		status, hdr, body, err := c.publicGet(ctx, path)
+		if err != nil {
+			return fail("standard.trace_validation", err, "")
+		}
+		if status != http.StatusBadRequest {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: status = %d, want 400", path, status), string(body))
+		}
+		if err := checkStandardHeaders(hdr); err != nil {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: %w", path, err), string(body))
+		}
+		if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: Content-Type = %q, want application/json", path, ct), string(body))
+		}
+		if got := errorCode(body); got != "invalid_request" {
+			return fail("standard.trace_validation", fmt.Errorf("GET %s: error.code = %q, want invalid_request", path, got), string(body))
+		}
+	}
+	ok("standard.trace_validation", "lines/limit boundaries 1..5000 return valid NDJSON; invalid values -> 400 invalid_request")
 
 	sess, err := c.createSession(ctx, opts.workspace)
 	if err != nil {
@@ -659,7 +821,11 @@ func (c *client) publicGetJSON(ctx context.Context, path string, out any) error 
 }
 
 func (c *client) publicGet(ctx context.Context, path string) (int, http.Header, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	return c.publicRequest(ctx, http.MethodGet, path)
+}
+
+func (c *client) publicRequest(ctx context.Context, method, path string) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, nil)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -707,6 +873,47 @@ func (c *client) doJSON(ctx context.Context, method, path string, body any, out 
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func checkStandardHeaders(hdr http.Header) error {
+	if got := hdr.Get("Cache-Control"); got != "no-store" {
+		return fmt.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	if got := hdr.Get("X-Content-Type-Options"); got != "nosniff" {
+		return fmt.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	return nil
+}
+
+func errorCode(body []byte) string {
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return ""
+	}
+	return env.Error.Code
+}
+
+func checkNDJSONTail(body []byte, maxLines int) (int, error) {
+	if len(body) == 0 {
+		return 0, nil
+	}
+	if !bytes.HasSuffix(body, []byte("\n")) {
+		return 0, errors.New("trace tail does not end with a newline")
+	}
+	lines := bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n"))
+	if len(lines) > maxLines {
+		return 0, fmt.Errorf("trace tail returned %d lines, want <= %d", len(lines), maxLines)
+	}
+	for i, line := range lines {
+		if !json.Valid(line) {
+			return 0, fmt.Errorf("trace tail line %d is not valid JSON", i+1)
+		}
+	}
+	return len(lines), nil
 }
 
 func markdownPath(jsonPath string) string {

@@ -38,7 +38,10 @@ At the end it verifies:
 - target turns completed with no worker failures;
 - the public I2 standard endpoints work without a bearer token: `GET /healthz`
   fields, `GET /version`, `GET /metrics?format=json` summary fields, and
-  `GET /api/trace/tail?lines=5` (`text/plain`, empty when tracing is off);
+  `GET /api/trace/tail?lines=5` (`text/plain`, valid NDJSON, empty when tracing
+  is off), including P51 `Cache-Control: no-store` and
+  `X-Content-Type-Options: nosniff`, JSON `405 method_not_allowed` with
+  `Allow: GET` on non-GET for all four paths;
 - every created session was verified and completed (`POST .../complete`);
 - every tool workspace contains the expected `soak.txt` content;
 - `GET /v1/audit/verify` returns `ok=true`;

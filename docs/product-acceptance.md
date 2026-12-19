@@ -415,3 +415,36 @@ P50 合入的 I2 公开接口（无需 Bearer token：`GET /healthz`、`GET /ver
 的 `standard_endpoints` 检查为 PASS；`bench/soak/run.sh` 仍作为回归集成的逐样本
 资源曲线补充，按文档分工不做该检查。完整数据、命令与负载窗口见
 [`docs/benchmarks.md`](./benchmarks.md) §22。
+
+## 12. P52 I2 加固验收矩阵与文档同步（2026-12-19）
+
+> 分支：`p52-par-acceptance`（基于 `origin/main` `1e15b63`，已含 P51 加固 `243aabd` 与
+> P52 基准/soak 二轮 `1e15b63`）· 范围：补验收用例、同步验收/soak/基准文档，不改运行时。
+
+P51 加固后的公开 I2 契约已进入黑盒验收矩阵：`examples/acceptance` 在既有 4 项
+标准接口检查上新增 3 项，并在原有检查内断言成功响应头：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `standard.healthz` / `standard.version` | 无 Bearer token；字段集合/版本一致性；`Cache-Control: no-store`、`X-Content-Type-Options: nosniff` |
+| `standard.metrics` | `?format=json` 汇总字段、`requests_total >= 1`、JSON Content-Type 与加固响应头 |
+| `standard.trace_tail` | `text/plain`、`lines=5` 返回合法 NDJSON 且行数受限 |
+| `standard.methods` | `POST /healthz`、`/version`、`/api/trace/tail`、`/metrics` 均返回统一 JSON `405 method_not_allowed`、`Allow: GET` 与加固响应头 |
+| `standard.metrics_aliases` | 默认、`?format=prometheus`、`?format=TEXT`、带空白 `?format=%20text%20` 文本完全相同；非法 `format=xml` -> `400 invalid_request` |
+| `standard.trace_validation` | `lines=1/5000`、空 `lines` 默认、`limit=1`、`lines=1&limit=9999` 均合法 NDJSON；`0/-1/5001/abc`、`limit=abc`、非法 `lines` 优先于合法 `limit` -> `400 invalid_request` |
+
+当前验收计数：默认 `make acceptance` **PASS（19/19 checks）**，沙箱
+`ACCEPTANCE_SANDBOX=1 make acceptance` **PASS（22/22 checks）**。本轮在最新 main
+`1e15b63` 上串行执行（无同机自建并发任务；共享主机 load 约 6–7）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p52-acceptance-default make acceptance` | **PASS（19/19 checks）** | 7 项 I2 检查全过；SSE 重放 3 条事件（ids 6..8）；`/tmp/opencode/p52-acceptance-default/acceptance-report.{json,md}` |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 ACCEPTANCE_OUT=/tmp/opencode/p52-acceptance-sandbox ACCEPTANCE_AGENT_PORT=17619 ACCEPTANCE_MOCK_PORT=17620 make acceptance` | **PASS（22/22 checks）** | 沙箱 allow/deny/audit 三项 + 7 项 I2 检查全过 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p52acc-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions；`standard_endpoints` 覆盖成功字段、加固响应头、NDJSON 与 405；RSS 43.0→46.2 MiB（增长 3.2 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 114.8 ms；`load_avg` 7.02/3.78/2.75；`/tmp/opencode/p52acc-soak/soak-report.{json,md}` |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p52acc-refresh bench/regression/refresh.sh` | **完成（20 样本）** | load `6.17/3.79/2.78 → 6.00/3.80/2.79`；`cold_start 48.490 ms`、`dispatch 1.213 ms`、`context_assembly 0.784 ms`；仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`bench/soak` 的 `verifyStandardEndpoints` 同步校验 4 个公开端点的加固响应头、
+trace tail 合法 NDJSON 以及全部路径的 `405 + Allow: GET`，因此 `standard_endpoints`
+检查现已覆盖 P51 加固语义。完整基准/soak 数据与负载窗口见
+[`docs/benchmarks.md`](./benchmarks.md) §23。
