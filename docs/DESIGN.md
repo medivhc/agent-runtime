@@ -51,8 +51,9 @@
   P55 增加 resources 能力（`resources/list`、`resources/templates/list`、
   `resources/read` 及 `mcp_<server>_list_resources` / `mcp_<server>_read_resource`
   辅助工具），P56 增加 prompts 能力（`prompts/list`、`prompts/get` 及
-  `mcp_<server>_list_prompts` / `mcp_<server>_get_prompt` 辅助工具），不含 sampling、
-  roots、订阅、通知刷新或 SSE/HTTP 传输与 MCP 服务端。
+  `mcp_<server>_list_prompts` / `mcp_<server>_get_prompt` 辅助工具），P57 增加
+  `list_changed` 通知合并与目录原子刷新（刷新失败保留上一版目录），不含 sampling、
+  roots、`resources/subscribe`、SSE/HTTP 传输或 MCP 服务端。
 - 通用工作流 DSL；agent 循环就是"模型 → 工具 → 模型"。
 
 ### 1.3 威胁模型
@@ -146,7 +147,7 @@ agent-runtime/
     provider/                      # LLMProvider 接口 + OpenAI 兼容实现
       openai/                      # Chat Completions 客户端、SSE、重试
     tools/                         # 工具注册、JSON Schema 校验、内置工具
-    mcp/                           # stdio MCP 客户端与 tools/resources/prompts 适配器（P54-P56）
+    mcp/                           # stdio MCP 客户端、能力适配器与 list_changed 目录刷新（P54-P57）
     sandbox/                       # Runner 接口 + 进程级实现 + 策略 + 平台降级
     cred/                          # Broker、lease、egress、redaction（骨架）
       nexusvault/                  # nexus VaultService 的 Connect 客户端

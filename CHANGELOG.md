@@ -9,6 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P57 MCP dynamic catalog refresh: JSON-RPC notifications are now delivered to a
+  client handler, and each MCP server's registry entries are owned by a `Catalog`
+  that listens for `notifications/tools/list_changed`,
+  `notifications/resources/list_changed` and `notifications/prompts/list_changed`.
+  Bursts are coalesced, refreshes run asynchronously under the configured request
+  timeout, and `serve`/`run` atomically swap that server's remote tools plus
+  resource/prompt helpers via the new `tools.Registry.Replace` (validated and
+  compiled before mutation). Failed refreshes retain the previous catalog, expose
+  `Catalog.LastError` and report to stderr via the error handler; later successful
+  refreshes recover. `Catalog.Close` detaches notifications, stops the worker and
+  removes only the tools it owns. Added toolkit/catalog/wiring tests covering
+  atomic replacement, refresh success/failure/recovery and cleanup; synced
+  README, config, design docs and CHANGELOG.
 - P56 MCP-resources acceptance/docs alignment: `examples/acceptance/mock-mcp` now
   advertises `tools` + `resources`, implementing `resources/list`,
   `resources/templates/list` and `resources/read` (text `hello resource` plus

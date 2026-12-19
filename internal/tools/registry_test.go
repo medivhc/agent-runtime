@@ -131,3 +131,113 @@ func TestSpecsReturnsClonedParameters(t *testing.T) {
 		t.Fatal("Specs leaked internal schema bytes")
 	}
 }
+
+func TestReplaceAtomicallySwapsTools(t *testing.T) {
+	r := newTestRegistry(t)
+	for _, name := range []string{"a", "b"} {
+		if err := r.Register(objectTool(name, `{"type":"object"}`)); err != nil {
+			t.Fatalf("Register(%s): %v", name, err)
+		}
+	}
+	replacement := fakeTool{
+		spec: domain.ToolSpec{Name: "a", Description: "replacement", Parameters: json.RawMessage(`{"type":"object"}`)},
+	}
+	if err := r.Replace([]string{"a", "missing"}, []Tool{replacement, objectTool("c", `{"type":"object"}`)}); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if _, ok := r.Lookup("a"); !ok {
+		t.Fatal("a missing after replacement")
+	}
+	if _, ok := r.Lookup("c"); !ok {
+		t.Fatal("c missing after replacement")
+	}
+	if _, ok := r.Lookup("b"); !ok {
+		t.Fatal("unmanaged b was removed")
+	}
+	specs := r.Specs([]string{"a"})
+	if len(specs) != 1 || specs[0].Description != "replacement" {
+		t.Fatalf("replaced spec = %+v", specs)
+	}
+	if err := r.Replace([]string{"b"}, nil); err != nil {
+		t.Fatalf("Remove b: %v", err)
+	}
+	if _, ok := r.Lookup("b"); ok {
+		t.Fatal("b still registered after remove")
+	}
+}
+
+func TestReplaceFailureLeavesRegistryUnchanged(t *testing.T) {
+	cases := []struct {
+		name    string
+		remove  []string
+		add     []Tool
+		wantErr error
+	}{
+		{
+			name:    "collision with unremoved tool",
+			remove:  []string{"b"},
+			add:     []Tool{objectTool("b", `{"type":"object"}`), objectTool("c", `{"type":"object"}`), objectTool("a", `{"type":"object"}`)},
+			wantErr: ErrDuplicateTool,
+		},
+		{
+			name:    "duplicate additions",
+			remove:  []string{"a"},
+			add:     []Tool{objectTool("x", `{"type":"object"}`), objectTool("x", `{"type":"object"}`)},
+			wantErr: ErrDuplicateTool,
+		},
+		{
+			name:   "invalid schema after valid addition",
+			remove: []string{"a"},
+			add:    []Tool{objectTool("y", `{"type":"object"}`), objectTool("z", `{"type": 123}`)},
+		},
+		{
+			name:    "invalid name",
+			remove:  []string{"a"},
+			add:     []Tool{objectTool("bad name", `{"type":"object"}`)},
+			wantErr: ErrInvalidToolName,
+		},
+		{
+			name:    "nil tool",
+			remove:  []string{"a"},
+			add:     []Tool{nil},
+			wantErr: ErrInvalidToolName,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTestRegistry(t)
+			for _, name := range []string{"a", "b"} {
+				if err := r.Register(objectTool(name, `{"type":"object"}`)); err != nil {
+					t.Fatalf("Register(%s): %v", name, err)
+				}
+			}
+			err := r.Replace(tc.remove, tc.add)
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Replace error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil && err == nil {
+				t.Fatal("Replace succeeded, want schema compile error")
+			}
+			for _, name := range []string{"a", "b"} {
+				if _, ok := r.Lookup(name); !ok {
+					t.Fatalf("existing tool %s changed after failed Replace", name)
+				}
+			}
+			for _, name := range []string{"c", "x", "y", "z"} {
+				if _, ok := r.Lookup(name); ok {
+					t.Fatalf("new tool %s leaked after failed Replace", name)
+				}
+			}
+		})
+	}
+}
+
+func TestReplaceRequiresValidatorOnlyWhenAdding(t *testing.T) {
+	r := NewRegistry(nil)
+	if err := r.Replace(nil, []Tool{objectTool("x", `{"type":"object"}`)}); !errors.Is(err, ErrNilSchema) {
+		t.Fatalf("Replace with nil validator error = %v, want ErrNilSchema", err)
+	}
+	if err := r.Replace([]string{"missing"}, nil); err != nil {
+		t.Fatalf("Replace remove-only with nil validator: %v", err)
+	}
+}

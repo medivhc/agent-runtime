@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 
 	"github.com/medivhc/agent-runtime/internal/config"
@@ -10,11 +11,11 @@ import (
 	"github.com/medivhc/agent-runtime/internal/tools"
 )
 
-// registerMCPTools connects every configured stdio MCP server, lists its tools
-// and registers them (plus resource helper tools when the server advertises
-// resources) in registry. Servers are started in deterministic name order. The
-// returned cleanup closes all child processes and is safe to call even when
-// registration fails.
+// registerMCPTools connects every configured stdio MCP server and registers
+// its remote tools plus capability helpers in registry. Catalog refreshes from
+// list_changed notifications happen in the background. Servers are started in
+// deterministic name order. The returned cleanup stops catalogs, closes all
+// child processes, and is safe to call even when registration fails.
 func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.Registry) (func(), error) {
 	if cfg == nil || len(cfg.MCP) == 0 {
 		return func() {}, nil
@@ -26,7 +27,11 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 	sort.Strings(names)
 
 	var clients []*mcp.Client
+	var catalogs []*mcp.Catalog
 	cleanup := func() {
+		for i := len(catalogs) - 1; i >= 0; i-- {
+			catalogs[i].Close()
+		}
 		for i := len(clients) - 1; i >= 0; i-- {
 			_ = clients[i].Close()
 		}
@@ -37,6 +42,7 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 	}
 
 	for _, name := range names {
+		serverName := name
 		sc := cfg.MCP[name]
 		client, err := mcp.Connect(ctx, mcp.ServerConfig{
 			Name:    name,
@@ -49,19 +55,14 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 			return fail(fmt.Errorf("mcp server %q: %w", name, err))
 		}
 		clients = append(clients, client)
-		infos, err := client.ListTools(ctx)
+		catalog, err := mcp.RegisterServer(ctx, registry, name, client)
 		if err != nil {
-			return fail(fmt.Errorf("mcp server %q: list tools: %w", name, err))
-		}
-		if _, err := mcp.RegisterTools(registry, name, client, infos); err != nil {
 			return fail(fmt.Errorf("mcp server %q: %w", name, err))
 		}
-		if _, err := mcp.RegisterResources(registry, name, client); err != nil {
-			return fail(fmt.Errorf("mcp server %q: %w", name, err))
-		}
-		if _, err := mcp.RegisterPrompts(registry, name, client); err != nil {
-			return fail(fmt.Errorf("mcp server %q: %w", name, err))
-		}
+		catalog.SetErrorHandler(func(err error) {
+			fmt.Fprintf(os.Stderr, "mcp server %q: catalog refresh failed: %v\n", serverName, err)
+		})
+		catalogs = append(catalogs, catalog)
 	}
 	return cleanup, nil
 }

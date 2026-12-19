@@ -51,6 +51,7 @@ func runHelperServer() {
 			"error":   map[string]any{"code": code, "message": message},
 		})
 	}
+	listCalls := 0
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var req struct {
@@ -83,6 +84,30 @@ func runHelperServer() {
 		case "notifications/initialized":
 			// Notification: no response.
 		case "tools/list":
+			if mode == "catalog_refresh" {
+				listCalls++
+				switch listCalls {
+				case 1:
+					reply(req.ID, map[string]any{
+						"tools": []any{map[string]any{
+							"name":        "alpha",
+							"description": "Initial alpha",
+							"inputSchema": map[string]any{"type": "object"},
+						}},
+					})
+				case 2:
+					replyErr(req.ID, -32000, "refresh failed")
+				default:
+					reply(req.ID, map[string]any{
+						"tools": []any{map[string]any{
+							"name":        "beta",
+							"description": "Refreshed beta",
+							"inputSchema": map[string]any{"type": "object"},
+						}},
+					})
+				}
+				continue
+			}
 			var params struct {
 				Cursor string `json:"cursor"`
 			}
@@ -142,6 +167,19 @@ func runHelperServer() {
 				Arguments json.RawMessage `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
+			if mode == "catalog_refresh" {
+				switch params.Name {
+				case "alpha", "beta":
+					write(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "notifications/tools/list_changed",
+					})
+					reply(req.ID, map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": params.Name + " ok"}},
+					})
+					continue
+				}
+			}
 			switch params.Name {
 			case "echo":
 				reply(req.ID, map[string]any{
