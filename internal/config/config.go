@@ -461,70 +461,92 @@ func applyEnv(cfg *Config) error {
 	return nil
 }
 
+// envCandidates returns the lookup order for a legacy AGENT_RUNTIME_* name.
+// The fleet-wide PLTN_ prefix takes precedence, with both the shared short form
+// (PLTN_PROVIDER_MODEL) and the module-scoped form
+// (PLTN_AGENT_RUNTIME_PROVIDER_MODEL) accepted before the historical variable.
+func envCandidates(legacy string) []string {
+	names := make([]string, 0, 3)
+	if strings.HasPrefix(legacy, "AGENT_RUNTIME_") {
+		suffix := strings.TrimPrefix(legacy, "AGENT_RUNTIME_")
+		names = append(names, "PLTN_"+suffix, "PLTN_AGENT_RUNTIME_"+suffix)
+	}
+	return append(names, legacy)
+}
+
+func lookupEnv(legacy string) (raw, name string, ok bool) {
+	for _, candidate := range envCandidates(legacy) {
+		v, found := os.LookupEnv(candidate)
+		if !found || strings.TrimSpace(v) == "" {
+			continue
+		}
+		return v, candidate, true
+	}
+	return "", "", false
+}
+
 func overrideDuration(dst *time.Duration, env string) error {
-	raw, ok := os.LookupEnv(env)
-	if !ok || strings.TrimSpace(raw) == "" {
+	raw, name, ok := lookupEnv(env)
+	if !ok {
 		return nil
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+		return fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
 	}
 	*dst = d
 	return nil
 }
 
 func overrideInt(dst *int, env string) error {
-	raw, ok := os.LookupEnv(env)
-	if !ok || strings.TrimSpace(raw) == "" {
+	raw, name, ok := lookupEnv(env)
+	if !ok {
 		return nil
 	}
 	v, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+		return fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
 	}
 	*dst = v
 	return nil
 }
 
 func overrideInt64(dst *int64, env string) error {
-	raw, ok := os.LookupEnv(env)
-	if !ok || strings.TrimSpace(raw) == "" {
+	raw, name, ok := lookupEnv(env)
+	if !ok {
 		return nil
 	}
 	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err != nil {
-		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+		return fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
 	}
 	*dst = v
 	return nil
 }
 
 func overrideUint64(dst *uint64, env string) error {
-	raw, ok := os.LookupEnv(env)
-	if !ok || strings.TrimSpace(raw) == "" {
+	raw, name, ok := lookupEnv(env)
+	if !ok {
 		return nil
 	}
 	v, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
 	if err != nil {
-		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+		return fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
 	}
 	*dst = v
 	return nil
 }
 
 func overrideString(dst *string, env string) {
-	if v, ok := os.LookupEnv(env); ok && strings.TrimSpace(v) != "" {
+	if v, _, ok := lookupEnv(env); ok {
 		*dst = v
 	}
 }
 
 func overrideStringList(dst *[]string, env string) {
-	raw, ok := os.LookupEnv(env)
-	if !ok {
-		return
+	if raw, _, ok := lookupEnv(env); ok {
+		*dst = splitList(raw)
 	}
-	*dst = splitList(raw)
 }
 
 func splitList(raw string) []string {
@@ -539,13 +561,13 @@ func splitList(raw string) []string {
 }
 
 func overrideBool(dst *bool, env string) error {
-	raw, ok := os.LookupEnv(env)
-	if !ok || strings.TrimSpace(raw) == "" {
+	raw, name, ok := lookupEnv(env)
+	if !ok {
 		return nil
 	}
 	v, err := strconv.ParseBool(strings.TrimSpace(raw))
 	if err != nil {
-		return fmt.Errorf("config: invalid %s %q: %w", env, raw, err)
+		return fmt.Errorf("config: invalid %s %q: %w", name, raw, err)
 	}
 	*dst = v
 	return nil

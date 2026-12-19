@@ -127,8 +127,9 @@ cp config.example.json config.json      # 按需修改 base_url / model / sandbo
 
 配置字段、环境变量覆盖与 CLI 用法见 [`docs/config.md`](docs/config.md)；完整样例是
 [`config.example.json`](config.example.json)。Provider 超时、重试次数和指数退避
-均可通过配置文件或 `AGENT_RUNTIME_PROVIDER_*` 环境变量调整；流式中断、取消和工具调用
-补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
+均可通过配置文件、`AGENT_RUNTIME_PROVIDER_*` 或组合标准前缀 `PLTN_*` 环境变量调整
+（如 `PLTN_PROVIDER_BASE_URL`、`PLTN_TRACE_DIR`，同时存在时 `PLTN_*` 优先）；
+流式中断、取消和工具调用补全的语义见 [`docs/streaming.md`](docs/streaming.md)。
 
 ### 场景 2：通过 HTTP API 提交 turn 并订阅 SSE
 
@@ -141,7 +142,10 @@ cp config.example.json config.json      # 按需修改 base_url / model / sandbo
 |---|---|---|
 | `GET` | `/v1/healthz` | 存活检查，不查询 DB |
 | `GET` | `/v1/version` | `version` / `commit` / `build_date` / `schema_version` |
-| `GET` | `/metrics` | Prometheus 文本指标：请求数、延迟直方图、错误码与构建信息 |
+| `GET` | `/metrics` | Prometheus 文本指标（`?format=json` 标准 JSON 汇总）：请求数、延迟直方图、错误码、`requests_total`/`errors_total`/`latency_ms_p99` 与构建信息 |
+| `GET` | `/healthz` | I2 公开存活检查：`ok`/`status`/`uptime`/`version` |
+| `GET` | `/version` | I2 公开版本发现：`{"version": "..."}` |
+| `GET` | `/api/trace/tail?lines=200` | I2 公开 tracekit NDJSON 尾部（`text/plain`，未开启追踪时为空） |
 | `POST` | `/v1/sessions` | 创建会话（`provider`/`model`/`workspace` 必填） |
 | `GET` | `/v1/sessions` | 会话列表（`status`/`limit`/`after`） |
 | `GET` | `/v1/sessions/{id}` | 会话详情 + token/cost `usage` |
@@ -259,9 +263,16 @@ cd dist && sha256sum -c SHA256SUMS
 I/O 上。默认开启，写到 `./out/tracekit-<start>-<seq>.ndjson`：
 
 ```bash
-# 自定义目录 / 级别，或完全关闭
+# 自定义目录 / 级别，或完全关闭（PLTN_* 组合前缀优先，历史 AGENT_TRACE* 仍可用）
 AGENT_TRACE_DIR=/var/log/agent-runtime AGENT_TRACE_LEVEL=debug ./agent-runtime serve
+PLTN_TRACE_DIR=/var/log/agent-runtime PLTN_TRACE_LEVEL=debug ./agent-runtime serve
 AGENT_TRACE=off ./agent-runtime serve
+
+# I2 标准接口：公开 healthz / version / metrics / trace 尾部
+curl -sS http://127.0.0.1:7419/healthz
+curl -sS http://127.0.0.1:7419/version
+curl -sS 'http://127.0.0.1:7419/metrics?format=json'
+curl -sS 'http://127.0.0.1:7419/api/trace/tail?lines=200' | tail -5
 
 # 每个 /v1/* 响应都带 trace id（关闭追踪时省略）
 TOKEN=$(cat ~/.agent-runtime/api-token)

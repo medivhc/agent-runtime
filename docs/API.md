@@ -44,6 +44,7 @@
 | P21 失败路径契约 | ✅ provider / tools / session / store / engine 超时与恢复用例 |
 | API 表面 schema 快照（P38） | ✅ golden 快照 + 漂移报告（`make contract-surface`） |
 | Prometheus 运维指标（P39） | ✅ `GET /metrics`：请求数、延迟直方图、错误码（非 `/v1`，无需 token） |
+| I2 组合标准接口（P50） | ✅ 公开 `GET /healthz`、`GET /version`、`GET /api/trace/tail`；`/metrics` 增补标准汇总字段与 `?format=json` |
 
 ---
 
@@ -126,10 +127,34 @@ Bearer token**，便于本机 Prometheus 抓取：
 - `agent_runtime_api_errors_total{code,method,route,status}`：按统一错误体的
   `error.code` 分类的错误计数。
 - `agent_runtime_build_info{version,commit}`：当前二进制构建信息。
+- `agent_runtime_requests_total`、`agent_runtime_errors_total`、
+  `agent_runtime_latency_ms_p99`：I2 标准汇总指标（总请求数、总错误响应数、
+  最近 10000 次完成请求的 P99 延迟毫秒值）。
 
-`route` 使用路径模式（如 `/v1/sessions/{id}`），不会包含具体 ID。指标在进程内
-聚合，重启后归零；SSE 长连接的耗时在连接结束时记录。完整的抓取配置、PromQL
-查询与告警示例见 [`observability.md`](observability.md)。
+`GET /metrics?format=prometheus` 与默认响应相同；`GET /metrics?format=json` 返回
+包含 `requests_total`、`errors_total`、`latency_ms_p99` 的 JSON 汇总（含 `ok`、
+`status`、`uptime`、`version`），供 nexus-ui / watchtower 统一解析。非法 `format`
+返回 `400 invalid_request`。`route` 使用路径模式（如 `/v1/sessions/{id}`），不会
+包含具体 ID。指标在进程内聚合，重启后归零；SSE 长连接的耗时在连接结束时记录。
+完整的抓取配置、PromQL 查询与告警示例见 [`observability.md`](observability.md)。
+
+### 1.5 组合标准接口（I2，非 `/v1`，公开）
+
+以下端点与 platoon `docs/integration-registry.md` 的登记一致，默认只监听 loopback，
+不要求 Bearer token，便于 nexus-ui / watchtower-go 直接探测；它们会计入
+`/metrics` 的请求汇总（`/metrics` 自身不计入），但不写审计、不参与请求 trace：
+
+- `GET /healthz`：返回 `{"ok":true,"status":"ok","uptime":<秒>,"version":"<版本>"}`，
+  与 `/v1/healthz` 一样仅表示进程存活，不查询 DB。
+- `GET /version`：返回 `{"version":"<版本>"}`，与 `/v1/version` 的四字段版本详情
+  互为补充。
+- `GET /api/trace/tail?lines=200`：以 `text/plain; charset=utf-8` 返回 tracekit
+  NDJSON 分段最近的 `lines`（也接受 `limit` 别名，范围 `1..5000`）条非空行；
+  未开启追踪时返回 `200` 空文本。非法行数返回 `400 invalid_request`。
+
+```json
+{"ok": true, "status": "ok", "uptime": 12.345, "version": "0.8.0-dev"}
+```
 
 ---
 
@@ -324,6 +349,7 @@ HTTP 层见 [`internal/api/contract_errors_test.go`](../internal/api/contract_er
 ```
 
 字段名固定为上述四项（`build_date` 为 P6 新增）；`schema_version` 为整数迁移版本。
+公开标准接口 `GET /version` 仅返回 `{"version":"<版本>"}`，见 §1.5。
 
 ### 4.3 `POST /v1/sessions`
 

@@ -8,9 +8,11 @@
 package tracing
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -52,27 +54,45 @@ func DefaultConfig() Config {
 	}
 }
 
+// envValue resolves a tracing setting with the fleet-wide PLTN_ prefix taking
+// precedence over the historical AGENT_TRACE* variables. Both the shared
+// PLTN_TRACE_* form and the module-scoped PLTN_AGENT_TRACE_* form are accepted;
+// the first non-empty value wins.
+func envValue(legacy string, names ...string) string {
+	candidates := make([]string, 0, len(names)+1)
+	for _, name := range names {
+		candidates = append(candidates, name)
+	}
+	candidates = append(candidates, legacy)
+	for _, name := range candidates {
+		if raw := strings.TrimSpace(os.Getenv(name)); raw != "" {
+			return raw
+		}
+	}
+	return ""
+}
+
 // FromEnv overlays environment variables on DefaultConfig:
 //
-//	AGENT_TRACE=off|false|0      disable tracing
-//	AGENT_TRACE_DIR=<dir>        NDJSON segment directory (default ./out)
-//	AGENT_TRACE_LEVEL=<level>    trace|debug|info|warn|error|fatal
-//	AGENT_TRACE_CAPACITY=<n>     ring capacity (rounded up to a power of two)
+//	PLTN_TRACE / AGENT_TRACE=off|false|0      disable tracing
+//	PLTN_TRACE_DIR / AGENT_TRACE_DIR=<dir>    NDJSON segment directory (default ./out)
+//	PLTN_TRACE_LEVEL / AGENT_TRACE_LEVEL      trace|debug|info|warn|error|fatal
+//	PLTN_TRACE_CAPACITY / AGENT_TRACE_CAPACITY ring capacity (rounded up to a power of two)
 func FromEnv() Config {
 	cfg := DefaultConfig()
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENT_TRACE"))) {
+	switch strings.ToLower(envValue("AGENT_TRACE", "PLTN_TRACE", "PLTN_AGENT_TRACE", "PLTN_AGENT_RUNTIME_TRACE")) {
 	case "off", "false", "0", "no":
 		cfg.Enabled = false
 	}
-	if dir := strings.TrimSpace(os.Getenv("AGENT_TRACE_DIR")); dir != "" {
+	if dir := envValue("AGENT_TRACE_DIR", "PLTN_TRACE_DIR", "PLTN_TRACE_PATH", "PLTN_AGENT_TRACE_DIR", "PLTN_AGENT_RUNTIME_TRACE_DIR"); dir != "" {
 		cfg.Dir = dir
 	}
-	if lvl := strings.TrimSpace(os.Getenv("AGENT_TRACE_LEVEL")); lvl != "" {
+	if lvl := envValue("AGENT_TRACE_LEVEL", "PLTN_TRACE_LEVEL", "PLTN_AGENT_TRACE_LEVEL", "PLTN_AGENT_RUNTIME_TRACE_LEVEL"); lvl != "" {
 		if parsed, ok := tracekit.ParseLevel(strings.ToLower(lvl)); ok {
 			cfg.MinLevel = parsed
 		}
 	}
-	if raw := strings.TrimSpace(os.Getenv("AGENT_TRACE_CAPACITY")); raw != "" {
+	if raw := envValue("AGENT_TRACE_CAPACITY", "PLTN_TRACE_CAPACITY", "PLTN_AGENT_TRACE_CAPACITY", "PLTN_AGENT_RUNTIME_TRACE_CAPACITY"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
 			cfg.Capacity = n
 		}
@@ -88,6 +108,9 @@ var active atomic.Bool
 // rootSpan is the process root span installed by Init while tracing is active.
 // It is stored as a pointer because Span is a value type; nil means inactive.
 var rootSpan atomic.Pointer[Span]
+
+// activeDir is the NDJSON directory of the active tracer, used by Tail.
+var activeDir atomic.Value // string
 
 // spanContextKey stores the facade's span in context.Context. The facade owns
 // span propagation so top-level spans can be parented to the process root even
@@ -134,6 +157,7 @@ func Init(cfg Config) error {
 	// writer. Close is nil-safe.
 	active.Store(false)
 	rootSpan.Store(nil)
+	activeDir.Store("")
 	_ = tracekit.Close()
 	if !cfg.Enabled {
 		return nil
@@ -162,6 +186,7 @@ func Init(cfg Config) error {
 	}
 	root := t.StartSpan(tracekit.Span{}, RootSpanName)
 	rootSpan.Store(&root)
+	activeDir.Store(dir)
 	active.Store(true)
 	return nil
 }
@@ -179,6 +204,80 @@ func Flush() error {
 	return tracekit.Flush()
 }
 
+func envDisablesTracing() bool {
+	switch strings.ToLower(envValue("AGENT_TRACE", "PLTN_TRACE", "PLTN_AGENT_TRACE", "PLTN_AGENT_RUNTIME_TRACE")) {
+	case "off", "false", "0", "no":
+		return true
+	default:
+		return false
+	}
+}
+
+// Tail returns the most recent limit non-empty NDJSON lines from the active
+// tracer's segment directory. It flushes pending ring events first so a fresh
+// event is immediately visible to the standard integration endpoint. When
+// tracing is not active, an explicitly configured trace directory is still
+// readable unless tracing is disabled by environment; otherwise it returns an
+// empty string.
+func Tail(limit int) string {
+	if limit < 1 {
+		limit = 200
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+	dir := ""
+	if active.Load() {
+		_ = Flush()
+		dir, _ = activeDir.Load().(string)
+	} else {
+		if envDisablesTracing() {
+			return ""
+		}
+		dir = envValue("AGENT_TRACE_DIR", "PLTN_TRACE_DIR", "PLTN_TRACE_PATH", "PLTN_AGENT_TRACE_DIR", "PLTN_AGENT_RUNTIME_TRACE_DIR")
+	}
+	if dir == "" {
+		return ""
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.ndjson"))
+	if err != nil || len(files) == 0 {
+		return ""
+	}
+	ring := make([]string, limit)
+	count := 0
+	for _, name := range files {
+		f, err := os.Open(name)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+		for sc.Scan() {
+			line := strings.TrimRight(sc.Text(), "\r")
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			ring[count%limit] = line
+			count++
+		}
+		_ = f.Close()
+	}
+	if count == 0 {
+		return ""
+	}
+	n := count
+	if n > limit {
+		n = limit
+	}
+	start := count - n
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		b.WriteString(ring[(start+i)%limit])
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 // Close stops the writer and flushes pending events. It is idempotent.
 func Close() error {
 	if !active.Load() {
@@ -189,6 +288,7 @@ func Close() error {
 	}
 	active.Store(false)
 	rootSpan.Store(nil)
+	activeDir.Store("")
 	return tracekit.Close()
 }
 

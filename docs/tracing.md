@@ -14,12 +14,15 @@ request/turn”; metrics answer “how often and how slow is it overall”.
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `AGENT_TRACE` | on | `off`, `false`, `0` or `no` disables tracing |
-| `AGENT_TRACE_DIR` | `./out` | NDJSON segment directory |
-| `AGENT_TRACE_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
-| `AGENT_TRACE_CAPACITY` | `65536` | ring capacity (rounded up to a power of two) |
+| `PLTN_TRACE` / `AGENT_TRACE` | on | `off`, `false`, `0` or `no` disables tracing; `PLTN_` wins |
+| `PLTN_TRACE_DIR` / `AGENT_TRACE_DIR` | `./out` | NDJSON segment directory; `PLTN_TRACE_PATH` is also accepted |
+| `PLTN_TRACE_LEVEL` / `AGENT_TRACE_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal` |
+| `PLTN_TRACE_CAPACITY` / `AGENT_TRACE_CAPACITY` | `65536` | ring capacity (rounded up to a power of two) |
 
-Segments are named `tracekit-<start-ns>-<seq>.ndjson`. Example:
+`PLTN_TRACE*` variables take precedence over the historical `AGENT_TRACE*` names.
+`GET /api/trace/tail?lines=200` (also `limit`, 1..5000) returns the tail of the
+active segment directory as `text/plain`, or an empty 200 response when tracing
+is disabled. Segments are named `tracekit-<start-ns>-<seq>.ndjson`. Example:
 
 ```bash
 AGENT_TRACE_DIR=/var/log/agent-runtime ./agent-runtime serve
@@ -63,7 +66,8 @@ Every `/v1/*` request (including auth and validation failures) starts an
 `api.request` child span of the process root. Its trace id is returned in the
 `X-Trace-Id` response header (omitted when tracing is disabled) and merged into
 each API audit record's `detail.trace_id`, so a response, its audit history and
-the NDJSON events can be joined by one id. `/metrics` is outside `/v1` and is
+the NDJSON events can be joined by one id. `/metrics` and the I2 standard
+endpoints (`/healthz`, `/version`, `/api/trace/tail`) are outside `/v1` and are
 not part of the request trace.
 
 When a request queues a turn, the engine keeps that request's span and hands it

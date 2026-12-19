@@ -54,10 +54,11 @@ type Deps struct {
 
 // Server is the HTTP API server.
 type Server struct {
-	deps    Deps
-	mux     *http.ServeMux
-	events  *eventHub
-	metrics *metrics.Registry
+	deps      Deps
+	mux       *http.ServeMux
+	events    *eventHub
+	metrics   *metrics.Registry
+	startedAt time.Time
 
 	quotaMu      sync.Mutex
 	clientActive map[string]int
@@ -75,11 +76,15 @@ func New(d Deps) *Server {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	if d.Version == "" {
+		d.Version = "0.8.0-dev"
+	}
 	s := &Server{
 		deps:         d,
 		mux:          http.NewServeMux(),
 		events:       newEventHub(),
 		metrics:      metrics.New(),
+		startedAt:    time.Now(),
 		clientActive: make(map[string]int),
 	}
 	if d.Engine != nil {
@@ -131,6 +136,17 @@ func (s *Server) routes() {
 	// Prometheus scrapes locally and the server binds to loopback by default.
 	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
 	s.mux.HandleFunc("/metrics", s.methodNotAllowed("GET"))
+
+	// Standard fleet integration interfaces (I2): public liveness, version and
+	// trace tail endpoints. They are outside /v1 so nexus-ui / watchtower can
+	// probe them without an API token. They are counted in /metrics but skip
+	// auth, audit and request tracing; /metrics itself is never self-counted.
+	s.mux.HandleFunc("GET /healthz", s.metricsRequest("/healthz", s.handleStandardHealthz))
+	s.mux.HandleFunc("/healthz", s.metricsRequest("/healthz", s.methodNotAllowed("GET")))
+	s.mux.HandleFunc("GET /version", s.metricsRequest("/version", s.handleStandardVersion))
+	s.mux.HandleFunc("/version", s.metricsRequest("/version", s.methodNotAllowed("GET")))
+	s.mux.HandleFunc("GET /api/trace/tail", s.metricsRequest("/api/trace/tail", s.handleTraceTail))
+	s.mux.HandleFunc("/api/trace/tail", s.metricsRequest("/api/trace/tail", s.methodNotAllowed("GET")))
 
 	// Unknown routes still use the unified error envelope and require the same
 	// bearer token as every other /v1 endpoint.

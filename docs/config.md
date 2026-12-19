@@ -1,18 +1,25 @@
 # 配置与 CLI
 
 agent-runtime 是单二进制。所有可调参数都能写进一个 JSON 配置文件，也能用
-`AGENT_RUNTIME_*` 环境变量覆盖（环境变量优先）。完整的可复制样例见
+`AGENT_RUNTIME_*` 或组合标准前缀 `PLTN_*` 环境变量覆盖（环境变量优先）。完整的可复制样例见
 [`config.example.json`](../config.example.json)。
 
 ## 1. 配置来源与优先级
 
 ```text
-内置默认值  <  --config 指定的 JSON 文件  <  AGENT_RUNTIME_* 环境变量
+内置默认值  <  --config 指定的 JSON 文件  <  AGENT_RUNTIME_* 环境变量  <  PLTN_* 环境变量
 ```
 
 - 配置文件严格解析：未知字段会让进程直接报错，避免拼写错误被静默忽略。
 - `agent-runtime doctor` 会加载同一份配置并逐项检查，建议先跑它。
 - 所有路径都支持 `~` 展开。
+- I2 组合标准使用 `PLTN_`（platoon-native）前缀，并兼容历史 `AGENT_RUNTIME_*` 与
+  `AGENT_TRACE*`；同名设置同时存在时 `PLTN_` 优先。
+  `AGENT_RUNTIME_<NAME>` 对应 `PLTN_<NAME>`（共享短名）和
+  `PLTN_AGENT_RUNTIME_<NAME>`（模块作用域名），例如 `PLTN_LISTEN` /
+  `PLTN_AGENT_RUNTIME_LISTEN` 都覆盖 `listen`。追踪变量为
+  `PLTN_TRACE`、`PLTN_TRACE_DIR`（也接受 `PLTN_TRACE_PATH`）、`PLTN_TRACE_LEVEL`、
+  `PLTN_TRACE_CAPACITY`，优先于 `AGENT_TRACE*`。
 
 ## 2. 字段说明
 
@@ -139,6 +146,14 @@ API/审计，适合排查问题；`run` 会拒绝启动。
 | `AGENT_RUNTIME_SANDBOX_LANDLOCK` | `sandbox.landlock` |
 | `AGENT_RUNTIME_SANDBOX_COMMAND_ALLOWLIST` | `sandbox.command_allowlist`（逗号分隔） |
 | `AGENT_RUNTIME_SANDBOX_ENV_ALLOWLIST` | `sandbox.env_allowlist`（逗号分隔） |
+
+每个 `AGENT_RUNTIME_<NAME>` 都支持 `PLTN_<NAME>` 与 `PLTN_AGENT_RUNTIME_<NAME>`
+别名（例如 `PLTN_LISTEN`、`PLTN_DATA_DIR`、`PLTN_PROVIDER_BASE_URL`、
+`PLTN_PROVIDER_MODEL`、`PLTN_MAX_CONCURRENT_SESSIONS`、
+`PLTN_SANDBOX_ENABLED`）；同时设置多个前缀时按 `PLTN_<NAME>` →
+`PLTN_AGENT_RUNTIME_<NAME>` → `AGENT_RUNTIME_<NAME>` 取第一个非空值。追踪配置
+`PLTN_TRACE`、`PLTN_TRACE_DIR`、`PLTN_TRACE_LEVEL`、`PLTN_TRACE_CAPACITY`
+优先于对应的 `AGENT_TRACE*` 变量。
 
 示例：
 
