@@ -1881,8 +1881,51 @@ P51 加固后的公开接口契约（无 Bearer token、`Cache-Control: no-store
 [`docs/product-acceptance.md`](./product-acceptance.md) §12；共享主机绝对值不替代
 低负载同窗口 A/B 回归判定。
 
-## 24. 变更记录
+## 24. P53：凭据代理验收与最新 main 基准/soak 同步（2026-12-19）
 
+> 分支：`p53-par-acceptance` · 基线：`origin/main` `81b27bd`（含 P52 credential
+> proxy W-14）· 范围：补凭据代理黑盒验收与文档/一致性测试，串行刷新验收、soak
+> 与基准证据，不修改运行时。
+
+P52 凭据代理已进入黑盒验收：`ACCEPTANCE_CREDENTIALS=1` 模式下
+`examples/acceptance/mock-cred` 提供本地假 nexus vault 与受保护 HTTP 目标，
+`acceptance-client` 新增 6 项检查（`credential.inject`、`credential.scope_denied`、
+`credential.lease_denied`、`credential.private_target_denied`、`credential.audit`、
+`credential.secret_safe`），默认验收仍为 **19/19**、沙箱 **22/22**、凭据代理
+**25/25**；脚本同时对日志与报告做秘密值 grep 断言。
+
+本轮在 `81b27bd` 上串行执行（无同机自建并发任务；共享开发机负载较高，绝对值仅作
+有界窗口记录）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 18519/18520） | **PASS 19/19**；7 项 I2 检查全过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 18619/18620） | **PASS 22/22**；沙箱三项 + 7 项 I2 检查 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 18719/18720，vault/target 18721/18722） | **PASS 25/25**；注入/越权/未知凭据/内网目标拒绝与 lease/use/deny 审计、秘密不外泄全过 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p53-soak make soak` | **PASS 12/12**；60 turns / 12 sessions；`standard_endpoints` PASS；RSS 43.4→47.5 MiB（增长 4.1 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 26.6 ms；`load_avg` 11.86/10.70/6.57 → 11.23/10.59/6.55 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p53-refresh bench/regression/refresh.sh` | **完成 20 样本**；`load_avg` 11.23/10.59/6.55 → 10.73/10.50/6.54 |
+
+本轮基准刷新结果：
+
+| 指标 | P53 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 45.730 ms | 36.541 | 76.600 | 20 |
+| `dispatch` | 1.255 ms | 1.037 | 1.928 | 20 |
+| `context_assembly` | 0.816 ms | 0.753 | 1.194 | 20 |
+
+完整验收矩阵、凭据代理检查说明与报告字段见
+[`docs/product-acceptance.md`](./product-acceptance.md) §13；共享主机绝对值不替代
+低负载同窗口 A/B 回归判定。
+
+## 25. 变更记录
+
+- **P53 验收/文档（2026-12-19）**：在 `81b27bd` 上把 P52 credential proxy 纳入
+  `examples/acceptance`（`ACCEPTANCE_CREDENTIALS=1`，本地假 nexus vault + 受保护
+  HTTP 目标，新增 6 项凭据检查，默认 19/19、沙箱 22/22、凭据代理 25/25），并新增
+  `TestCredentialProxyDocsAndAcceptance`；串行复跑验收、`make soak`（12/12）与
+  20 样本 `refresh.sh`（`cold_start 45.730 ms`、`dispatch 1.255 ms`、
+  `context_assembly 0.816 ms`，load 约 10.5–11.2），记录于本节与
+  `docs/product-acceptance.md` §13；不修改运行时。
 - **P52 验收/文档（2026-12-19）**：在 `1e15b63` 上把 P51 I2 加固契约纳入
   `examples/acceptance`（新增 `standard.methods`、`standard.metrics_aliases`、
   `standard.trace_validation`，默认 19/19、沙箱 22/22）与 `bench/soak`

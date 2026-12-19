@@ -23,12 +23,15 @@ import (
 )
 
 type options struct {
-	base      string
-	token     string
-	workspace string
-	report    string
-	timeout   time.Duration
-	sandbox   bool
+	base             string
+	token            string
+	workspace        string
+	report           string
+	timeout          time.Duration
+	sandbox          bool
+	credential       bool
+	targetURL        string
+	credentialSecret string
 }
 
 func main() {
@@ -39,10 +42,17 @@ func main() {
 	flag.StringVar(&opts.report, "report", "acceptance-report.json", "JSON report path (Markdown is written next to it)")
 	flag.DurationVar(&opts.timeout, "timeout", 90*time.Second, "overall timeout")
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "assert run_command allow/deny behavior (requires mock sandbox scenario)")
+	flag.BoolVar(&opts.credential, "credential", false, "assert credential proxy inject/scope/audit behavior (requires mock credential scenario)")
+	flag.StringVar(&opts.targetURL, "target-url", "", "mock credential target base URL (with -credential)")
+	flag.StringVar(&opts.credentialSecret, "credential-secret", "", "expected injected secret value to assert absence from outputs (with -credential)")
 	flag.Parse()
 
 	if opts.token == "" || opts.workspace == "" {
 		fmt.Fprintln(os.Stderr, "acceptance-client: -token and -workspace are required")
+		os.Exit(2)
+	}
+	if opts.credential && (opts.targetURL == "" || opts.credentialSecret == "") {
+		fmt.Fprintln(os.Stderr, "acceptance-client: -credential requires -target-url and -credential-secret")
 		os.Exit(2)
 	}
 	opts.base = strings.TrimRight(opts.base, "/")
@@ -90,6 +100,7 @@ type report struct {
 	DurationMS  int64       `json:"duration_ms"`
 	SSE         sseReport   `json:"sse"`
 	Sandbox     bool        `json:"sandbox"`
+	Credential  bool        `json:"credential"`
 	Checks      []check     `json:"checks"`
 }
 
@@ -112,6 +123,7 @@ func run(opts options) (*report, error) {
 		Result:      "failed",
 		BaseURL:     opts.base,
 		Sandbox:     opts.sandbox,
+		Credential:  opts.credential,
 	}
 	c := &client{base: opts.base, token: opts.token, http: &http.Client{}}
 
@@ -470,13 +482,15 @@ func run(opts options) (*report, error) {
 	}
 	ok("messages", fmt.Sprintf("%d messages; assistant=%q", len(msgs), assistant))
 
-	if opts.sandbox {
-		toolContent := make(map[string]string)
+	toolContent := make(map[string]string)
+	if opts.sandbox || opts.credential {
 		for _, m := range msgs {
 			if m.Role == "tool" {
 				toolContent[m.ToolCallID] = m.Content
 			}
 		}
+	}
+	if opts.sandbox {
 		var allowed struct {
 			ExitCode int    `json:"exit_code"`
 			Stdout   string `json:"stdout"`
@@ -502,6 +516,132 @@ func run(opts options) (*report, error) {
 			return fail("sandbox.denied", fmt.Errorf("rm result error=%q, want denied", denied.Error), raw)
 		}
 		ok("sandbox.denied", "rm rejected before execution")
+	}
+
+	if opts.credential {
+		var allowedHTTP struct {
+			Status  int               `json:"status"`
+			Headers map[string]string `json:"headers"`
+			Body    string            `json:"body"`
+		}
+		raw := toolContent["call_cred_allowed"]
+		if raw == "" {
+			return fail("credential.inject", errors.New("missing allowed http_request tool result"), "")
+		}
+		if err := json.Unmarshal([]byte(raw), &allowedHTTP); err != nil {
+			return fail("credential.inject", fmt.Errorf("decode allowed http_request result: %w", err), raw)
+		}
+		if allowedHTTP.Status != http.StatusOK {
+			return fail("credential.inject", fmt.Errorf("allowed target status = %d, want 200", allowedHTTP.Status), raw)
+		}
+		var targetBody struct {
+			OK         bool   `json:"ok"`
+			Authorized bool   `json:"authorized"`
+			Resource   string `json:"resource"`
+		}
+		if err := json.Unmarshal([]byte(allowedHTTP.Body), &targetBody); err != nil {
+			return fail("credential.inject", fmt.Errorf("decode target body: %w", err), allowedHTTP.Body)
+		}
+		if !targetBody.OK || !targetBody.Authorized || targetBody.Resource != "allowed" {
+			return fail("credential.inject", fmt.Errorf("target body = %+v, want ok+authorized allowed", targetBody), allowedHTTP.Body)
+		}
+		for name := range allowedHTTP.Headers {
+			if strings.EqualFold(name, "set-cookie") {
+				return fail("credential.inject", fmt.Errorf("http_request result leaked response header %q", name), raw)
+			}
+		}
+
+		stats, err := c.targetStats(ctx, opts.targetURL)
+		if err != nil {
+			return fail("credential.inject", err, "")
+		}
+		if stats.AllowedHits != 1 || stats.ForbiddenHits != 0 || stats.UnauthorizedHits != 0 {
+			return fail("credential.inject",
+				fmt.Errorf("target stats = allowed:%d forbidden:%d unauthorized:%d, want 1/0/0",
+					stats.AllowedHits, stats.ForbiddenHits, stats.UnauthorizedHits), "")
+		}
+		ok("credential.inject", "GET /v1/allowed status=200 authorized=true; target hits=1/0/0; Set-Cookie stripped")
+
+		var forbiddenErr struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		raw = toolContent["call_cred_forbidden"]
+		if raw == "" {
+			return fail("credential.scope_denied", errors.New("missing scope-denied http_request tool result"), "")
+		}
+		if err := json.Unmarshal([]byte(raw), &forbiddenErr); err != nil {
+			return fail("credential.scope_denied", fmt.Errorf("decode forbidden result: %w", err), raw)
+		}
+		if forbiddenErr.Error != "denied" || !strings.Contains(forbiddenErr.Message, "credential scope denied") {
+			return fail("credential.scope_denied",
+				fmt.Errorf("forbidden result error=%q message=%q, want denied/credential scope denied",
+					forbiddenErr.Error, forbiddenErr.Message), raw)
+		}
+		stats, err = c.targetStats(ctx, opts.targetURL)
+		if err != nil {
+			return fail("credential.scope_denied", err, "")
+		}
+		if stats.AllowedHits != 1 || stats.ForbiddenHits != 0 || stats.UnauthorizedHits != 0 {
+			return fail("credential.scope_denied",
+				fmt.Errorf("target stats after denial = allowed:%d forbidden:%d unauthorized:%d, want 1/0/0",
+					stats.AllowedHits, stats.ForbiddenHits, stats.UnauthorizedHits), "")
+		}
+		ok("credential.scope_denied", "GET /v1/forbidden denied by lease scope before egress")
+
+		var missingErr struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		raw = toolContent["call_cred_missing"]
+		if raw == "" {
+			return fail("credential.lease_denied", errors.New("missing unknown-credential tool result"), "")
+		}
+		if err := json.Unmarshal([]byte(raw), &missingErr); err != nil {
+			return fail("credential.lease_denied", fmt.Errorf("decode missing-credential result: %w", err), raw)
+		}
+		if missingErr.Error != "credential_invalid" || !strings.Contains(missingErr.Message, "unknown credential") {
+			return fail("credential.lease_denied",
+				fmt.Errorf("missing-credential result error=%q message=%q, want credential_invalid/unknown credential",
+					missingErr.Error, missingErr.Message), raw)
+		}
+		stats, err = c.targetStats(ctx, opts.targetURL)
+		if err != nil {
+			return fail("credential.lease_denied", err, "")
+		}
+		if stats.AllowedHits != 1 || stats.ForbiddenHits != 0 || stats.UnauthorizedHits != 0 {
+			return fail("credential.lease_denied",
+				fmt.Errorf("target stats after unknown credential = allowed:%d forbidden:%d unauthorized:%d, want 1/0/0",
+					stats.AllowedHits, stats.ForbiddenHits, stats.UnauthorizedHits), "")
+		}
+		ok("credential.lease_denied", "unknown credential denied before tool invocation (fail-closed)")
+
+		var privateErr struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		raw = toolContent["call_cred_private"]
+		if raw == "" {
+			return fail("credential.private_target_denied", errors.New("missing uncredentialed private-target result"), "")
+		}
+		if err := json.Unmarshal([]byte(raw), &privateErr); err != nil {
+			return fail("credential.private_target_denied", fmt.Errorf("decode private-target result: %w", err), raw)
+		}
+		if privateErr.Error != "denied" || !strings.Contains(privateErr.Message, "private or loopback") {
+			return fail("credential.private_target_denied",
+				fmt.Errorf("private-target result error=%q message=%q, want denied/private or loopback",
+					privateErr.Error, privateErr.Message), raw)
+		}
+		stats, err = c.targetStats(ctx, opts.targetURL)
+		if err != nil {
+			return fail("credential.private_target_denied", err, "")
+		}
+		if stats.AllowedHits != 1 || stats.ForbiddenHits != 0 || stats.UnauthorizedHits != 0 {
+			return fail("credential.private_target_denied",
+				fmt.Errorf("target stats after private denial = allowed:%d forbidden:%d unauthorized:%d, want 1/0/0",
+					stats.AllowedHits, stats.ForbiddenHits, stats.UnauthorizedHits), "")
+		}
+		ok("credential.private_target_denied", "uncredentialed http_request to loopback target denied before egress")
 	}
 
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
@@ -555,6 +695,101 @@ func run(opts options) (*report, error) {
 				fmt.Errorf("run_command audit outcomes: ok=%t denied=%t, want both", allowed, denied), "")
 		}
 		ok("sandbox.audit", "run_command audit records both ok and denied outcomes")
+	}
+
+	if opts.credential {
+		issued := 0
+		revoked := 0
+		useOK := 0
+		useScopeDenied := 0
+		leaseDenied := false
+		issuedIDs := make(map[string]bool)
+		revokedIDs := make(map[string]bool)
+		for _, ev := range auditEvents {
+			if ev.Actor != "cred" {
+				continue
+			}
+			detail := make(map[string]any)
+			if len(ev.Detail) > 0 {
+				_ = json.Unmarshal(ev.Detail, &detail)
+			}
+			leaseID, _ := detail["lease_id"].(string)
+			reason, _ := detail["reason"].(string)
+			switch ev.Action {
+			case "cred.lease.issued":
+				if ev.Outcome != "ok" || ev.Target != "acceptance-api" {
+					continue
+				}
+				if detail["tool"] != "http_request" || leaseID == "" {
+					return fail("credential.audit", fmt.Errorf("bad issued detail: %s", string(ev.Detail)), "")
+				}
+				issued++
+				issuedIDs[leaseID] = true
+			case "cred.lease.revoked":
+				if ev.Outcome != "ok" || ev.Target != "acceptance-api" || leaseID == "" {
+					return fail("credential.audit", fmt.Errorf("bad revoked event: target=%q detail=%s", ev.Target, string(ev.Detail)), "")
+				}
+				revoked++
+				revokedIDs[leaseID] = true
+			case "cred.use":
+				status, _ := detail["status"].(float64)
+				switch ev.Outcome {
+				case "ok":
+					if ev.Target == "acceptance-api" && detail["host"] == "127.0.0.1" &&
+						detail["method"] == "GET" && status == 200 {
+						useOK++
+					}
+				case "denied":
+					if ev.Target == "acceptance-api" && reason == "scope_denied" {
+						useScopeDenied++
+					}
+				}
+			case "cred.lease.denied":
+				if ev.Outcome == "denied" && ev.Target == "acceptance-missing" &&
+					reason == "credential_not_configured" {
+					leaseDenied = true
+				}
+			}
+		}
+		if issued != 2 || revoked != 2 {
+			return fail("credential.audit",
+				fmt.Errorf("lease audit issued=%d revoked=%d, want 2/2", issued, revoked), "")
+		}
+		for id := range issuedIDs {
+			if !revokedIDs[id] {
+				return fail("credential.audit", fmt.Errorf("issued lease %s was not revoked", id), "")
+			}
+		}
+		if useOK != 1 || useScopeDenied != 1 || !leaseDenied {
+			return fail("credential.audit",
+				fmt.Errorf("cred.use ok=%d scope_denied=%d lease.denied=%t, want 1/1/true",
+					useOK, useScopeDenied, leaseDenied), "")
+		}
+		ok("credential.audit",
+			fmt.Sprintf("cred.lease.issued=%d revoked=%d; cred.use ok+scope_denied; cred.lease.denied recorded", issued, revoked))
+
+		needle := opts.credentialSecret
+		var haystack strings.Builder
+		haystack.WriteString(rep.SSE.Text)
+		haystack.WriteString(assistant)
+		for _, m := range msgs {
+			haystack.WriteString(m.Role)
+			haystack.WriteString(m.Content)
+			haystack.WriteString(m.Name)
+			haystack.WriteString(m.ToolCallID)
+		}
+		for _, ev := range auditEvents {
+			haystack.WriteString(ev.Actor)
+			haystack.WriteString(ev.Action)
+			haystack.WriteString(ev.Outcome)
+			haystack.WriteString(ev.Target)
+			haystack.Write(ev.Detail)
+		}
+		if strings.Contains(haystack.String(), needle) {
+			return fail("credential.secret_safe",
+				errors.New("credential secret value appeared in SSE text, messages, tool results or audit details"), "")
+		}
+		ok("credential.secret_safe", "secret absent from SSE text, messages, tool results and audit details")
 	}
 
 	var verify struct {
@@ -666,6 +901,7 @@ func (c *client) waitTurn(ctx context.Context, sessionID, turnID, want string) (
 
 type message struct {
 	Role       string `json:"role"`
+	Name       string `json:"name,omitempty"`
 	Content    string `json:"content"`
 	ToolCallID string `json:"tool_call_id"`
 }
@@ -681,9 +917,39 @@ func (c *client) messages(ctx context.Context, sessionID string) ([]message, err
 }
 
 type auditEvent struct {
-	Action  string `json:"action"`
-	Outcome string `json:"outcome"`
-	Target  string `json:"target"`
+	Actor   string          `json:"actor"`
+	Action  string          `json:"action"`
+	Outcome string          `json:"outcome"`
+	Target  string          `json:"target"`
+	Detail  json.RawMessage `json:"detail"`
+}
+
+type targetStats struct {
+	AllowedHits      int64 `json:"allowed_hits"`
+	ForbiddenHits    int64 `json:"forbidden_hits"`
+	UnauthorizedHits int64 `json:"unauthorized_hits"`
+}
+
+func (c *client) targetStats(ctx context.Context, targetURL string) (targetStats, error) {
+	var out targetStats
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		strings.TrimRight(targetURL, "/")+"/__stats", nil)
+	if err != nil {
+		return out, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return out, fmt.Errorf("get target stats: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return out, fmt.Errorf("get target stats: %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, fmt.Errorf("decode target stats: %w", err)
+	}
+	return out, nil
 }
 
 func (c *client) audit(ctx context.Context, sessionID string) ([]auditEvent, error) {
@@ -946,6 +1212,7 @@ func writeReport(path string, rep *report) error {
 	fmt.Fprintf(&b, "- **Session**: %s\n", rep.SessionID)
 	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
 	fmt.Fprintf(&b, "- **Sandbox**: %t\n", rep.Sandbox)
+	fmt.Fprintf(&b, "- **Credential proxy**: %t\n", rep.Credential)
 	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
 	fmt.Fprintf(&b, "## SSE reconnect\n\n")
 	fmt.Fprintf(&b, "- First event id: %d\n", rep.SSE.FirstEventID)

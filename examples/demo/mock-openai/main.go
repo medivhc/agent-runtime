@@ -1,10 +1,13 @@
 // Command mock-openai is a deterministic OpenAI-compatible Chat Completions
 // server used by the end-to-end demo. It never contacts a real model.
 //
-// Two scenarios are supported:
+// Three scenarios are supported:
 //
-//	write   - write hello.txt, then summarize (default)
-//	sandbox - write hello.txt, run `ls`, attempt a denied `rm`, then summarize
+//	write      - write hello.txt, then summarize (default)
+//	sandbox    - write hello.txt, run `ls`, attempt a denied `rm`, then summarize
+//	credential - write hello.txt, exercise http_request credential injection,
+//	             scope denial, unknown-credential fail-closed and private-target
+//	             denial against -target-url, then summarize
 package main
 
 import (
@@ -13,6 +16,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -67,17 +71,19 @@ type usage struct {
 }
 
 const (
-	responseID  = "chatcmpl-agent-runtime-demo"
-	toolCallID  = "call_demo_1"
-	fileContent = "hello from agent-runtime demo\n"
-	writeText   = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
-	sandboxText = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
+	responseID     = "chatcmpl-agent-runtime-demo"
+	toolCallID     = "call_demo_1"
+	fileContent    = "hello from agent-runtime demo\n"
+	writeText      = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
+	sandboxText    = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
+	credentialText = "hello.txt 已写入；带凭据的 http_request 由运行时注入请求头并成功，越权路径、未知凭据和未授权的内网目标均被拒绝。"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7420", "listen address")
 	failFirst := flag.Int("fail-first", 0, "return 500 for the first N requests (demonstrates retries)")
-	scenario := flag.String("scenario", "write", "demo scenario: write | sandbox")
+	scenario := flag.String("scenario", "write", "demo scenario: write | sandbox | credential")
+	targetURL := flag.String("target-url", "http://127.0.0.1:17422", "mock credential target base URL for scenario credential")
 	delay := flag.Duration("delay", 0, "delay each completion so clients can cancel or crash mid-turn")
 	verbose := flag.Bool("verbose", true, "log each model request")
 	flag.Parse()
@@ -134,10 +140,10 @@ func main() {
 				n, req.Model, req.Stream, len(req.Messages), toolCount, *scenario)
 		}
 		if req.Stream {
-			serveStream(w, req.Model, *scenario, toolCount)
+			serveStream(w, req.Model, *scenario, toolCount, strings.TrimRight(*targetURL, "/"))
 			return
 		}
-		serveJSON(w, req.Model, *scenario, toolCount)
+		serveJSON(w, req.Model, *scenario, toolCount, strings.TrimRight(*targetURL, "/"))
 	})
 
 	log.Printf("mock OpenAI provider listening on http://%s/v1 (model demo-model, scenario %s)", *addr, *scenario)
@@ -146,10 +152,10 @@ func main() {
 	}
 }
 
-func serveJSON(w http.ResponseWriter, model, scenario string, toolCount int) {
+func serveJSON(w http.ResponseWriter, model, scenario string, toolCount int, targetURL string) {
 	msg := chatMessage{Role: "assistant", Content: mustRaw(finalText(scenario))}
 	finish := "stop"
-	if call, ok := nextCall(scenario, toolCount); ok {
+	if call, ok := nextCall(scenario, toolCount, targetURL); ok {
 		msg.Content = mustRaw("")
 		msg.ToolCalls = []toolCall{call}
 		finish = "tool_calls"
@@ -163,7 +169,7 @@ func serveJSON(w http.ResponseWriter, model, scenario string, toolCount int) {
 	})
 }
 
-func serveStream(w http.ResponseWriter, model, scenario string, toolCount int) {
+func serveStream(w http.ResponseWriter, model, scenario string, toolCount int, targetURL string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -186,7 +192,7 @@ func serveStream(w http.ResponseWriter, model, scenario string, toolCount int) {
 		return chunk{ID: responseID, Object: "chat.completion.chunk", Model: model, Choices: []choice{c}}
 	}
 
-	if call, ok := nextCall(scenario, toolCount); ok {
+	if call, ok := nextCall(scenario, toolCount, targetURL); ok {
 		// Split the arguments across two deltas so the provider's SSE
 		// aggregation logic is exercised by the demo.
 		half := len(call.Function.Arguments) / 2
@@ -228,8 +234,21 @@ func serveStream(w http.ResponseWriter, model, scenario string, toolCount int) {
 	}
 }
 
-func nextCall(scenario string, toolCount int) (toolCall, bool) {
+func nextCall(scenario string, toolCount int, targetURL string) (toolCall, bool) {
 	switch scenario {
+	case "credential":
+		switch toolCount {
+		case 0:
+			return writeFileCall(), true
+		case 1:
+			return httpRequestCall("call_cred_allowed", targetURL+"/v1/allowed", "acceptance-api"), true
+		case 2:
+			return httpRequestCall("call_cred_forbidden", targetURL+"/v1/forbidden", "acceptance-api"), true
+		case 3:
+			return httpRequestCall("call_cred_missing", targetURL+"/v1/allowed", "acceptance-missing"), true
+		case 4:
+			return httpRequestCall("call_cred_private", targetURL+"/v1/allowed", ""), true
+		}
 	case "sandbox":
 		switch toolCount {
 		case 0:
@@ -250,8 +269,11 @@ func nextCall(scenario string, toolCount int) (toolCall, bool) {
 }
 
 func finalText(scenario string) string {
-	if scenario == "sandbox" {
+	switch scenario {
+	case "sandbox":
 		return sandboxText
+	case "credential":
+		return credentialText
 	}
 	return writeText
 }
@@ -278,6 +300,18 @@ func commandCall(id string, argv []string) toolCall {
 	call.Function.Name = "run_command"
 	payload, _ := json.Marshal(map[string]any{"argv": argv})
 	call.Function.Arguments = string(payload)
+	return call
+}
+
+func httpRequestCall(id, url, credential string) toolCall {
+	call := toolCall{ID: id, Type: "function"}
+	call.Function.Name = "http_request"
+	payload := map[string]any{"method": "GET", "url": url}
+	if credential != "" {
+		payload["credential"] = credential
+	}
+	raw, _ := json.Marshal(payload)
+	call.Function.Arguments = string(raw)
 	return call
 }
 

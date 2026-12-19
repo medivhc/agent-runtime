@@ -74,7 +74,9 @@
       已归档（含验收、demo、归档校验和与解包 `version`/`doctor` 证据）。
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → I2 公开标准接口加固矩阵 → SSE 断线重连 →
-      audit，报告无失败项；当前为 19 项检查，`ACCEPTANCE_SANDBOX=1` 为 22 项）
+      audit，报告无失败项；当前默认 19 项检查，`ACCEPTANCE_SANDBOX=1` 为 22 项，
+      `ACCEPTANCE_CREDENTIALS=1` 为 25 项并覆盖凭据注入/越权与内网拒绝/lease 审计/
+      秘密不外泄）
 - [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证、I2 标准接口/加固
       响应头/405 检查与 SIGTERM 优雅退出；JSON 报告记录
       `load_avg_start`/`load_avg_end` 负载上下文）
