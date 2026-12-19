@@ -9,16 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P55 MCP resources support: extended the stdio MCP adapter with
-  `resources/list` (paginated), `resources/templates/list` (paginated; JSON-RPC
-  `-32601` treated as no templates) and `resources/read` with URI/base64/text-or-blob
-  validation. Servers advertising the resources capability now get two reserved
-  helper tools registered in `serve`/`run`: `mcp_<server>_list_resources` returning
-  normalized `resources` + `resourceTemplates` JSON, and `mcp_<server>_read_resource`
-  accepting `{"uri":"..."}` and returning text contents or marked base64 blobs plus
-  structured contents. Added helper-process tests for pagination, capability gating,
-  duplicate/error validation, registry invocation and command wiring; updated
-  README, config, design docs and CHANGELOG.
+- P55 MCP-adapter acceptance/docs alignment: `examples/acceptance` gained an
+  `ACCEPTANCE_MCP=1` mode backed by a local stdio MCP fixture
+  (`examples/acceptance/mock-mcp` implementing `initialize`, `tools/list` and
+  `tools/call` for `ping` and a remote `fail`) and a `mcp` mock-provider scenario.
+  The mode registers the fixture via `mcp_servers.acceptance` and appends 3 checks
+  (`mcp.tool_call`, `mcp.error`, `mcp.audit`) covering tool registration,
+  argument validation/text flattening (`pong:hello-mcp`), `isError` normalization
+  (`remote boom`, audit outcome `error`) and `tool.start`/`tool.finish` audit
+  events. Reports gain an `mcp` flag / `MCP adapter` Markdown row preserved by
+  `gc-check`. Current acceptance counts: default 24/24, sandbox 27/27, credential
+  mode 30/30, MCP mode 27/27. Added `TestMCPDocsAndAcceptance`, synced
+  acceptance/GA/product/benchmark docs and refreshed soak (12/12) plus 20-sample
+  benchmark evidence on `c8a8f46` (docs/benchmarks.md §26,
+  docs/product-acceptance.md §15). No runtime changes.
 - P54 data-retention/gc acceptance/docs alignment: `examples/acceptance` now always
   runs an offline `gc` phase after gracefully stopping `serve`. A new
   `examples/acceptance/gc-check` helper drives the real `agent-runtime gc --config`

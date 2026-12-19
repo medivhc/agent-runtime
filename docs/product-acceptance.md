@@ -529,3 +529,45 @@ P53 的离线数据保留命令已进入 `examples/acceptance` 默认流程：�
 数据保留语义、检查项与证据。本轮验收运行使用独立 `AGENT_TRACE_DIR` 避免共享
 `./out` 历史 trace 段的干扰。完整基准/soak 数据与负载窗口见
 [`docs/benchmarks.md`](./benchmarks.md) §25。
+
+## 15. P55 MCP stdio 适配器验收矩阵（2026-12-19）
+
+> 分支：`p55-par-acceptance`（基于 `origin/main` `c8a8f46`，已含 P54 MCP stdio 适配器
+> 与离线 `gc`/数据保留验收）· 范围：把 P54 MCP 适配器同步进黑盒验收矩阵，补验收
+> 用例、文档一致性测试与基准/soak 证据；不修改运行时。
+
+`examples/acceptance/run.sh` 新增 `ACCEPTANCE_MCP=1` 模式（与沙箱/凭据模式互斥，
+mock provider 走 `mcp` 场景），配置中通过 `mcp_servers.acceptance` 启动本地 stdio
+fixture `examples/acceptance/mock-mcp`。fixture 实现换行分隔 JSON-RPC 2.0：
+`initialize` 协商 `2024-11-05` 并声明 `tools` 能力，`tools/list` 返回 `ping` 与
+`fail` 两个工具，`tools/call` 分别返回文本 `pong:<message>` 与
+`isError=true` 的 `remote boom`。场景依次执行 `write_file`、
+`mcp_acceptance_ping`（参数 `{"message":"hello-mcp"}`）、`mcp_acceptance_fail`，
+在线阶段仍以 `SIGTERM` 停止 `serve` 后执行离线 `gc` 阶段；报告新增 `mcp` 布尔
+标记与 `MCP adapter` Markdown 行（`gc-check` 重写报告时保留）。新增 3 项检查：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `mcp.tool_call` | `initialize` 握手 + `tools/list` 注册后，`mcp_acceptance_ping` 经 JSON Schema 参数校验转发 `tools/call`，MCP 文本内容回填为 `pong:hello-mcp` |
+| `mcp.error` | `mcp_acceptance_fail` 的 `isError=true` 远程失败归一化为 error 结果（tool 内容 `remote boom`，审计 outcome=`error`） |
+| `mcp.audit` | 两个 MCP 工具均记录 `tool.start`（ok）与 `tool.finish`，outcome 分别为 `ok` / `error` |
+
+当前验收计数：默认 `make acceptance` **PASS（24/24 checks）**，沙箱
+`ACCEPTANCE_SANDBOX=1` **PASS（27/27 checks）**，凭据代理 `ACCEPTANCE_CREDENTIALS=1`
+**PASS（30/30 checks）**，MCP 模式 `ACCEPTANCE_MCP=1` **PASS（27/27 checks）**；
+四种模式都包含 5 项离线 `gc` 检查。本轮在 `c8a8f46` 上串行执行（无同机自建并发
+任务；共享开发机负载约 9–14）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 ACCEPTANCE_OUT=/tmp/opencode/p55-acceptance-mcp ACCEPTANCE_AGENT_PORT=19119 ACCEPTANCE_MOCK_PORT=19120 bash examples/acceptance/run.sh` | **PASS（27/27 checks）** | 3 项 `mcp.*` 全过（`pong:hello-mcp`、`remote boom`、ping=ok/fail=error 审计）；SSE 重放 3 条（ids 10..12）；`gc` 级联 turns=1 messages=8 tool_calls=0 provider_calls=4，audit 24→26、1 条 lease 保留、hash chain 26 条通过 |
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p55-acceptance-default`（端口 19219/19220） | **PASS（24/24 checks）** | 5 项 `gc.*`；`gc` 级联 messages=4/provider_calls=2，audit 19→21、hash chain 21 条通过 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1`（端口 19319/19320） | **PASS（27/27 checks）** | 沙箱 allow/deny/audit + 5 项 `gc.*`；级联 messages=8/provider_calls=4，audit 23→25、hash chain 25 条通过 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1`（端口 19419/19420，vault/target 19421/19422） | **PASS（30/30 checks）** | 6 项凭据检查 + 5 项 `gc.*`；2 条真实 lease 保留，audit 34→36、hash chain 36 条通过，秘密值仍未出现在日志/报告 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p55-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions（34.6 turns/s）；`standard_endpoints` PASS；RSS 42.9→47.9 MiB（增长 5.0 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 23.7 ms；`load_avg` 9.65/6.18/5.54 → 9.65/6.18/5.54 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p55-refresh bench/regression/refresh.sh` | **完成（20 样本）** | `cold_start 47.352 ms`、`dispatch 1.160 ms`、`context_assembly 0.891 ms`；load startup 9.65/6.18/5.54、dispatch 9.04/6.11/5.52 → 13.59/7.21/5.89，仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`internal/docs` 新增 `TestMCPDocsAndAcceptance`，锁定 fixture、mock 场景、验收客户端、
+`run.sh` 与 README/GA/产品验收/基准/变更记录中的 MCP 适配器证据标记。本轮验收运行使用
+独立 `AGENT_TRACE_DIR` 避免共享 `./out` 历史 trace 段的干扰。完整基准/soak 数据与
+负载窗口见 [`docs/benchmarks.md`](./benchmarks.md) §26。

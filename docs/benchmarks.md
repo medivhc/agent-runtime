@@ -1,21 +1,22 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
 > P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`，
 > P52 `p52-par-bench-soak` / `p52-par-acceptance`，P53 `p53-par-acceptance`，
-> P54 `p54-par-acceptance`
+> P54 `p54-par-acceptance`，P55 `p55-par-acceptance`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
 > P37 被测 `52aa5b3`（P36 合入点），对照仍为 `4eed4c4`；
 > P41 被测 `828cac2`（P40 合入点），对照为 P37 分支 `0d1cf50` 构建的二进制；
 > P52 被测 `6f2202d`（P51 合入点）；P52 验收/文档对 `1e15b63`（P51 加固 + P52 二轮合入点）；
-> P53 凭据代理验收对 `81b27bd`；P54 数据保留/`gc` 验收对 `051c2fc`（P53 合入点）
+> P53 凭据代理验收对 `81b27bd`；P54 数据保留/`gc` 验收对 `051c2fc`（P53 合入点）；
+> P55 MCP 适配器验收对 `c8a8f46`（P54 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
@@ -34,7 +35,7 @@
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
 > 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21；P52 基准与
 > soak 二轮复测见 §22；P52 I2 加固验收、P53 凭据代理验收、P54 数据保留/`gc`
-> 验收与各轮基准刷新见 §23/§24/§25。
+> 验收、P55 MCP 适配器验收与各轮基准刷新见 §23/§24/§25/§26。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -1967,8 +1968,63 @@ CLI，分别执行 `--session-retention 24h --dry-run --json` 与
 [`docs/product-acceptance.md`](./product-acceptance.md) §14 与
 [`docs/recovery.md`](./recovery.md) §3。
 
-## 26. 变更记录
+## 26. P55：MCP stdio 适配器验收与最新 main 基准/soak 同步（2026-12-19）
 
+> 分支：`p55-par-acceptance` · 基线：`origin/main` `c8a8f46`（含 P54 MCP stdio 适配器与
+> 离线 `gc`/数据保留验收）· 范围：把 P54 MCP 适配器纳入黑盒验收矩阵，补验收用例、
+> 文档一致性测试并串行刷新验收/soak/基准证据，不修改运行时。
+
+`examples/acceptance` 新增 `ACCEPTANCE_MCP=1` 模式（与沙箱/凭据模式互斥），配置通过
+`mcp_servers.acceptance` 启动本地 stdio fixture `examples/acceptance/mock-mcp`，mock
+provider 走 `mcp` 场景依次执行 `write_file`、`mcp_acceptance_ping`
+（`{"message":"hello-mcp"}`）、`mcp_acceptance_fail`。新增 3 项检查：
+
+- `mcp.tool_call`：`initialize` 握手 + `tools/list` 注册后，`mcp_acceptance_ping`
+  经 JSON Schema 参数校验转发 `tools/call`，文本内容扁平化为 `pong:hello-mcp`；
+- `mcp.error`：`mcp_acceptance_fail` 的 `isError=true` 远程失败归一化为 error 结果
+  （内容 `remote boom`，审计 outcome=`error`）；
+- `mcp.audit`：两个 MCP 工具均记录 `tool.start`（ok）与 `tool.finish`
+  （outcome `ok`/`error`）。
+
+报告新增 `mcp` 布尔标记与 `MCP adapter` Markdown 行，`gc-check` 重写离线报告时保留。
+当前验收计数：默认 **24/24**、沙箱 **27/27**、凭据代理 **30/30**、MCP 模式
+**27/27**（四种模式均含 5 项 `gc.*`）。本轮在 `c8a8f46` 上串行执行（无同机自建并发
+任务；共享开发机负载约 9–14，绝对值仅作有界窗口记录）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 bash examples/acceptance/run.sh`（端口 19119/19120） | **PASS 27/27**；3 项 `mcp.*` 全过；`gc` 级联 messages=8/provider_calls=4，audit 24→26、hash chain 26 条 ok |
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 19219/19220） | **PASS 24/24**；`gc` 级联 messages=4/provider_calls=2，audit 19→21 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 19319/19320） | **PASS 27/27**；`gc` 级联 messages=8/provider_calls=4，audit 23→25 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 19419/19420，vault/target 19421/19422） | **PASS 30/30**；2 条真实 lease 保留，audit 34→36、hash chain 36 条 ok |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p55-soak make soak` | **PASS 12/12**；60 turns / 12 sessions（34.6 turns/s，p50 45.2 ms / p95 57.4 ms）；`standard_endpoints` PASS；RSS 42.9→47.9 MiB（增长 5.0 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 23.7 ms；`load_avg` 9.65/6.18/5.54 → 9.65/6.18/5.54 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p55-refresh bench/regression/refresh.sh` | **完成 20 样本**；`cold_start 47.352 ms`、`dispatch 1.160 ms`、`context_assembly 0.891 ms`；`load_avg` startup 9.65/6.18/5.54、dispatch 9.04/6.11/5.52 → 13.59/7.21/5.89 |
+
+本轮基准刷新结果（`cold_start` 单次 max 1794.748 ms 为共享主机负载尖峰，min
+37.967 ms；绝对值不替代低负载同窗口 A/B 回归判定）：
+
+| 指标 | P55 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 47.352 ms | 37.967 | 1794.748 | 20 |
+| `dispatch` | 1.160 ms | 1.072 | 2.033 | 20 |
+| `context_assembly` | 0.891 ms | 0.757 | 1.423 | 20 |
+
+本轮验收运行使用独立 `AGENT_TRACE_DIR`；MCP fixture 进程由 `serve` 启动/退出时清理，
+不进入 TTFT/流式吞吐主基准，其正确性由上述黑盒验收与 `internal/mcp`、
+`cmd/agent-runtime/mcp_test.go` 覆盖。完整验收矩阵与 MCP 适配器说明见
+[`docs/product-acceptance.md`](./product-acceptance.md) §15 与
+[`docs/config.md`](./config.md) §2.6。
+
+## 27. 变更记录
+
+- **P55 验收/文档（2026-12-19）**：在 `c8a8f46` 上把 P54 MCP stdio 适配器纳入
+  `examples/acceptance`（新增 `ACCEPTANCE_MCP=1` 模式与本地 fixture
+  `examples/acceptance/mock-mcp`，`mcp.tool_call`、`mcp.error`、`mcp.audit` 3 项
+  检查，MCP 模式 27/27、默认 24/24、沙箱 27/27、凭据代理 30/30），并新增
+  `TestMCPDocsAndAcceptance`；串行复跑验收、`make soak`（12/12）与 20 样本
+  `refresh.sh`（`cold_start 47.352 ms`、`dispatch 1.160 ms`、
+  `context_assembly 0.891 ms`，load 约 9.0–13.6），记录于本节与
+  `docs/product-acceptance.md` §15；不修改运行时。
 - **P54 验收/文档（2026-12-19）**：在 `051c2fc` 上把 P53 数据保留/离线 `gc` 纳入
   `examples/acceptance` 默认流程（停止 `serve` 后由 `gc-check` 驱动真实 `gc` CLI，
   新增 `gc.dry_run`、`gc.session_purge`、`gc.idempotency`、`gc.compliance_retention`、

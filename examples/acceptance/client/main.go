@@ -30,6 +30,7 @@ type options struct {
 	timeout          time.Duration
 	sandbox          bool
 	credential       bool
+	mcp              bool
 	targetURL        string
 	credentialSecret string
 	deferSummary     bool
@@ -44,6 +45,7 @@ func main() {
 	flag.DurationVar(&opts.timeout, "timeout", 90*time.Second, "overall timeout")
 	flag.BoolVar(&opts.sandbox, "sandbox", false, "assert run_command allow/deny behavior (requires mock sandbox scenario)")
 	flag.BoolVar(&opts.credential, "credential", false, "assert credential proxy inject/scope/audit behavior (requires mock credential scenario)")
+	flag.BoolVar(&opts.mcp, "mcp", false, "assert stdio MCP tool adapter call/error/audit behavior (requires mock mcp scenario)")
 	flag.StringVar(&opts.targetURL, "target-url", "", "mock credential target base URL (with -credential)")
 	flag.StringVar(&opts.credentialSecret, "credential-secret", "", "expected injected secret value to assert absence from outputs (with -credential)")
 	flag.BoolVar(&opts.deferSummary, "defer-summary", false, "skip the final PASS line (a follow-up gc phase appends checks)")
@@ -51,6 +53,10 @@ func main() {
 
 	if opts.token == "" || opts.workspace == "" {
 		fmt.Fprintln(os.Stderr, "acceptance-client: -token and -workspace are required")
+		os.Exit(2)
+	}
+	if opts.mcp && (opts.sandbox || opts.credential) {
+		fmt.Fprintln(os.Stderr, "acceptance-client: -mcp cannot be combined with -sandbox or -credential")
 		os.Exit(2)
 	}
 	if opts.credential && (opts.targetURL == "" || opts.credentialSecret == "") {
@@ -105,6 +111,7 @@ type report struct {
 	SSE         sseReport   `json:"sse"`
 	Sandbox     bool        `json:"sandbox"`
 	Credential  bool        `json:"credential"`
+	MCP         bool        `json:"mcp"`
 	GC          bool        `json:"gc"`
 	Checks      []check     `json:"checks"`
 }
@@ -129,6 +136,7 @@ func run(opts options) (*report, error) {
 		BaseURL:     opts.base,
 		Sandbox:     opts.sandbox,
 		Credential:  opts.credential,
+		MCP:         opts.mcp,
 	}
 	c := &client{base: opts.base, token: opts.token, http: &http.Client{}}
 
@@ -488,7 +496,7 @@ func run(opts options) (*report, error) {
 	ok("messages", fmt.Sprintf("%d messages; assistant=%q", len(msgs), assistant))
 
 	toolContent := make(map[string]string)
-	if opts.sandbox || opts.credential {
+	if opts.sandbox || opts.credential || opts.mcp {
 		for _, m := range msgs {
 			if m.Role == "tool" {
 				toolContent[m.ToolCallID] = m.Content
@@ -649,6 +657,28 @@ func run(opts options) (*report, error) {
 		ok("credential.private_target_denied", "uncredentialed http_request to loopback target denied before egress")
 	}
 
+	if opts.mcp {
+		pingRaw := toolContent["call_mcp_ping"]
+		if pingRaw == "" {
+			return fail("mcp.tool_call", errors.New("missing mcp_acceptance_ping tool result"), "")
+		}
+		if strings.TrimSpace(pingRaw) != "pong:hello-mcp" {
+			return fail("mcp.tool_call",
+				fmt.Errorf("mcp_acceptance_ping result = %q, want %q", strings.TrimSpace(pingRaw), "pong:hello-mcp"), pingRaw)
+		}
+		ok("mcp.tool_call", "mcp_acceptance_ping returned flattened text pong:hello-mcp")
+
+		failRaw := toolContent["call_mcp_fail"]
+		if failRaw == "" {
+			return fail("mcp.error", errors.New("missing mcp_acceptance_fail tool result"), "")
+		}
+		if strings.TrimSpace(failRaw) != "remote boom" {
+			return fail("mcp.error",
+				fmt.Errorf("mcp_acceptance_fail result = %q, want remote boom", strings.TrimSpace(failRaw)), failRaw)
+		}
+		ok("mcp.error", "remote isError=true result normalized to error outcome with content remote boom")
+	}
+
 	data, err := os.ReadFile(filepath.Join(opts.workspace, "hello.txt"))
 	if err != nil {
 		return fail("workspace", err, "")
@@ -700,6 +730,41 @@ func run(opts options) (*report, error) {
 				fmt.Errorf("run_command audit outcomes: ok=%t denied=%t, want both", allowed, denied), "")
 		}
 		ok("sandbox.audit", "run_command audit records both ok and denied outcomes")
+	}
+
+	if opts.mcp {
+		startOK := make(map[string]bool)
+		finish := make(map[string]string)
+		for _, ev := range auditEvents {
+			if ev.Action != "tool.start" && ev.Action != "tool.finish" {
+				continue
+			}
+			if ev.Target != "mcp_acceptance_ping" && ev.Target != "mcp_acceptance_fail" {
+				continue
+			}
+			switch ev.Action {
+			case "tool.start":
+				if ev.Outcome == "ok" {
+					startOK[ev.Target] = true
+				}
+			case "tool.finish":
+				finish[ev.Target] = ev.Outcome
+			}
+		}
+		for _, name := range []string{"mcp_acceptance_ping", "mcp_acceptance_fail"} {
+			if !startOK[name] {
+				return fail("mcp.audit", fmt.Errorf("missing ok tool.start for %s", name), "")
+			}
+		}
+		if finish["mcp_acceptance_ping"] != "ok" {
+			return fail("mcp.audit",
+				fmt.Errorf("tool.finish outcome for mcp_acceptance_ping = %q, want ok", finish["mcp_acceptance_ping"]), "")
+		}
+		if finish["mcp_acceptance_fail"] != "error" {
+			return fail("mcp.audit",
+				fmt.Errorf("tool.finish outcome for mcp_acceptance_fail = %q, want error", finish["mcp_acceptance_fail"]), "")
+		}
+		ok("mcp.audit", "tool.start/tool.finish recorded for both MCP tools; outcomes ping=ok fail=error")
 	}
 
 	if opts.credential {
@@ -1218,6 +1283,7 @@ func writeReport(path string, rep *report) error {
 	fmt.Fprintf(&b, "- **Turn**: %s\n", rep.TurnID)
 	fmt.Fprintf(&b, "- **Sandbox**: %t\n", rep.Sandbox)
 	fmt.Fprintf(&b, "- **Credential proxy**: %t\n", rep.Credential)
+	fmt.Fprintf(&b, "- **MCP adapter**: %t\n", rep.MCP)
 	fmt.Fprintf(&b, "- **Data retention / gc**: %t\n", rep.GC)
 	fmt.Fprintf(&b, "- **Duration**: %d ms\n\n", rep.DurationMS)
 	fmt.Fprintf(&b, "## SSE reconnect\n\n")
