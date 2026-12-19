@@ -63,6 +63,17 @@ func runHelperServer() {
 			}},
 		}
 	}
+	samplingAdvertised := false
+	samplingResponse := ""
+	var pendingSamplingCall json.RawMessage
+	samplingPayload := func() map[string]any {
+		return map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf(`{"advertised":%t,"response":%s}`, samplingAdvertised, samplingResponse),
+			}},
+		}
+	}
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var req struct {
@@ -77,14 +88,24 @@ func runHelperServer() {
 			continue
 		}
 		if req.Method == "" {
+			response := ""
 			if len(req.Result) > 0 {
-				rootsResponse = string(req.Result)
+				response = string(req.Result)
 			} else if len(req.Error) > 0 {
-				rootsResponse = string(req.Error)
+				response = string(req.Error)
 			}
-			if len(pendingRootsCall) > 0 {
-				reply(pendingRootsCall, rootsPayload())
-				pendingRootsCall = nil
+			if mode == "sampling" {
+				samplingResponse = response
+				if len(pendingSamplingCall) > 0 {
+					reply(pendingSamplingCall, samplingPayload())
+					pendingSamplingCall = nil
+				}
+			} else {
+				rootsResponse = response
+				if len(pendingRootsCall) > 0 {
+					reply(pendingRootsCall, rootsPayload())
+					pendingRootsCall = nil
+				}
 			}
 			continue
 		}
@@ -107,6 +128,13 @@ func runHelperServer() {
 				}
 				_ = json.Unmarshal(req.Params, &params)
 				_, rootsAdvertised = params.Capabilities["roots"]
+			case "sampling":
+				caps = map[string]any{"tools": map[string]any{}}
+				var params struct {
+					Capabilities map[string]json.RawMessage `json:"capabilities"`
+				}
+				_ = json.Unmarshal(req.Params, &params)
+				_, samplingAdvertised = params.Capabilities["sampling"]
 			}
 			reply(req.ID, map[string]any{
 				"protocolVersion": "2024-11-05",
@@ -127,6 +155,16 @@ func runHelperServer() {
 					"tools": []any{map[string]any{
 						"name":        "show_roots",
 						"description": "Return captured roots/list response",
+						"inputSchema": map[string]any{"type": "object"},
+					}},
+				})
+				continue
+			}
+			if mode == "sampling" {
+				reply(req.ID, map[string]any{
+					"tools": []any{map[string]any{
+						"name":        "ask",
+						"description": "Request a sample from the client",
 						"inputSchema": map[string]any{"type": "object"},
 					}},
 				})
@@ -215,6 +253,32 @@ func runHelperServer() {
 				Arguments json.RawMessage `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
+			if mode == "sampling" {
+				if params.Name != "ask" {
+					replyErr(req.ID, -32602, "unknown tool")
+					continue
+				}
+				pendingSamplingCall = append(json.RawMessage(nil), req.ID...)
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "srv-sampling-1",
+					"method":  "sampling/createMessage",
+					"params": map[string]any{
+						"messages": []any{
+							map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": "hello sample"}},
+							map[string]any{"role": "assistant", "content": map[string]any{"type": "text", "text": "prior answer"}},
+						},
+						"systemPrompt":     "be brief",
+						"includeContext":   "none",
+						"maxTokens":        64,
+						"temperature":      0.2,
+						"stopSequences":    []any{"END", "STOP"},
+						"modelPreferences": map[string]any{"hints": []any{map[string]any{"name": "ignored-model"}}},
+						"metadata":         map[string]any{"trace": "t1"},
+					},
+				})
+				continue
+			}
 			if mode == "roots" {
 				if params.Name != "show_roots" {
 					replyErr(req.ID, -32602, "unknown tool")

@@ -9,6 +9,20 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P59 MCP sampling capability: `mcp.ServerConfig` gained an optional
+  `Sampling` handler. When set, `Connect` advertises `sampling` in the
+  `initialize` client capabilities and answers server-initiated
+  `sampling/createMessage` requests asynchronously with bounded validation
+  (messages/roles/content/maxTokens/includeContext/stopSequences), defensive
+  copies, timeout/Close cancellation, and JSON-RPC error mapping. Without a
+  handler the capability is not advertised and requests still return `-32601`.
+  `serve`/`run` wire the configured provider into MCP sampling via
+  `newProviderSamplingHandler`, mapping messages, temperature, maxTokens and
+  stop sequences to `provider.ChatRequest` (adding `StopSequences`/wire `stop`)
+  and mapping `finish_reason=length` to `stopReason=maxTokens`. Added helper
+  subprocess tests for sampling enable/disable/errors/validation plus command
+  wiring and handler unit tests; appended P59 notes to README, config, and
+  design docs.
 - P58 MCP client roots capability: `mcp.ServerConfig` gained validated `Roots`
   and `Connect` now advertises `roots` (`listChanged=false`) when roots are
   configured, answering server-initiated `roots/list` requests while returning

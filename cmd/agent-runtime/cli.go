@@ -156,7 +156,7 @@ func runOnce(args []string) error {
 			return fmt.Errorf("run: register run_command: %w", err)
 		}
 	}
-	cleanupMCP, err := registerMCPTools(context.Background(), cfg, registry)
+	cleanupMCP, err := registerMCPTools(context.Background(), cfg, registry, newProviderSamplingHandler(prov, modelName))
 	if err != nil {
 		return fmt.Errorf("run: %w", err)
 	}

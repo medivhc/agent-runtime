@@ -4,9 +4,9 @@
 // The client speaks newline-delimited JSON-RPC 2.0 to a trusted server process
 // configured by the operator. It supports the initialize handshake, paginated
 // tools/list and resources/list + resources/templates/list, concurrent
-// tools/call and resources/read requests, prompts/list + prompts/get, and
-// client-side roots/list responses. No MCP server is started unless it is
-// listed in mcp_servers.
+// tools/call and resources/read requests, prompts/list + prompts/get,
+// client-side roots/list responses, and optional sampling/createMessage
+// handling. No MCP server is started unless it is listed in mcp_servers.
 package mcp
 
 import (
@@ -45,6 +45,10 @@ const (
 	maxResourceTemplates = 512
 	// maxPrompts bounds the number of prompt templates returned by one server.
 	maxPrompts = 512
+	// maxSamplingMessages bounds messages in one server sampling request.
+	maxSamplingMessages = 256
+	// maxSamplingStopSequences bounds stop sequences in one sampling request.
+	maxSamplingStopSequences = 64
 	// stderrTailBytes bounds the diagnostics captured from a server's stderr.
 	stderrTailBytes = 4 << 10
 	// closeGrace is how long Close waits for a server to exit after stdin EOF.
@@ -60,6 +64,44 @@ type Root struct {
 
 type rootsListResult struct {
 	Roots []Root `json:"roots"`
+}
+
+// SamplingHandler answers a server-initiated sampling/createMessage request.
+// It is called asynchronously (never on the client read loop) with a context
+// bounded by the configured MCP request timeout and canceled on Close.
+type SamplingHandler func(ctx context.Context, req SamplingRequest) (SamplingResponse, error)
+
+// SamplingMessage is one user/assistant message in a sampling request. Content
+// stays raw so text, image and audio items validate uniformly.
+type SamplingMessage struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+// SamplingRequest is the params object of sampling/createMessage.
+type SamplingRequest struct {
+	Messages         []SamplingMessage `json:"messages"`
+	SystemPrompt     string            `json:"systemPrompt,omitempty"`
+	IncludeContext   string            `json:"includeContext,omitempty"`
+	MaxTokens        int               `json:"maxTokens"`
+	Temperature      *float64          `json:"temperature,omitempty"`
+	StopSequences    []string          `json:"stopSequences,omitempty"`
+	ModelPreferences json.RawMessage   `json:"modelPreferences,omitempty"`
+	Metadata         json.RawMessage   `json:"metadata,omitempty"`
+}
+
+// SamplingContent is assistant text returned by the sampling handler.
+type SamplingContent struct {
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
+}
+
+// SamplingResponse is the result of sampling/createMessage.
+type SamplingResponse struct {
+	Role       string          `json:"role"`
+	Content    SamplingContent `json:"content"`
+	Model      string          `json:"model,omitempty"`
+	StopReason string          `json:"stopReason,omitempty"`
 }
 
 // FileRoot builds a Root with a file:// URI from a local filesystem path.
@@ -88,12 +130,13 @@ func FileRoot(path, name string) (Root, error) {
 // ServerConfig describes one stdio MCP server process. Roots, when non-empty,
 // advertises the client roots capability and answers server roots/list requests.
 type ServerConfig struct {
-	Name    string
-	Command string
-	Args    []string
-	Env     map[string]string
-	Timeout time.Duration
-	Roots   []Root
+	Name     string
+	Command  string
+	Args     []string
+	Env      map[string]string
+	Timeout  time.Duration
+	Roots    []Root
+	Sampling SamplingHandler
 }
 
 func (c ServerConfig) normalized() ServerConfig {
@@ -112,12 +155,13 @@ func (c ServerConfig) normalized() ServerConfig {
 		}
 	}
 	return ServerConfig{
-		Name:    c.Name,
-		Command: c.Command,
-		Args:    append([]string(nil), c.Args...),
-		Env:     cloneEnv(c.Env),
-		Timeout: timeout,
-		Roots:   roots,
+		Name:     c.Name,
+		Command:  c.Command,
+		Args:     append([]string(nil), c.Args...),
+		Env:      cloneEnv(c.Env),
+		Timeout:  timeout,
+		Roots:    roots,
+		Sampling: c.Sampling,
 	}
 }
 
@@ -369,6 +413,8 @@ type Client struct {
 	done        chan struct{}
 	closeOnce   sync.Once
 	processDone chan struct{}
+	baseCtx     context.Context
+	baseCancel  context.CancelFunc
 
 	stderrMu   sync.Mutex
 	stderrTail []byte
@@ -420,6 +466,7 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 		return nil, fmt.Errorf("mcp: start %q: %w", cfg.Command, err)
 	}
 
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	c := &Client{
 		cfg:              cfg,
 		cmd:              cmd,
@@ -429,6 +476,8 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 		pending:          make(map[int64]chan rpcMessage),
 		done:             make(chan struct{}),
 		processDone:      make(chan struct{}),
+		baseCtx:          baseCtx,
+		baseCancel:       baseCancel,
 		toolsCapable:     true,
 		resourcesCapable: true,
 		promptsCapable:   true,
@@ -440,6 +489,9 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	clientCaps := map[string]any{}
 	if len(cfg.Roots) > 0 {
 		clientCaps["roots"] = map[string]any{"listChanged": false}
+	}
+	if cfg.Sampling != nil {
+		clientCaps["sampling"] = map[string]any{}
 	}
 	var initRes initializeResult
 	if err := c.call(ctx, "initialize", map[string]any{
@@ -559,6 +611,14 @@ func (c *Client) SupportsRoots() bool {
 	return len(c.cfg.Roots) > 0
 }
 
+// SupportsSampling reports whether this connection advertised the sampling
+// capability.
+func (c *Client) SupportsSampling() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cfg.Sampling != nil
+}
+
 // Roots returns a copy of the configured client roots.
 func (c *Client) Roots() []Root {
 	c.mu.Lock()
@@ -589,6 +649,9 @@ func (c *Client) StderrTail() string {
 // or killed.
 func (c *Client) Close() error {
 	c.closeOnce.Do(func() {
+		if c.baseCancel != nil {
+			c.baseCancel()
+		}
 		_ = c.stdin.Close()
 		select {
 		case <-c.processDone:
@@ -997,6 +1060,115 @@ func (c *Client) writeJSON(v any) error {
 	return err
 }
 
+func (c *Client) handleSamplingRequest(id json.RawMessage, raw json.RawMessage) {
+	fail := func(code int, message string) {
+		_ = c.writeJSON(rpcResponse{
+			JSONRPC: "2.0",
+			ID:      id,
+			Error:   &rpcError{Code: code, Message: message},
+		})
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		fail(-32602, "sampling/createMessage: params are required")
+		return
+	}
+	var req SamplingRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		fail(-32602, "sampling/createMessage: invalid params: "+err.Error())
+		return
+	}
+	if err := validateSamplingRequest(&req); err != nil {
+		fail(-32602, err.Error())
+		return
+	}
+	timeout := c.cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(c.baseCtx, timeout)
+	defer cancel()
+	resp, err := c.cfg.Sampling(ctx, req)
+	if err != nil {
+		fail(-32000, "sampling failed: "+err.Error())
+		return
+	}
+	if err := normalizeSamplingResponse(&resp); err != nil {
+		fail(-32603, err.Error())
+		return
+	}
+	_ = c.writeJSON(rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Result:  resp,
+	})
+}
+
+func validateSamplingRequest(req *SamplingRequest) error {
+	if len(req.Messages) == 0 {
+		return errors.New("sampling/createMessage: messages are required")
+	}
+	if len(req.Messages) > maxSamplingMessages {
+		return fmt.Errorf("sampling/createMessage: more than %d messages", maxSamplingMessages)
+	}
+	if req.MaxTokens <= 0 {
+		return errors.New("sampling/createMessage: maxTokens must be > 0")
+	}
+	switch req.IncludeContext {
+	case "", "none", "thisServer", "allServers":
+	default:
+		return fmt.Errorf("sampling/createMessage: invalid includeContext %q", req.IncludeContext)
+	}
+	if len(req.StopSequences) > maxSamplingStopSequences {
+		return fmt.Errorf("sampling/createMessage: more than %d stopSequences", maxSamplingStopSequences)
+	}
+	for i := range req.Messages {
+		msg := &req.Messages[i]
+		msg.Role = strings.TrimSpace(msg.Role)
+		if msg.Role != "user" && msg.Role != "assistant" {
+			return fmt.Errorf("sampling/createMessage: messages[%d] role must be user or assistant", i)
+		}
+		content := bytes.TrimSpace(msg.Content)
+		if len(content) == 0 || !json.Valid(content) {
+			return fmt.Errorf("sampling/createMessage: messages[%d] content is invalid JSON", i)
+		}
+		var item struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		}
+		if err := json.Unmarshal(content, &item); err != nil || strings.TrimSpace(item.Type) == "" {
+			return fmt.Errorf("sampling/createMessage: messages[%d] content type is required", i)
+		}
+		if item.Type == "text" && item.Text == nil {
+			return fmt.Errorf("sampling/createMessage: messages[%d] text content is missing text", i)
+		}
+		msg.Content = append(json.RawMessage(nil), content...)
+	}
+	return nil
+}
+
+func normalizeSamplingResponse(resp *SamplingResponse) error {
+	resp.Role = strings.TrimSpace(resp.Role)
+	if resp.Role == "" {
+		resp.Role = "assistant"
+	}
+	if resp.Role != "assistant" {
+		return fmt.Errorf("sampling handler returned invalid role %q", resp.Role)
+	}
+	resp.Content.Type = strings.TrimSpace(resp.Content.Type)
+	if resp.Content.Type == "" {
+		resp.Content.Type = "text"
+	}
+	if resp.Content.Type != "text" {
+		return fmt.Errorf("sampling handler returned unsupported content type %q", resp.Content.Type)
+	}
+	resp.StopReason = strings.TrimSpace(resp.StopReason)
+	if resp.StopReason == "" {
+		resp.StopReason = "endTurn"
+	}
+	return nil
+}
+
 func (c *Client) readLoop() {
 	defer close(c.done)
 	scanner := bufio.NewScanner(c.stdout)
@@ -1014,6 +1186,12 @@ func (c *Client) readLoop() {
 		case msg.Method != "" && len(msg.ID) > 0 && !isNullID(msg.ID):
 			// Answer supported client-side requests; everything else is
 			// method-not-found.
+			if msg.Method == "sampling/createMessage" && c.cfg.Sampling != nil {
+				id := append(json.RawMessage(nil), msg.ID...)
+				params := append(json.RawMessage(nil), msg.Params...)
+				go c.handleSamplingRequest(id, params)
+				continue
+			}
 			if msg.Method == "roots/list" && len(c.cfg.Roots) > 0 {
 				_ = c.writeJSON(rpcResponse{
 					JSONRPC: "2.0",

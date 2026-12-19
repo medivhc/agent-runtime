@@ -410,3 +410,23 @@ README 安装路径。`examples/acceptance/run.sh` 用真实二进制、HTTP/SSE
 [`examples/acceptance/README.md`](../examples/acceptance/README.md)。
 `examples/lifecycle/run.sh` 用真实 HTTP API + SQLite + engine 演示了完整的
 会话生命周期，跑完会打印审计轨迹；详见 [`examples/lifecycle/README.md`](../examples/lifecycle/README.md)。
+
+## 6. P59 补充：MCP sampling
+
+`mcp_servers` 连接在配置了运行时模型 provider 时（`serve` 与 `run` 启动的
+stdio MCP 客户端）会额外声明客户端 `sampling` 能力，并响应服务器发起的
+`sampling/createMessage` 请求：
+
+- 请求参数经校验后转换为 `provider.ChatRequest`：`systemPrompt` 作为 system
+  消息、`messages` 的 `user`/`assistant` 文本映射为对话消息，`temperature`、
+  `maxTokens`、`stopSequences` 分别映射为采样温度、最大输出 token 与 `stop`。
+- 仅支持文本内容（`{"type":"text","text":"..."}`）；图片/音频等非文本内容返回
+  JSON-RPC `-32602`，handler 或 provider 失败返回 `-32000`。
+- 响应为 `role:"assistant"`、`content:{type:"text",text:...}`、`model` 与
+  `stopReason`（`finish_reason=length` 映射为 `maxTokens`，其余为 `endTurn`）。
+- 未配置 provider（如仅恢复模式的 `serve`）时不声明 `sampling`，服务器请求仍按
+  未知方法返回 `-32601`。请求校验上限为 256 条消息、64 个 stop sequence，
+  且 `maxTokens` 必须大于 0。
+- `sampling/createMessage` 在独立 goroutine 中处理，不阻塞客户端读循环；超时
+  与客户端 `Close` 会取消 handler 的 context。该能力仍不含 roots 动态更新、
+  `resources/subscribe`、SSE/HTTP 传输或 MCP 服务端。

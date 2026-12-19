@@ -222,7 +222,7 @@ func serveWithContext(parent context.Context, args []string) error {
 			return fmt.Errorf("serve: register run_command: %w", err)
 		}
 	}
-	cleanupMCP, err := registerMCPTools(ctx, cfg, registry)
+	cleanupMCP, err := registerMCPTools(ctx, cfg, registry, newProviderSamplingHandler(prov, cfg.Provider.Model))
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}

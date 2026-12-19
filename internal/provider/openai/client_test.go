@@ -164,6 +164,7 @@ func TestChatRequestMapsToolsAndMessages(t *testing.T) {
 		ToolChoice:        "required",
 		Temperature:       &temp,
 		MaxOutputTokens:   100,
+		StopSequences:     []string{"END", "STOP"},
 		ParallelToolCalls: &parallel,
 	})
 	if err != nil {
@@ -202,6 +203,10 @@ func TestChatRequestMapsToolsAndMessages(t *testing.T) {
 	}
 	if got["parallel_tool_calls"] != false {
 		t.Fatalf("parallel_tool_calls = %#v", got["parallel_tool_calls"])
+	}
+	stops, ok := got["stop"].([]any)
+	if !ok || len(stops) != 2 || stops[0] != "END" || stops[1] != "STOP" {
+		t.Fatalf("stop = %#v", got["stop"])
 	}
 }
 

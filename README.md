@@ -437,3 +437,12 @@ NDJSON 在 `AGENT_TRACE_DIR`（默认 `./out`）；验收报告在
 - 契约与实现差距：[`docs/api-contract-gaps.md`](docs/api-contract-gaps.md)
 - 重构记录（engine 文件拆分）：[`docs/refactor-notes.md`](docs/refactor-notes.md)
 - 单测覆盖率报告（tools/store 重构）：[`docs/coverage-p40-par-refactor.md`](docs/coverage-p40-par-refactor.md)
+
+## MCP sampling（P59 补充）
+
+当 `serve`/`run` 配置了模型 provider 时，stdio MCP 客户端会声明 `sampling`
+能力，并把服务器发起的 `sampling/createMessage` 请求交给当前 provider 生成
+回复（文本内容、temperature、maxTokens、stopSequences 与 systemPrompt 会透传，
+`finish_reason=length` 映射为 `stopReason=maxTokens`）。未配置 provider 时不声明
+该能力，服务器请求返回 `-32601`；非文本内容或非法参数返回 `-32602`，provider
+失败返回 `-32000`。详见 [`docs/config.md`](docs/config.md) §6。

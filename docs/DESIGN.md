@@ -1901,3 +1901,21 @@ W-14 的 `Vault` 接口在 W-02 就定义，W-10/W-12 可用 fake 实现解耦�
   `proto/nexus/v1/vault.proto`
 - platoon 录制/回放设计（借鉴录制事件、同步回放、模型调用计数的思想）:
   `docs/DESIGN.md`（platoon 仓库）
+
+---
+
+## 15. P59 补充：MCP sampling
+
+P59 在 §1.2 所述非目标之上补充了最小 sampling 能力（仍不含 roots 动态更新、
+`resources/subscribe`、SSE/HTTP 传输或 MCP 服务端）：
+
+- `mcp.ServerConfig.Sampling` 为可选 `SamplingHandler`；非 nil 时 `initialize`
+  声明 `sampling`，客户端在独立 goroutine 中响应 `sampling/createMessage`，
+  校验消息/角色/文本内容/`maxTokens`/`includeContext`/`stopSequences` 上限，
+  超时或 `Close` 取消 context，错误映射为 JSON-RPC error；nil 时保持
+  `-32601` 行为。
+- `serve`/`run` 通过 `newProviderSamplingHandler` 将请求映射到
+  `provider.ChatRequest`（新增 `StopSequences` 与 OpenAI wire `stop`），并把
+  `finish_reason=length` 映射为 `stopReason=maxTokens`；默认 `endTurn`。
+- 确定性测试覆盖 helper 子进程握手/采样/禁用/错误、请求校验、响应归一化、
+  provider 映射与命令接线。

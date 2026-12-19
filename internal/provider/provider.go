@@ -37,6 +37,7 @@ type ChatRequest struct {
 	ToolChoice        string // "auto" | "none" | "required"
 	Temperature       *float64
 	MaxOutputTokens   int
+	StopSequences     []string
 	ParallelToolCalls *bool
 	Metadata          map[string]string
 }

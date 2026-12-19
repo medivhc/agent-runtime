@@ -21,6 +21,7 @@ type chatRequest struct {
 	ToolChoice        string            `json:"tool_choice,omitempty"`
 	Temperature       *float64          `json:"temperature,omitempty"`
 	MaxTokens         int               `json:"max_tokens,omitempty"`
+	Stop              []string          `json:"stop,omitempty"`
 	ParallelToolCalls *bool             `json:"parallel_tool_calls,omitempty"`
 	Stream            bool              `json:"stream,omitempty"`
 	StreamOptions     *streamOptions    `json:"stream_options,omitempty"`
@@ -244,6 +245,7 @@ func buildRequest(req provider.ChatRequest, stream bool, strictTools bool) (chat
 		ToolChoice:        req.ToolChoice,
 		Temperature:       req.Temperature,
 		MaxTokens:         req.MaxOutputTokens,
+		Stop:              append([]string(nil), req.StopSequences...),
 		ParallelToolCalls: req.ParallelToolCalls,
 		Stream:            stream,
 		Metadata:          req.Metadata,

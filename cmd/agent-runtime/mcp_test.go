@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/config"
+	"github.com/medivhc/agent-runtime/internal/domain"
 	"github.com/medivhc/agent-runtime/internal/mcp"
+	"github.com/medivhc/agent-runtime/internal/provider"
 	"github.com/medivhc/agent-runtime/internal/tools"
 )
 
@@ -41,6 +44,17 @@ func TestMCPWiringHelper(t *testing.T) {
 			}},
 		})
 	}
+	samplingAdvertised := false
+	samplingResponse := ""
+	var pendingSamplingCall json.RawMessage
+	sendSampling := func(id json.RawMessage) {
+		reply(id, map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf(`{"advertised":%t,"response":%s}`, samplingAdvertised, samplingResponse),
+			}},
+		})
+	}
 	for scanner.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -53,14 +67,24 @@ func TestMCPWiringHelper(t *testing.T) {
 			continue
 		}
 		if req.Method == "" {
+			response := ""
 			if len(req.Result) > 0 {
-				rootsResponse = string(req.Result)
+				response = string(req.Result)
 			} else if len(req.Error) > 0 {
-				rootsResponse = string(req.Error)
+				response = string(req.Error)
 			}
-			if len(pendingRootsCall) > 0 {
-				sendRoots(pendingRootsCall)
-				pendingRootsCall = nil
+			if strings.Trim(string(req.ID), `"`) == "srv-sampling-1" {
+				samplingResponse = response
+				if len(pendingSamplingCall) > 0 {
+					sendSampling(pendingSamplingCall)
+					pendingSamplingCall = nil
+				}
+			} else {
+				rootsResponse = response
+				if len(pendingRootsCall) > 0 {
+					sendRoots(pendingRootsCall)
+					pendingRootsCall = nil
+				}
 			}
 			continue
 		}
@@ -71,6 +95,7 @@ func TestMCPWiringHelper(t *testing.T) {
 			}
 			_ = json.Unmarshal(req.Params, &params)
 			_, rootsAdvertised = params.Capabilities["roots"]
+			_, samplingAdvertised = params.Capabilities["sampling"]
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
@@ -100,6 +125,11 @@ func TestMCPWiringHelper(t *testing.T) {
 							"description": "Report client roots response",
 							"inputSchema": map[string]any{"type": "object"},
 						},
+						map[string]any{
+							"name":        "sample",
+							"description": "Request a client sample",
+							"inputSchema": map[string]any{"type": "object"},
+						},
 					},
 				},
 			})
@@ -114,6 +144,23 @@ func TestMCPWiringHelper(t *testing.T) {
 				} else {
 					pendingRootsCall = append(json.RawMessage(nil), req.ID...)
 				}
+				continue
+			}
+			if params.Name == "sample" {
+				pendingSamplingCall = append(json.RawMessage(nil), req.ID...)
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "srv-sampling-1",
+					"method":  "sampling/createMessage",
+					"params": map[string]any{
+						"messages": []any{
+							map[string]any{"role": "user", "content": map[string]any{"type": "text", "text": "summarize"}},
+						},
+						"systemPrompt":  "be concise",
+						"maxTokens":     32,
+						"stopSequences": []any{"END"},
+					},
+				})
 				continue
 			}
 			reply(req.ID, map[string]any{
@@ -174,7 +221,7 @@ func TestMCPWiringHelper(t *testing.T) {
 
 func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	empty := config.Default()
-	cleanup, err := registerMCPTools(context.Background(), empty, tools.NewRegistry(tools.NewJSONSchemaValidator()))
+	cleanup, err := registerMCPTools(context.Background(), empty, tools.NewRegistry(tools.NewJSONSchemaValidator()), nil)
 	if err != nil {
 		t.Fatalf("no mcp servers: %v", err)
 	}
@@ -193,7 +240,8 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		Timeout: 2 * time.Second,
 	}
 	registry := tools.NewRegistry(tools.NewJSONSchemaValidator())
-	cleanup, err = registerMCPTools(context.Background(), cfg, registry)
+	samplingProvider := &fakeSamplingProvider{content: "sampled answer"}
+	cleanup, err = registerMCPTools(context.Background(), cfg, registry, newProviderSamplingHandler(samplingProvider, "sampling-model"))
 	if err != nil {
 		t.Fatalf("registerMCPTools: %v", err)
 	}
@@ -201,6 +249,7 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	for _, name := range []string{
 		"mcp_demo_ping",
 		"mcp_demo_root_info",
+		"mcp_demo_sample",
 		"mcp_demo_list_resources",
 		"mcp_demo_read_resource",
 		"mcp_demo_list_prompts",
@@ -252,6 +301,36 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		t.Fatalf("roots/list = %+v, want %+v", rootList.Roots, wantRoot)
 	}
 	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_sample",
+		Name:      "mcp_demo_sample",
+		Arguments: json.RawMessage(`{}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{Timeout: 2 * time.Second})
+	if res.IsError {
+		t.Fatalf("sample result = %+v", res)
+	}
+	var samplingInfo struct {
+		Advertised bool            `json:"advertised"`
+		Response   json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &samplingInfo); err != nil {
+		t.Fatalf("decode sample info %q: %v", res.Content, err)
+	}
+	if !samplingInfo.Advertised {
+		t.Fatal("MCP client did not advertise sampling capability")
+	}
+	var samplingResp mcp.SamplingResponse
+	if err := json.Unmarshal(samplingInfo.Response, &samplingResp); err != nil {
+		t.Fatalf("decode sampling response %s: %v", samplingInfo.Response, err)
+	}
+	if samplingResp.Role != "assistant" || samplingResp.Content.Type != "text" || samplingResp.Content.Text != "sampled answer" || samplingResp.Model != "sampling-model" || samplingResp.StopReason != "endTurn" {
+		t.Fatalf("sampling response = %+v", samplingResp)
+	}
+	lastChat := samplingProvider.lastRequest()
+	if lastChat.Model != "sampling-model" || len(lastChat.Messages) != 2 || lastChat.Messages[0].Role != "system" || lastChat.Messages[0].Content != "be concise" || lastChat.Messages[1].Content != "summarize" || lastChat.MaxOutputTokens != 32 || len(lastChat.StopSequences) != 1 || lastChat.StopSequences[0] != "END" {
+		t.Fatalf("provider chat request = %+v", lastChat)
+	}
+	res = registry.Invoke(context.Background(), tools.Call{
 		ID:        "call_list_resources",
 		Name:      "mcp_demo_list_resources",
 		Arguments: json.RawMessage(`{}`),
@@ -300,11 +379,53 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	bad := config.Default()
 	bad.MCP["demo"] = cfg.MCP["demo"]
 	bad.MCP["broken"] = config.MCPServerConfig{Command: "/definitely/not/a/command", Timeout: time.Second}
-	if _, err := registerMCPTools(context.Background(), bad, tools.NewRegistry(tools.NewJSONSchemaValidator())); err == nil {
+	if _, err := registerMCPTools(context.Background(), bad, tools.NewRegistry(tools.NewJSONSchemaValidator()), nil); err == nil {
 		t.Fatal("registerMCPTools with missing command succeeded")
 	}
 }
 
 func contains(s, substr string) bool {
 	return strings.Contains(s, substr)
+}
+
+type fakeSamplingProvider struct {
+	content string
+	mu      sync.Mutex
+	req     provider.ChatRequest
+	calls   int
+}
+
+func (p *fakeSamplingProvider) Name() string { return "fake" }
+
+func (p *fakeSamplingProvider) Capabilities() provider.Capabilities {
+	return provider.Capabilities{}
+}
+
+func (p *fakeSamplingProvider) Chat(_ context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
+	p.mu.Lock()
+	p.req = req
+	p.calls++
+	p.mu.Unlock()
+	return provider.ChatResponse{
+		Message:      domain.Message{Role: domain.RoleAssistant, Content: p.content},
+		FinishReason: domain.FinishStop,
+	}, nil
+}
+
+func (p *fakeSamplingProvider) ChatStream(ctx context.Context, req provider.ChatRequest, yield func(provider.StreamEvent) error) (provider.ChatResponse, error) {
+	resp, err := p.Chat(ctx, req)
+	if err != nil {
+		return resp, err
+	}
+	if err := yield(provider.StreamEvent{Type: provider.StreamTextDelta, TextDelta: resp.Message.Content}); err != nil {
+		return resp, err
+	}
+	_ = yield(provider.StreamEvent{Type: provider.StreamDone})
+	return resp, nil
+}
+
+func (p *fakeSamplingProvider) lastRequest() provider.ChatRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.req
 }
