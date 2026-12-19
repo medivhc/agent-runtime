@@ -12,7 +12,8 @@ import (
 )
 
 // registerMCPTools connects every configured stdio MCP server and registers
-// its remote tools plus capability helpers in registry. Catalog refreshes from
+// its remote tools plus capability helpers in registry. Each server receives
+// workspace_root as its single MCP roots/list entry. Catalog refreshes from
 // list_changed notifications happen in the background. Servers are started in
 // deterministic name order. The returned cleanup stops catalogs, closes all
 // child processes, and is safe to call even when registration fails.
@@ -20,6 +21,11 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 	if cfg == nil || len(cfg.MCP) == 0 {
 		return func() {}, nil
 	}
+	workspaceRoot, err := mcp.FileRoot(config.ExpandHome(cfg.WorkspaceRoot), "workspace")
+	if err != nil {
+		return nil, fmt.Errorf("mcp: workspace root: %w", err)
+	}
+	roots := []mcp.Root{workspaceRoot}
 	names := make([]string, 0, len(cfg.MCP))
 	for name := range cfg.MCP {
 		names = append(names, name)
@@ -50,6 +56,7 @@ func registerMCPTools(ctx context.Context, cfg *config.Config, registry *tools.R
 			Args:    sc.Args,
 			Env:     sc.Env,
 			Timeout: sc.Timeout,
+			Roots:   roots,
 		})
 		if err != nil {
 			return fail(fmt.Errorf("mcp server %q: %w", name, err))

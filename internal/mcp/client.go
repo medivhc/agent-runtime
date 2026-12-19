@@ -4,8 +4,9 @@
 // The client speaks newline-delimited JSON-RPC 2.0 to a trusted server process
 // configured by the operator. It supports the initialize handshake, paginated
 // tools/list and resources/list + resources/templates/list, concurrent
-// tools/call and resources/read requests, and prompts/list + prompts/get.
-// No MCP server is started unless it is listed in mcp_servers.
+// tools/call and resources/read requests, prompts/list + prompts/get, and
+// client-side roots/list responses. No MCP server is started unless it is
+// listed in mcp_servers.
 package mcp
 
 import (
@@ -17,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,13 +51,49 @@ const (
 	closeGrace = 500 * time.Millisecond
 )
 
-// ServerConfig describes one stdio MCP server process.
+// Root is one filesystem (or other URI-addressed) root exposed to an MCP
+// server through the client-side roots capability.
+type Root struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
+type rootsListResult struct {
+	Roots []Root `json:"roots"`
+}
+
+// FileRoot builds a Root with a file:// URI from a local filesystem path.
+func FileRoot(path, name string) (Root, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return Root{}, errors.New("mcp: root path is required")
+	}
+	if strings.IndexByte(path, 0) >= 0 {
+		return Root{}, errors.New("mcp: root path contains NUL")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return Root{}, fmt.Errorf("mcp: resolve root path %q: %w", path, err)
+	}
+	slash := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return Root{
+		URI:  (&url.URL{Scheme: "file", Path: slash}).String(),
+		Name: strings.TrimSpace(name),
+	}, nil
+}
+
+// ServerConfig describes one stdio MCP server process. Roots, when non-empty,
+// advertises the client roots capability and answers server roots/list requests.
 type ServerConfig struct {
 	Name    string
 	Command string
 	Args    []string
 	Env     map[string]string
 	Timeout time.Duration
+	Roots   []Root
 }
 
 func (c ServerConfig) normalized() ServerConfig {
@@ -62,13 +101,46 @@ func (c ServerConfig) normalized() ServerConfig {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
+	var roots []Root
+	if len(c.Roots) > 0 {
+		roots = make([]Root, len(c.Roots))
+		for i, root := range c.Roots {
+			roots[i] = Root{
+				URI:  strings.TrimSpace(root.URI),
+				Name: strings.TrimSpace(root.Name),
+			}
+		}
+	}
 	return ServerConfig{
 		Name:    c.Name,
 		Command: c.Command,
 		Args:    append([]string(nil), c.Args...),
 		Env:     cloneEnv(c.Env),
 		Timeout: timeout,
+		Roots:   roots,
 	}
+}
+
+func validateRoots(roots []Root) error {
+	seen := make(map[string]bool, len(roots))
+	for i, root := range roots {
+		uri := root.URI
+		if uri == "" {
+			return fmt.Errorf("mcp: root[%d] uri is required", i)
+		}
+		if strings.IndexByte(uri, 0) >= 0 || strings.ContainsAny(uri, "\r\n") {
+			return fmt.Errorf("mcp: root[%d] uri contains control characters", i)
+		}
+		parsed, err := url.Parse(uri)
+		if err != nil || parsed.Scheme == "" {
+			return fmt.Errorf("mcp: root[%d] invalid uri %q", i, uri)
+		}
+		if seen[uri] {
+			return fmt.Errorf("mcp: duplicate root uri %q", uri)
+		}
+		seen[uri] = true
+	}
+	return nil
 }
 
 // NotificationHandler receives server-initiated JSON-RPC notifications. It is
@@ -323,6 +395,9 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	if cfg.Command == "" {
 		return nil, errors.New("mcp: server command is required")
 	}
+	if err := validateRoots(cfg.Roots); err != nil {
+		return nil, err
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -362,10 +437,14 @@ func Connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	go c.readStderr()
 	go c.waitProcess()
 
+	clientCaps := map[string]any{}
+	if len(cfg.Roots) > 0 {
+		clientCaps["roots"] = map[string]any{"listChanged": false}
+	}
 	var initRes initializeResult
 	if err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": ProtocolVersion,
-		"capabilities":    map[string]any{},
+		"capabilities":    clientCaps,
 		"clientInfo": map[string]any{
 			"name":    "agent-runtime",
 			"version": "0.8.0",
@@ -471,6 +550,23 @@ func (c *Client) SupportsPrompts() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.promptsCapable
+}
+
+// SupportsRoots reports whether this connection advertises client roots.
+func (c *Client) SupportsRoots() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.cfg.Roots) > 0
+}
+
+// Roots returns a copy of the configured client roots.
+func (c *Client) Roots() []Root {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.cfg.Roots) == 0 {
+		return nil
+	}
+	return append([]Root(nil), c.cfg.Roots...)
 }
 
 // SetNotificationHandler installs (or clears, with nil) the handler invoked for
@@ -916,8 +1012,16 @@ func (c *Client) readLoop() {
 		}
 		switch {
 		case msg.Method != "" && len(msg.ID) > 0 && !isNullID(msg.ID):
-			// The runtime does not expose MCP client capabilities to the
-			// server, so answer any server-initiated request with method-not-found.
+			// Answer supported client-side requests; everything else is
+			// method-not-found.
+			if msg.Method == "roots/list" && len(c.cfg.Roots) > 0 {
+				_ = c.writeJSON(rpcResponse{
+					JSONRPC: "2.0",
+					ID:      msg.ID,
+					Result:  rootsListResult{Roots: c.cfg.Roots},
+				})
+				continue
+			}
 			_ = c.writeJSON(rpcResponse{
 				JSONRPC: "2.0",
 				ID:      msg.ID,
