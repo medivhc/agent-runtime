@@ -52,6 +52,17 @@ func runHelperServer() {
 		})
 	}
 	listCalls := 0
+	rootsAdvertised := false
+	rootsResponse := ""
+	var pendingRootsCall json.RawMessage
+	rootsPayload := func() map[string]any {
+		return map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf(`{"advertised":%t,"response":%s}`, rootsAdvertised, rootsResponse),
+			}},
+		}
+	}
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		var req struct {
@@ -59,8 +70,22 @@ func runHelperServer() {
 			ID      json.RawMessage `json:"id"`
 			Method  string          `json:"method"`
 			Params  json.RawMessage `json:"params"`
+			Result  json.RawMessage `json:"result"`
+			Error   json.RawMessage `json:"error"`
 		}
 		if err := json.Unmarshal(line, &req); err != nil {
+			continue
+		}
+		if req.Method == "" {
+			if len(req.Result) > 0 {
+				rootsResponse = string(req.Result)
+			} else if len(req.Error) > 0 {
+				rootsResponse = string(req.Error)
+			}
+			if len(pendingRootsCall) > 0 {
+				reply(pendingRootsCall, rootsPayload())
+				pendingRootsCall = nil
+			}
 			continue
 		}
 		switch req.Method {
@@ -75,6 +100,13 @@ func runHelperServer() {
 				caps = map[string]any{}
 			case "tools_only":
 				caps = map[string]any{"tools": map[string]any{}}
+			case "roots":
+				caps = map[string]any{"tools": map[string]any{}}
+				var params struct {
+					Capabilities map[string]json.RawMessage `json:"capabilities"`
+				}
+				_ = json.Unmarshal(req.Params, &params)
+				_, rootsAdvertised = params.Capabilities["roots"]
 			}
 			reply(req.ID, map[string]any{
 				"protocolVersion": "2024-11-05",
@@ -82,8 +114,24 @@ func runHelperServer() {
 				"serverInfo":      map[string]any{"name": "helper", "version": "1.0"},
 			})
 		case "notifications/initialized":
-			// Notification: no response.
+			if mode == "roots" {
+				write(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      "srv-roots-1",
+					"method":  "roots/list",
+				})
+			}
 		case "tools/list":
+			if mode == "roots" {
+				reply(req.ID, map[string]any{
+					"tools": []any{map[string]any{
+						"name":        "show_roots",
+						"description": "Return captured roots/list response",
+						"inputSchema": map[string]any{"type": "object"},
+					}},
+				})
+				continue
+			}
 			if mode == "catalog_refresh" {
 				listCalls++
 				switch listCalls {
@@ -167,6 +215,18 @@ func runHelperServer() {
 				Arguments json.RawMessage `json:"arguments"`
 			}
 			_ = json.Unmarshal(req.Params, &params)
+			if mode == "roots" {
+				if params.Name != "show_roots" {
+					replyErr(req.ID, -32602, "unknown tool")
+					continue
+				}
+				if rootsResponse != "" {
+					reply(req.ID, rootsPayload())
+				} else {
+					pendingRootsCall = append(json.RawMessage(nil), req.ID...)
+				}
+				continue
+			}
 			if mode == "catalog_refresh" {
 				switch params.Name {
 				case "alpha", "beta":

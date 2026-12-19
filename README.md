@@ -241,7 +241,8 @@ DEMO_SANDBOX=1 bash examples/demo/run.sh
 
 服务器进程不经过 shell、不暴露给模型作为命令入口；连接/列表失败会阻止启动。
 客户端监听 `list_changed` 通知并异步原子刷新该服务器的工具/辅助工具目录，刷新
-失败时保留上一版并记录 stderr，退出时清理已注册条目。每个工具的参数按远端
+失败时保留上一版并记录 stderr，退出时清理已注册条目；配置的 `workspace_root` 会
+作为唯一 `file://` 根通过 `roots/list` 提供给服务器。每个工具的参数按远端
 `inputSchema` 做统一校验，资源读取把文本直接回填、二进制 blob 保留 base64 并附
 可读标记，prompt 渲染按 `role: content` 格式化并保留 structured 结果；所有结果复用
 redaction 与结果截断规则。字段、命名与超时语义见

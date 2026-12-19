@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/medivhc/agent-runtime/internal/config"
+	"github.com/medivhc/agent-runtime/internal/mcp"
 	"github.com/medivhc/agent-runtime/internal/tools"
 )
 
@@ -25,16 +27,50 @@ func TestMCPWiringHelper(t *testing.T) {
 		b, _ := json.Marshal(v)
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
+	reply := func(id json.RawMessage, result any) {
+		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+	}
+	rootsAdvertised := false
+	rootsResponse := ""
+	var pendingRootsCall json.RawMessage
+	sendRoots := func(id json.RawMessage) {
+		reply(id, map[string]any{
+			"content": []any{map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf(`{"advertised":%t,"response":%s}`, rootsAdvertised, rootsResponse),
+			}},
+		})
+	}
 	for scanner.Scan() {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
 			continue
 		}
+		if req.Method == "" {
+			if len(req.Result) > 0 {
+				rootsResponse = string(req.Result)
+			} else if len(req.Error) > 0 {
+				rootsResponse = string(req.Error)
+			}
+			if len(pendingRootsCall) > 0 {
+				sendRoots(pendingRootsCall)
+				pendingRootsCall = nil
+			}
+			continue
+		}
 		switch req.Method {
 		case "initialize":
+			var params struct {
+				Capabilities map[string]json.RawMessage `json:"capabilities"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			_, rootsAdvertised = params.Capabilities["roots"]
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
@@ -44,23 +80,44 @@ func TestMCPWiringHelper(t *testing.T) {
 				},
 			})
 		case "notifications/initialized":
+			write(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "srv-roots-1",
+				"method":  "roots/list",
+			})
 		case "tools/list":
 			write(map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
-					"tools": []any{map[string]any{
-						"name":        "ping",
-						"description": "Answer pong",
-						"inputSchema": map[string]any{"type": "object"},
-					}},
+					"tools": []any{
+						map[string]any{
+							"name":        "ping",
+							"description": "Answer pong",
+							"inputSchema": map[string]any{"type": "object"},
+						},
+						map[string]any{
+							"name":        "root_info",
+							"description": "Report client roots response",
+							"inputSchema": map[string]any{"type": "object"},
+						},
+					},
 				},
 			})
 		case "tools/call":
-			write(map[string]any{
-				"jsonrpc": "2.0", "id": req.ID,
-				"result": map[string]any{
-					"content": []any{map[string]any{"type": "text", "text": "pong"}},
-				},
+			var params struct {
+				Name string `json:"name"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			if params.Name == "root_info" {
+				if rootsResponse != "" {
+					sendRoots(req.ID)
+				} else {
+					pendingRootsCall = append(json.RawMessage(nil), req.ID...)
+				}
+				continue
+			}
+			reply(req.ID, map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": "pong"}},
 			})
 		case "resources/list":
 			write(map[string]any{
@@ -128,6 +185,7 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config.Default()
+	cfg.WorkspaceRoot = t.TempDir()
 	cfg.MCP["demo"] = config.MCPServerConfig{
 		Command: exe,
 		Args:    []string{"-test.run=^TestMCPWiringHelper$"},
@@ -142,6 +200,7 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	defer cleanup()
 	for _, name := range []string{
 		"mcp_demo_ping",
+		"mcp_demo_root_info",
 		"mcp_demo_list_resources",
 		"mcp_demo_read_resource",
 		"mcp_demo_list_prompts",
@@ -159,6 +218,38 @@ func TestRegisterMCPToolsStartsAndRegisters(t *testing.T) {
 	}, tools.InvokeOptions{})
 	if res.IsError || res.Content != "pong" {
 		t.Fatalf("ping result = %+v", res)
+	}
+	res = registry.Invoke(context.Background(), tools.Call{
+		ID:        "call_root_info",
+		Name:      "mcp_demo_root_info",
+		Arguments: json.RawMessage(`{}`),
+		Workspace: t.TempDir(),
+	}, tools.InvokeOptions{})
+	if res.IsError {
+		t.Fatalf("root_info result = %+v", res)
+	}
+	var rootInfo struct {
+		Advertised bool            `json:"advertised"`
+		Response   json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(res.Content), &rootInfo); err != nil {
+		t.Fatalf("decode root_info %q: %v", res.Content, err)
+	}
+	if !rootInfo.Advertised {
+		t.Fatal("MCP client did not advertise roots capability")
+	}
+	var rootList struct {
+		Roots []mcp.Root `json:"roots"`
+	}
+	if err := json.Unmarshal(rootInfo.Response, &rootList); err != nil {
+		t.Fatalf("decode roots/list response %s: %v", rootInfo.Response, err)
+	}
+	wantRoot, err := mcp.FileRoot(cfg.WorkspaceRoot, "workspace")
+	if err != nil {
+		t.Fatalf("FileRoot expected: %v", err)
+	}
+	if len(rootList.Roots) != 1 || rootList.Roots[0] != wantRoot {
+		t.Fatalf("roots/list = %+v, want %+v", rootList.Roots, wantRoot)
 	}
 	res = registry.Invoke(context.Background(), tools.Call{
 		ID:        "call_list_resources",

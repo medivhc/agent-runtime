@@ -9,6 +9,16 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P58 MCP client roots capability: `mcp.ServerConfig` gained validated `Roots`
+  and `Connect` now advertises `roots` (`listChanged=false`) when roots are
+  configured, answering server-initiated `roots/list` requests while returning
+  method-not-found without roots. Added `mcp.FileRoot` to build escaped absolute
+  `file://` URIs plus URI/control-character/duplicate validation and defensive
+  copies via `Client.Roots`/`SupportsRoots`. `serve`/`run` pass `workspace_root`
+  as the single `workspace` root to every MCP server. Added helper-process tests
+  for capability advertisement, roots/list responses and gating, FileRoot,
+  config normalization/validation, and command wiring; updated README, config,
+  and design docs.
 - P57 MCP-prompts acceptance/docs alignment: `examples/acceptance/mock-mcp` now
   advertises `tools` + `resources` + `prompts`, implementing `prompts/list`
   (`review` prompt with required `path`/optional `tone` arguments and a `media`

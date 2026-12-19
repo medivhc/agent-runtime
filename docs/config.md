@@ -137,6 +137,11 @@ API/审计，适合排查问题；`run` 会拒绝启动。
   类型与 base64 长度标记，嵌入 resource 按文本或二进制 blob 回填，完整结果保留在
   structured JSON 中；辅助工具与远端工具重名会阻止启动。
 
+连接时客户端在 `initialize` 中声明 `roots` 能力（`listChanged=false`），并把配置的
+`workspace_root` 转为唯一 `file://` 根（名称 `workspace`）；服务器发起的
+`roots/list` 请求会收到该根列表。未配置根时不声明 `roots` 能力，此类请求返回
+JSON-RPC `-32601`。
+
 注册完成后客户端监听 `notifications/tools/list_changed`、
 `notifications/resources/list_changed` 与 `notifications/prompts/list_changed`，合并
 短时间内的多次通知并异步重新拉取工具、资源与提示列表，再原子替换该服务器的全部
@@ -173,8 +178,9 @@ shell；子进程继承当前环境，`env` 中的键值会覆盖或追加。
 `blob` 校验 base64 后保留原文并以可读头标记，同时把完整 `contents` 放入
 structured 结果；`get_prompt` 只保留消息格式化文本，完整消息内容在 structured 结果。
 工具、资源与提示结果仍受全局 redaction 与 `max_tool_result_bytes` 截断/artifact 规则
-约束；MCP 响应支持 tools、resources、prompts 能力与 `list_changed` 目录刷新（不支持
-`resources/subscribe` 后的事件推送），未实现 sampling、roots、SSE/HTTP 传输或 MCP 服务端。
+约束；MCP 支持 tools、resources、prompts 能力、`roots/list` 根目录暴露与
+`list_changed` 目录刷新；未实现 `resources/subscribe` 后的事件推送、roots 动态更新/
+变更通知、sampling、SSE/HTTP 传输或 MCP 服务端。
 
 ## 3. 环境变量覆盖
 
