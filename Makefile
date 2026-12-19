@@ -11,10 +11,10 @@ LDFLAGS := -s -w \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.Commit=$(COMMIT) \
 	-X github.com/medivhc/agent-runtime/internal/buildinfo.BuildDate=$(BUILD_DATE)
 
-.PHONY: help build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean
+.PHONY: help build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance soak release-demo release release-gate release-gate-fast clean
 
 help:
-	@echo "targets: build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance release-demo release release-gate release-gate-fast clean"
+	@echo "targets: build test contract contract-surface contract-surface-update contract-errors contract-errors-update contract-errors-boundaries contract-errors-boundaries-update contract-cli contract-cli-update contract-cli-boundaries contract-cli-boundaries-update contract-snapshots vet fmt check cross quickstart acceptance soak release-demo release release-gate release-gate-fast clean"
 
 build:
 	@mkdir -p $(dir $(BINARY))
@@ -86,6 +86,11 @@ quickstart:
 
 acceptance:
 	bash examples/acceptance/run.sh
+
+# Bounded endurance smoke: endpoint turns, RSS/DB/WAL sampling, audit verify,
+# graceful shutdown. Tune with SOAK_* env vars (see bench/soak/README.md).
+soak:
+	bash scripts/soak-smoke.sh
 
 release-demo:
 	bash examples/release-demo/run.sh --check

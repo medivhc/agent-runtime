@@ -6,6 +6,7 @@
 | 脚本 | 用途 | 耗时 / 依赖 |
 |---|---|---|
 | [`process-stop-smoke.sh`](#process-stop-smokesh) | 端到端验收：CLI 与 `serve` SIGTERM 路径都落 `process.start`/`process.stop` | 秒级；需要 Go + `curl` |
+| [`soak-smoke.sh`](#soak-smokesh) | 有界长稳：并发会话/工具/审计 + RSS/SQLite WAL 采样 + 优雅退出 | 秒级（默认 60 turns）；需要 Go |
 | [`quickstart.sh`](#quickstartsh) | 验证 README 安装路径：构建 → `version` → `doctor` | 秒级；需要 Go 1.22+ |
 | [`release-gate.sh`](#release-gatesh) | 一键发布门禁：格式/构建/vet/测试/契约/模块/验收/演示/归档 | 数分钟；需要 Go + `bash` + `tar` + `sha256sum` |
 | [`release.sh`](#releasesh) | 构建跨平台发布归档 + `SHA256SUMS` + `release.json` | 分钟级；需要 Go + `tar` |
@@ -15,6 +16,8 @@ Makefile 里对应的快捷入口：
 
 ```bash
 make quickstart        # bash scripts/quickstart.sh
+make acceptance        # bash examples/acceptance/run.sh
+make soak              # bash scripts/soak-smoke.sh
 make release           # bash scripts/release.sh
 make release-gate      # bash scripts/release-gate.sh
 make release-gate-fast # RELEASE_GATE_FAST=1 bash scripts/release-gate.sh
@@ -171,3 +174,36 @@ PROCESS_STOP_KEEP=1 bash scripts/process-stop-smoke.sh
 
 退出码 `0` 且打印 `process-stop smoke: PASS` 才算通过。脚本在临时目录构建，
 不读写 `~/.agent-runtime`；`PORT` 默认 `7499`，可通过 `PROCESS_STOP_PORT` 覆盖。
+
+## soak-smoke.sh
+
+有界长稳冒烟：在临时目录构建二进制，用确定性本地 OpenAI SSE mock 启动真实
+`agent-runtime serve`，通过公开 HTTP API 并发跑会话与 turn（默认带 `write_file`
+工具），周期采样进程 RSS（`/proc/<pid>/statm`，Linux）、SQLite DB/WAL/SHM 大小与
+`/v1/healthz`，结束后校验工具产物、`GET /v1/audit/verify`、SIGTERM 优雅退出，并写出
+JSON + Markdown 报告。
+
+```bash
+# 默认：60 turns、2 workers，报告写到 out/soak/soak-report.{json,md}
+make soak
+
+# 保留临时目录并自定义报告位置
+SOAK_KEEP=1 SOAK_OUT=/tmp/soak-run bash scripts/soak-smoke.sh
+
+# 时长模式（24h 长稳的推荐入口）
+SOAK_TURNS=0 SOAK_DURATION=24h SOAK_WORKERS=4 SOAK_SAMPLE_INTERVAL=1m \
+SOAK_OUT=out/soak-24h bash scripts/soak-smoke.sh
+```
+
+常用环境变量：`SOAK_OUT`（默认 `out/soak`）、`SOAK_TURNS`（默认 `60`，`0` 表示用
+`SOAK_DURATION`）、`SOAK_DURATION`（默认 `15s`）、`SOAK_WORKERS`（默认 `2`）、
+`SOAK_TURNS_PER_SESSION`（默认 `5`）、`SOAK_DELAY`（默认 `5ms`）、
+`SOAK_SAMPLE_INTERVAL`（默认 `500ms`）、`SOAK_WARMUP`（默认 `1s`）、
+`SOAK_TOOLS`（默认 `1`）、`SOAK_MAX_RSS_MB`（512）、
+`SOAK_MAX_RSS_GROWTH_MB`（128）、`SOAK_MAX_WAL_MB`（64）、
+`SOAK_SHUTDOWN_TIMEOUT`（10s）、`SOAK_KEEP`（默认 `0`）。完整参数与报告字段见
+[`bench/soak/README.md`](../bench/soak/README.md)。
+
+退出码 `0` 且打印 `soak smoke: PASS` 才算通过；失败时看终端 `soak: FAIL ...` 与
+报告的 `checks`/`failures`。报告默认写到 `out/soak/`（已忽略），不读写
+`~/.agent-runtime`。

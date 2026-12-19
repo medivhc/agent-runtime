@@ -1571,53 +1571,48 @@ P37 文档值保留为“低负载窗口”的历史锚点，后续刷新应始�
 `[-2.8%, +30.5%]`、`[-16.5%, +23.2%]`、`[-17.6%, +24.2%]`，区间宽由主机争用
 导致，因此同样只能用于排除“稳定复现的 >10% 变慢”。
 
-## 18. P48：长稳压测工具与冒烟（2026-12-19）
+## 18. 长稳与资源观测（soak，P48）
 
-> 分支：`p48-par-stability`（基于 `origin/main` `14d5dfd`）
-> 工具：[`bench/soak`](../bench/soak)（复用 [`bench/regression`](../bench/regression) 的 `-mode=soak`）
+> 日期：2026-12-19 · 分支：`p48-soak-hardening` · 基线：`origin/main` `14d5dfd`
+> 工具：[`bench/soak`](../bench/soak) / [`scripts/soak-smoke.sh`](../scripts/soak-smoke.sh)
 
-P48 补齐产品验收中“未做 24h soak、内存增长、SQLite 文件膨胀观测”的工具缺口：
-新增 [`bench/soak/run.sh`](../bench/soak/run.sh)，用真实 `agent-runtime serve`
-进程持续执行“打开 SSE → 提交 turn → 等 `turn.finished`”混合负载，定时采样
-`/proc/<pid>/status` 的 `VmRSS`、`/proc/<pid>/fd` 与 `agent.db`/`-wal`/`-shm`
-大小，结束时调用 `GET /v1/audit/verify`，输出 `soak.json`（逐样本时间序列）和
-`soak-report.md`。发现请求错误、审计链失败或超过可选增长阈值时非零退出。
+本工具只通过公开 HTTP API 驱动真实 `agent-runtime serve` 二进制 + 确定性本地 OpenAI
+SSE mock + 临时 SQLite，采集进程 RSS（Linux `/proc/<pid>/statm`）、SQLite
+DB/WAL/SHM 大小和 `/v1/healthz`，并在结束时校验工具工作区、`/v1/audit/verify` 与
+SIGTERM 优雅退出。它不测量模型延迟，也不替代 `bench/regression` 的首 token 基线。
 
-10 秒冒烟（空闲窗口，`DURATION=10s WORKERS=4 CREATE_EVERY=50`，GA profile 关闭
-每客户端配额；仅验证工具与基线，非 24h 结论）：
+默认有界运行（`make soak`：60 turns / 2 workers / 5 turns per session / 5 ms mock
+delay / 1 s warmup；写入 `write_file` 工具产物）：
 
-| 项目 | 值 |
-|---|---:|
-| 时长 / 样本数 | 10.9 s / 12 |
-| 完成操作 / 吞吐 | 489 ops / 44.75 ops/s（477 turns + 12 sessions） |
-| create P50 / P95 | 0.90 / 1.86 ms |
-| TTFT P50 / P95 | 14.91 / 20.01 ms |
-| turn P50 / P95 | 59.28 / 169.00 ms |
-| RSS 开始 / 结束 / 峰值 | 16.18 / 66.35 / 66.35 MiB |
-| SQLite+WAL+SHM 开始 / 结束 | 0.27 / 25.98 MiB（db 9.79 + WAL 16.13） |
-| 审计链 | `ok=true`，`checked=2411`，`broken_seq=0` |
-| 请求错误 | 0 |
+| 指标 | 结果 |
+|---|---|
+| 结果 | **PASS**（11/11 checks） |
+| 耗时（不含构建） | 4.14 s；启动 1.24 s |
+| Turn 吞吐 / 延迟 | 14.5 turns/s；P50 69.0 ms / P95 557.0 ms / P99 995.6 ms |
+| Sessions / workspaces | 12 创建 / 12 完成 / 12 校验通过 |
+| Provider 请求 | 120 |
+| RSS baseline / peak / growth | 15.5 / 50.9 / 35.5 MiB（阈值 512 / 128 MiB） |
+| SQLite DB / WAL / SHM max | 1.2 MiB / 16.1 MiB / 64.0 KiB（WAL 阈值 64 MiB） |
+| `/v1/healthz` | 10 次采样，0 失败 |
+| `GET /v1/audit/verify` | `ok=true` |
+| SIGTERM 优雅退出 | 64.7 ms |
 
-**解读与边界**：10 秒窗口的 `+50.17 MiB` RSS 与 `+25.71 MiB` 磁盘增长包含首轮
-堆扩张和 WAL checkpoint 周期，不能外推为 24h 泄漏率或膨胀率；报告中的 MiB/h
-是观测窗口的线性投影。正式验收需在目标部署规格上跑满 24h 并归档报告，命令、
-阈值与磁盘估算见 [`bench/soak/README.md`](../bench/soak/README.md)。本轮不修改
-运行时实现，也不替代产品验收中的 24h 长稳项。
-
-复现：
+WAL 在约 16 MiB 处随自动 checkpoint 有界波动（与 §11 的
+`wal_autocheckpoint=4096` 一致），短时运行不能代表 24h 趋势。24h 观测入口：
 
 ```bash
-OUT=/tmp/opencode/p48-soak-10s DURATION=10s bench/soak/run.sh
-sed -n '1,120p' /tmp/opencode/p48-soak-10s/soak-report.md
+SOAK_TURNS=0 SOAK_DURATION=24h SOAK_WORKERS=4 SOAK_SAMPLE_INTERVAL=1m \
+SOAK_TURNS_PER_SESSION=20 SOAK_DELAY=20ms SOAK_OUT=out/soak-24h \
+  bash scripts/soak-smoke.sh
 ```
 
 ## 19. 变更记录
 
-- **P48（2026-12-19）**：新增 `bench/soak` 长稳压测入口（复用
-  `bench/regression -mode soak`），采样 RSS / fd / SQLite+WAL+SHM、结束校验审计链、
-  支持可选增长阈值并生成 JSON+Markdown 报告；完成 10s 冒烟（489 ops、0 错误、
-  审计链 `checked=2411` 通过）。新增 `bench/regression/soak_test.go` 覆盖采样汇总、
-  `/proc` 解析、阈值判定与报告渲染；同步产品验收风险表与 GA 检查清单。详见 §18。
+- **P48（2026-12-19）**：新增 `bench/soak` 长稳工具（RSS / SQLite DB-WAL-SHM /
+  health 采样、工具产物与审计链校验、SIGTERM 优雅退出、JSON+Markdown 报告）和
+  `scripts/soak-smoke.sh` / `make soak`；默认 60 turns 有界运行 PASS（数字见 §18）。
+  工具只做观测与有界阈值判定，不修改运行时；24h soak 仍需在目标环境单独执行。
+  详见 [`bench/soak/README.md`](../bench/soak/README.md)。
 
 - **P41（2026-12-14）**：在 P40 合入点 `828cac2` 上复测冷启动、任务派发与上下文
   装配，对照为 P37 分支 `0d1cf50` 构建的二进制。主 run 40 样本、8 block 交替，

@@ -9,17 +9,18 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
-- P48 long-run stability tooling: added [`bench/soak`](bench/soak/README.md)
-  and the `bench/regression -mode soak` workload. A single server process runs
-  continuous session-create + SSE turn traffic while periodically sampling
-  process RSS, open fds and `agent.db`/WAL/SHM sizes, verifies the audit chain
-  at the end, renders `soak-report.md` plus raw samples in `soak.json`, and
-  exits nonzero on request errors, audit failure or optional growth
-  thresholds. Added unit tests for sampling/aggregation/verdict/report output.
-  Documented the 24h runbook, disk sizing and the 10s smoke baseline in
-  [`docs/benchmarks.md`](docs/benchmarks.md) §18 and updated the product
-  acceptance risk table and GA checklist accordingly (full 24h soak remains a
-  target-deployment task).
+- P48 soak acceptance: added `bench/soak` (black-box endurance harness for a
+  real `agent-runtime serve` binary + deterministic SSE mock) and
+  `scripts/soak-smoke.sh` / `make soak`. It runs concurrent sessions/turns
+  through the public HTTP API, samples process RSS (`/proc/<pid>/statm`), SQLite
+  DB/WAL/SHM sizes and `/v1/healthz`, verifies tool workspace output, the audit
+  hash chain and graceful SIGTERM shutdown, and writes JSON + Markdown reports.
+  Thresholds bound peak RSS, post-warmup RSS growth and WAL size, with unit
+  tests for threshold evaluation, warmup baseline, sampling math and mock
+  scenarios. Documented bounded and longer (24h) usage in
+  [`bench/soak/README.md`](bench/soak/README.md); addressed the long-stability
+  gap in [`docs/product-acceptance.md`](docs/product-acceptance.md) and
+  [`docs/ga-checklist.md`](docs/ga-checklist.md).
 - P47-par release/doc acceptance hardening: `scripts/release-gate.sh` now
   derives the pinned tracekit version from `go.mod` (requiring `require` and
   `replace` to match) instead of hard-coding `v0.2.0`, so the `modules` stage

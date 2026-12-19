@@ -66,6 +66,9 @@
       已归档（含验收、demo、归档校验和与解包 `version`/`doctor` 证据）。
 - [ ] `make quickstart`
 - [ ] `make acceptance`（serve → API → SSE 断线重连 → audit，报告无失败项）
+- [ ] `make soak`（有界长稳：RSS/SQLite WAL 采样、审计链验证与 SIGTERM 优雅退出）
+- [ ] 目标环境按运维周期执行长稳（如 `SOAK_TURNS=0 SOAK_DURATION=24h`）并归档
+      `out/soak*/soak-report.{json,md}`
 - [ ] `make release-demo`（多客户端鉴权、配额、轮换与端到端 turn，输出与
       `examples/release-demo/expected-output.txt` 一致）
 - [ ] `make release` 生成所有目标平台归档、`SHA256SUMS`、`release.json`
