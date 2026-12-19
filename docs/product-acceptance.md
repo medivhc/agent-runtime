@@ -448,3 +448,43 @@ P51 加固后的公开 I2 契约已进入黑盒验收矩阵：`examples/acceptan
 trace tail 合法 NDJSON 以及全部路径的 `405 + Allow: GET`，因此 `standard_endpoints`
 检查现已覆盖 P51 加固语义。完整基准/soak 数据与负载窗口见
 [`docs/benchmarks.md`](./benchmarks.md) §23。
+
+## 13. P53 凭据代理黑盒验收与最新 main 同步（2026-12-19）
+
+> 分支：`p53-par-acceptance`（基于 `origin/main` `81b27bd`，已含 P52 credential
+> proxy W-14）· 范围：新增凭据代理验收场景、文档与一致性测试，刷新基准/soak
+> 证据，不修改运行时。
+
+P52 的凭据代理与硬化能力进入黑盒验收：`examples/acceptance` 新增
+`ACCEPTANCE_CREDENTIALS=1` 模式，启动 `examples/acceptance/mock-cred` 提供的本地假
+nexus vault（实现 `GetSecret`、`Connect-Protocol-Version: 1` 与
+`X-Nexus-Loopback-Token` 校验，并以 `0600` 写入 `daemon.json` / `control-token`）
+和受保护 HTTP 目标，通过真实 `agent-runtime serve` 驱动 `http_request` 工具调用。
+检查项如下：
+
+| 验收项 | 覆盖契约 |
+|---|---|
+| `credential.inject` | scope 允许的 `GET /v1/allowed` 由运行时注入 `Authorization: Bearer <secret>`；目标 1/0/0 命中（allowed/forbidden/unauthorized）；工具结果剥离 `Set-Cookie` |
+| `credential.scope_denied` | `GET /v1/forbidden` 在出口前被 lease scope 拒绝（`credential scope denied`）；目标 0 命中 |
+| `credential.lease_denied` | 未配置凭据 `acceptance-missing` 在工具调用前 fail-closed（`credential_invalid` / `unknown credential`）；目标 0 命中 |
+| `credential.private_target_denied` | 无凭据访问 loopback 目标被拒（`private or loopback`）；目标 0 命中 |
+| `credential.audit` | 审计含 `cred.lease.issued`/`revoked` 各 2 次且 lease id 对应；`cred.use` 含 ok + `scope_denied`；`cred.lease.denied` 含 `credential_not_configured` |
+| `credential.secret_safe` | 测试秘密值不出现在 SSE 文本、消息、工具结果、审计 detail；脚本另对 server/mock/vault 日志与 JSON/Markdown 报告做 grep 断言 |
+
+当前验收计数：默认 `make acceptance` **PASS（19/19 checks）**，沙箱
+`ACCEPTANCE_SANDBOX=1 make acceptance` **PASS（22/22 checks）**，凭据代理
+`ACCEPTANCE_CREDENTIALS=1 make acceptance` **PASS（25/25 checks）**。本轮在最新
+main `81b27bd` 上串行执行（无同机自建并发任务；共享主机负载较高，`/proc/loadavg`
+约 10.6–11.9）：
+
+| 验收面 | 命令 | 结果 | 证据 |
+|---|---|---|---|
+| 默认验收 | `ACCEPTANCE_OUT=/tmp/opencode/p53-acceptance-default ACCEPTANCE_AGENT_PORT=18519 ACCEPTANCE_MOCK_PORT=18520 bash examples/acceptance/run.sh` | **PASS（19/19 checks）** | 7 项 I2 检查全过；SSE 重放 3 条事件；`/tmp/opencode/p53-acceptance-default/acceptance-report.{json,md}` |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 ACCEPTANCE_OUT=/tmp/opencode/p53-acceptance-sandbox ACCEPTANCE_AGENT_PORT=18619 ACCEPTANCE_MOCK_PORT=18620 bash examples/acceptance/run.sh` | **PASS（22/22 checks）** | 沙箱 allow/deny/audit 三项 + 7 项 I2 检查 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 ACCEPTANCE_OUT=/tmp/opencode/p53-acceptance-cred ACCEPTANCE_AGENT_PORT=18719 ACCEPTANCE_MOCK_PORT=18720 ACCEPTANCE_CRED_VAULT_PORT=18721 ACCEPTANCE_CRED_TARGET_PORT=18722 bash examples/acceptance/run.sh` | **PASS（25/25 checks）** | 6 项凭据代理检查 + 19 项基线全过；`cred.lease.issued=2 revoked=2`、`cred.use` ok+scope_denied、秘密值不在日志/报告/消息/审计 |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p53-soak make soak` | **PASS（12/12 checks）** | 60 turns / 12 sessions；`standard_endpoints` PASS；RSS 43.4→47.5 MiB（增长 4.1 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 26.6 ms；`load_avg` 11.86/10.70/6.57 → 11.23/10.59/6.55；`/tmp/opencode/p53-soak/soak-report.{json,md}` |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p53-refresh bench/regression/refresh.sh` | **完成（20 样本）** | load `11.23/10.59/6.55 → 10.73/10.50/6.54`；`cold_start 45.730 ms`、`dispatch 1.255 ms`、`context_assembly 0.816 ms`；仅作共享主机窗口记录，不替代低负载 A/B 回归判定 |
+
+`internal/docs` 新增 `TestCredentialProxyDocsAndAcceptance`，锁定验收客户端/Runbook、
+假 vault/目标、mock 场景与文档中的凭据代理证据标记。完整基准/soak 数据与负载窗口见
+[`docs/benchmarks.md`](./benchmarks.md) §24。

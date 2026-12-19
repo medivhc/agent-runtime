@@ -9,6 +9,19 @@ build date) is injected at link time; see [`docs/release.md`](docs/release.md).
 
 ### Added
 
+- P53 credential-proxy acceptance/docs alignment: `examples/acceptance` gained an
+  `ACCEPTANCE_CREDENTIALS=1` mode backed by `examples/acceptance/mock-cred` (local
+  fake nexus vault implementing `GetSecret`/loopback-token/Connect-version checks
+  and a protected HTTP target) plus a `credential` mock-provider scenario. The
+  acceptance client now asserts header injection, lease-scope denial, unknown
+  credential fail-closed, private-target denial, lease issue/use/revoke audit
+  details (`cred.lease.*`, `cred.use`), and secret absence from SSE/messages/tool
+  results/audit; `run.sh` also greps logs and reports for the secret. Default
+  acceptance remains 19/19, sandbox 22/22, credential mode 25/25. Added
+  `TestCredentialProxyDocsAndAcceptance`, updated acceptance/GA/product docs, and
+  refreshed soak (12/12) and 20-sample benchmark evidence with `/proc/loadavg`
+  context on `81b27bd` (docs/benchmarks.md §24, docs/product-acceptance.md §13).
+  No runtime changes.
 - P52 credential broker and scoped egress (W-14): implemented `BrokerImpl.Acquire` /
   `Revoke` / `Grants` with short-lived leases, config/TTL/scope validation, audit
   events (`cred.lease.*`, `cred.use`, `cred.env`), lease metadata persistence in

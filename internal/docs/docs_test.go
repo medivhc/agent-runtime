@@ -614,6 +614,78 @@ func TestStandardInterfacesHardeningDocs(t *testing.T) {
 	}
 }
 
+// TestCredentialProxyDocsAndAcceptance keeps the P53 credential-proxy black-box
+// acceptance mode (fake nexus vault + protected HTTP target + mock scenario)
+// wired into the acceptance client, run script and runbook docs.
+func TestCredentialProxyDocsAndAcceptance(t *testing.T) {
+	root := repoRoot(t)
+	client := readFile(t, filepath.Join(root, "examples", "acceptance", "client", "main.go"))
+	for _, want := range []string{
+		"credential.inject", "credential.scope_denied", "credential.lease_denied",
+		"credential.private_target_denied", "credential.audit", "credential.secret_safe",
+		"cred.lease.issued", "cred.lease.revoked", "cred.lease.denied", "cred.use",
+		"credentialSecret", "targetStats",
+	} {
+		if !strings.Contains(client, want) {
+			t.Errorf("examples/acceptance/client/main.go does not exercise credential marker %s", want)
+		}
+	}
+	run := readFile(t, filepath.Join(root, "examples", "acceptance", "run.sh"))
+	for _, want := range []string{
+		"ACCEPTANCE_CREDENTIALS", "mock-cred", "credential",
+		"/v1/allowed", "credential secret leaked",
+	} {
+		if !strings.Contains(run, want) {
+			t.Errorf("examples/acceptance/run.sh does not wire credential marker %s", want)
+		}
+	}
+	mockCred := readFile(t, filepath.Join(root, "examples", "acceptance", "mock-cred", "main.go"))
+	for _, want := range []string{
+		"/nexus.v1.VaultService/GetSecret", "Connect-Protocol-Version",
+		"X-Nexus-Loopback-Token", "control-token", "daemon.json", "/v1/allowed",
+		"/v1/forbidden", "/__stats",
+	} {
+		if !strings.Contains(mockCred, want) {
+			t.Errorf("examples/acceptance/mock-cred/main.go does not implement marker %s", want)
+		}
+	}
+	mockOpenAI := readFile(t, filepath.Join(root, "examples", "demo", "mock-openai", "main.go"))
+	for _, want := range []string{"credential", "http_request", "call_cred_allowed", "call_cred_forbidden"} {
+		if !strings.Contains(mockOpenAI, want) {
+			t.Errorf("examples/demo/mock-openai/main.go does not provide credential scenario marker %s", want)
+		}
+	}
+	checks := map[string][]string{
+		"examples/acceptance/README.md": {
+			"ACCEPTANCE_CREDENTIALS", "credential.inject", "credential.scope_denied",
+			"credential.lease_denied", "credential.private_target_denied",
+			"credential.audit", "credential.secret_safe", "25 项",
+		},
+		"docs/product-acceptance.md": {
+			"ACCEPTANCE_CREDENTIALS", "credential.inject", "credential.scope_denied",
+			"credential.lease_denied", "credential.private_target_denied",
+			"credential.audit", "credential.secret_safe", "25/25",
+		},
+		"docs/ga-checklist.md": {
+			"ACCEPTANCE_CREDENTIALS", "25 项",
+		},
+		"docs/benchmarks.md": {
+			"ACCEPTANCE_CREDENTIALS", "credential.inject", "25/25",
+		},
+		"CHANGELOG.md": {
+			"P53", "ACCEPTANCE_CREDENTIALS", "25/25",
+		},
+	}
+	for rel, wants := range checks {
+		body := readFile(t, filepath.Join(root, filepath.FromSlash(rel)))
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s does not document credential acceptance marker %q", rel, want)
+			}
+		}
+	}
+}
+
 // TestReleaseRunbookConsistent keeps RELEASE.md in lock-step with VERSION, the
 // Makefile and the release docs it points at. A stale version string, a renamed
 // make target, or an empty FAQ/troubleshooting section fails CI instead of
