@@ -9,7 +9,8 @@
 //	             scope denial, unknown-credential fail-closed and private-target
 //	             denial against -target-url, then summarize
 //	mcp        - write hello.txt, call the acceptance stdio MCP tools ping and
-//	             fail, then summarize
+//	             fail plus resource helpers list_resources/read_resource,
+//	             then summarize
 package main
 
 import (
@@ -79,7 +80,7 @@ const (
 	writeText      = "已写入 hello.txt（agent-runtime demo），并已通过 write_file 工具落盘。"
 	sandboxText    = "hello.txt 已写入，`ls` 显示它就在工作区；未授权的 `rm` 被沙箱拒绝，文件仍然存在。"
 	credentialText = "hello.txt 已写入；带凭据的 http_request 由运行时注入请求头并成功，越权路径、未知凭据和未授权的内网目标均被拒绝。"
-	mcpText        = "hello.txt 已写入；MCP 工具 mcp_acceptance_ping 返回 pong，mcp_acceptance_fail 的 isError 已归一化为 error 结果。"
+	mcpText        = "hello.txt 已写入；MCP 工具 mcp_acceptance_ping 返回 pong，mcp_acceptance_fail 的 isError 已归一化为 error 结果；resources/list 与 read_resource（文本 + 二进制 blob）均可读取。"
 )
 
 func main() {
@@ -271,6 +272,10 @@ func nextCall(scenario string, toolCount int, targetURL string) (toolCall, bool)
 			return mcpToolCall("call_mcp_ping", "mcp_acceptance_ping", map[string]any{"message": "hello-mcp"}), true
 		case 2:
 			return mcpToolCall("call_mcp_fail", "mcp_acceptance_fail", map[string]any{}), true
+		case 3:
+			return mcpToolCall("call_mcp_list_resources", "mcp_acceptance_list_resources", map[string]any{}), true
+		case 4:
+			return mcpToolCall("call_mcp_read_resource", "mcp_acceptance_read_resource", map[string]any{"uri": "acceptance://greeting"}), true
 		}
 	default:
 		if toolCount == 0 {

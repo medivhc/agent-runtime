@@ -1,14 +1,14 @@
-# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55）
+# agent-runtime 性能回归基准（P8 / P11 / P17 / P13 / P18 / P23 / P28 / P29 / P29b / P32 / P37 / P41 / P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56）
 
 > 日期：2026-12-12（P8–P18）· 2026-12-13（P23 / P28 / P29 / P29b / P32 / P37）·
-> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55）· 分支：P8 `p8-bench-regression`，
+> 2026-12-14（P41）· 2026-12-19（P48 / P49 / P50 / P51 / P52 / P53 / P54 / P55 / P56）· 分支：P8 `p8-bench-regression`，
 > P11 `p11-sandbox-bench`，P13 `p13-perf-profile`，P18 `p18-obs-bench-iter`，
 > P23 `p23-perf-profile-iter`，P28 `p16-parallel`，P29 `p29-perf-bench`，
 > P29b `p29-bench-iter`，P32 `p32-bench-refresh`，P37 `p37-bench-refresh`，
 > P41 `p41-perf-bench`，P48 `p48-par-stability` / `p48-soak-hardening`，
 > P49 `p49-par-soak-docs`，P50 `p50-par-bench-context`，P51 `p51-par-docs-acceptance`，
 > P52 `p52-par-bench-soak` / `p52-par-acceptance`，P53 `p53-par-acceptance`，
-> P54 `p54-par-acceptance`，P55 `p55-par-acceptance`
+> P54 `p54-par-acceptance`，P55 `p55-par-acceptance`，P56 `p56-par-acceptance`
 > 基线：`origin/main` `92a7a17`（P8）/ `72176eb`（P11）/ `51a4435`（P13），均为 v0.7.0；
 > P18 被测版本为 v0.8.0 `4e02fb6`；P23 基线为 `83a66b6`；P28 基线为 `74b4226`；
 > P29 基线为 `cd5745f`；P29b 基线为 `02eae14`；P32 基线为 `4eed4c4`（P30 合入点）；
@@ -16,7 +16,8 @@
 > P41 被测 `828cac2`（P40 合入点），对照为 P37 分支 `0d1cf50` 构建的二进制；
 > P52 被测 `6f2202d`（P51 合入点）；P52 验收/文档对 `1e15b63`（P51 加固 + P52 二轮合入点）；
 > P53 凭据代理验收对 `81b27bd`；P54 数据保留/`gc` 验收对 `051c2fc`（P53 合入点）；
-> P55 MCP 适配器验收对 `c8a8f46`（P54 合入点）
+> P55 MCP 适配器验收对 `c8a8f46`（P54 合入点）；P56 MCP resources 验收对 `915065c`
+> （P55 合入点）
 > 对照：baseline `d1559c0`（v0.4.0，首个带流式 turn loop 的版本）
 > 目标：首 token 延迟（TTFT）、并发吞吐与会话创建成本；P11 另测并发幂等，
 > P13 剖析 create 路径并做一处微优化，P18 在 v0.8.0 发布后复测同一组场景，
@@ -35,7 +36,8 @@
 > 冒烟见 §18；P49 两套 soak 入口对齐与复测见 §19；P50 共享主机负载上下文与
 > 基准刷新见 §20；P51 I2 标准接口验收/soak 与基准上下文对齐见 §21；P52 基准与
 > soak 二轮复测见 §22；P52 I2 加固验收、P53 凭据代理验收、P54 数据保留/`gc`
-> 验收、P55 MCP 适配器验收与各轮基准刷新见 §23/§24/§25/§26。
+> 验收、P55 MCP 适配器验收、P56 MCP resources 验收与各轮基准刷新见
+> §23/§24/§25/§26/§27。
 
 可复现工具：[`bench/regression`](../bench/regression)（外部 HTTP 压测器 + 本地 OpenAI 兼容 SSE mock）。
 旧版 `bench/loadtest`（P5 分支）直接 import 运行时内部包，只能绑定一个 revision；
@@ -2015,8 +2017,64 @@ provider 走 `mcp` 场景依次执行 `write_file`、`mcp_acceptance_ping`
 [`docs/product-acceptance.md`](./product-acceptance.md) §15 与
 [`docs/config.md`](./config.md) §2.6。
 
-## 27. 变更记录
+## 27. P56：MCP stdio resources 验收与最新 main 基准/soak 同步（2026-12-19）
 
+> 分支：`p56-par-acceptance` · 基线：`origin/main` `915065c`（含 P55 MCP stdio
+> resources 能力与辅助工具）· 范围：把 MCP resources 同步进黑盒验收矩阵，补验收
+> 用例、文档一致性测试并串行刷新验收/soak/基准证据，不修改运行时。
+
+`examples/acceptance/mock-mcp` 现声明 `tools` + `resources` 双能力并实现
+`resources/list`、`resources/templates/list`、`resources/read`；`mcp` mock 场景在
+`mcp_acceptance_ping`/`mcp_acceptance_fail` 之后调用
+`mcp_acceptance_list_resources` 与 `mcp_acceptance_read_resource`
+（`acceptance://greeting`，返回文本 `hello resource` + base64 blob `AAECAw==`）。
+新增 2 项检查：
+
+- `mcp.resources_list`：辅助工具汇总 `resources/list` 与 `resources/templates/list`，
+  返回 `acceptance://greeting` 与 `acceptance://{name}`；
+- `mcp.resource_read`：辅助工具调用 `resources/read`，文本直接回填，二进制 blob 保留
+  base64 并带 `[binary resource ...]` 标记。
+
+`mcp.audit` 同步覆盖 4 个 MCP 工具（ping/helpers=`ok`、fail=`error`）。当前验收计数：
+默认 **24/24**、沙箱 **27/27**、凭据代理 **30/30**、MCP 模式 **29/29**（四种模式
+均含 5 项 `gc.*`）。本轮在 `915065c` 上串行执行（无同机自建并发任务；共享开发机
+负载约 3–5，绝对值仅作有界窗口记录）：
+
+| 验收/测量面 | 命令 | 结果 |
+|---|---|---|
+| MCP 适配器验收 | `ACCEPTANCE_MCP=1 bash examples/acceptance/run.sh`（端口 19519/19520） | **PASS 29/29**；5 项 `mcp.*` 全过；`gc` 级联 messages=12/provider_calls=6，audit 28→30、hash chain 30 条 ok |
+| 默认验收 | `bash examples/acceptance/run.sh`（端口 19619/19620） | **PASS 24/24**；`gc` 级联 messages=4/provider_calls=2，audit 20→22 |
+| 沙箱验收 | `ACCEPTANCE_SANDBOX=1 bash examples/acceptance/run.sh`（端口 19719/19720） | **PASS 27/27**；`gc` 级联 messages=8/provider_calls=4，audit 23→25 |
+| 凭据代理验收 | `ACCEPTANCE_CREDENTIALS=1 bash examples/acceptance/run.sh`（端口 19819/19820，vault/target 19821/19822） | **PASS 30/30**；2 条真实 lease 保留，audit 34→36、hash chain 36 条 ok |
+| 默认有界 soak | `SOAK_OUT=/tmp/opencode/p56-soak make soak` | **PASS 12/12**；60 turns / 12 sessions（32.7 turns/s，p50 45.8 ms / p95 168.1 ms）；`standard_endpoints` PASS；RSS 40.9→48.0 MiB（增长 7.1 MiB），WAL max 16.1 MiB，health 5/0，audit `ok=true`，SIGTERM 28.2 ms；`load_avg` 3.23/5.08/4.42 → 3.23/5.08/4.42 |
+| 基准刷新 | `SAMPLES=20 BLOCKS=4 OUT=/tmp/opencode/p56-refresh bench/regression/refresh.sh` | **完成 20 样本**；`cold_start 53.192 ms`、`dispatch 1.183 ms`、`context_assembly 0.787 ms`；`load_avg` startup 4.26/5.26/4.48、dispatch 4.26/5.26/4.48 → 4.21/5.22/4.47 |
+
+本轮基准刷新结果（`cold_start` 单次 max 271.739 ms，min 42.961 ms；绝对值不替代
+低负载同窗口 A/B 回归判定）：
+
+| 指标 | P56 p50 | min | max | n |
+|---|---:|---:|---:|---:|
+| `cold_start` | 53.192 ms | 42.961 | 271.739 | 20 |
+| `dispatch` | 1.183 ms | 1.037 | 2.067 | 20 |
+| `context_assembly` | 0.787 ms | 0.752 | 1.370 | 20 |
+
+本轮验收运行使用独立 `AGENT_TRACE_DIR`；MCP fixture 进程由 `serve` 启动/退出时清理，
+不进入 TTFT/流式吞吐主基准，其正确性由上述黑盒验收与 `internal/mcp`、
+`cmd/agent-runtime/mcp_test.go` 覆盖。完整验收矩阵与 MCP resources 说明见
+[`docs/product-acceptance.md`](./product-acceptance.md) §16 与
+[`docs/config.md`](./config.md) §2.6。
+
+## 28. 变更记录
+
+- **P56 验收/文档（2026-12-19）**：在 `915065c` 上把 P55 MCP stdio resources 能力
+  同步进 `examples/acceptance`（fixture 增加 `resources/list`/`templates/list`/`read`，
+  `mcp` 场景调用 `mcp_acceptance_list_resources` 与 `mcp_acceptance_read_resource`，
+  新增 `mcp.resources_list`、`mcp.resource_read` 检查并扩展 `mcp.audit` 到 4 个工具，
+  MCP 模式 29/29、默认 24/24、沙箱 27/27、凭据代理 30/30），并新增
+  `TestMCPResourcesDocsAndAcceptance`；串行复跑验收、`make soak`（12/12）与 20 样本
+  `refresh.sh`（`cold_start 53.192 ms`、`dispatch 1.183 ms`、
+  `context_assembly 0.787 ms`，load 约 3.2–5.3），记录于本节与
+  `docs/product-acceptance.md` §16；不修改运行时。
 - **P55 验收/文档（2026-12-19）**：在 `c8a8f46` 上把 P54 MCP stdio 适配器纳入
   `examples/acceptance`（新增 `ACCEPTANCE_MCP=1` 模式与本地 fixture
   `examples/acceptance/mock-mcp`，`mcp.tool_call`、`mcp.error`、`mcp.audit` 3 项
